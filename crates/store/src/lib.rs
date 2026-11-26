@@ -1,0 +1,229 @@
+//! SQLite event store for harness sessions.
+//!
+//! - One database per daemon, in WAL mode.
+//! - One writer thread assigns each session's gapless `seq` and commits events together
+//!   with the derived `sessions` table.
+//! - Reads use a small pool of read-only connections and never wait on writes.
+//! - Subscriptions deliver stored history, then `CaughtUp`, then live events, with no gaps
+//!   or duplicates.
+//!
+//! See docs/architecture/event-log.md.
+
+mod read;
+mod schema;
+mod subscription;
+mod writer;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use harness_proto::session::{
+    EventDecodeError, EventRecord, Seq, SessionEvent, SessionId, SessionInfo,
+};
+use rusqlite::Connection;
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+pub use schema::SCHEMA_VERSION;
+pub use subscription::{Item, Subscription};
+pub use writer::Written;
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("session {0} not found")]
+    NotFound(SessionId),
+    #[error("invalid event: {0}")]
+    InvalidEvent(String),
+    #[error(
+        "the database was written by a newer harness (schema {found}, this build supports {supported})"
+    )]
+    NewerSchema { found: u32, supported: u32 },
+    #[error("stored event could not be read: {0}")]
+    Decode(#[from] EventDecodeError),
+    #[error("database is corrupt: {0}")]
+    Corrupt(String),
+    #[error("sqlite: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("could not create {path}: {source}")]
+    CreateDir {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("the store has shut down")]
+    Closed,
+}
+
+/// Tuning knobs, mainly so tests can force edge cases.
+#[derive(Debug, Clone, Copy)]
+pub struct StoreOptions {
+    /// How many live events a slow subscriber can fall behind before it refills from the
+    /// database.
+    pub broadcast_capacity: usize,
+    /// How many stored events a subscription reads per query.
+    pub page_size: usize,
+}
+
+impl Default for StoreOptions {
+    fn default() -> Self {
+        Self {
+            broadcast_capacity: 1024,
+            page_size: 500,
+        }
+    }
+}
+
+/// A handle to the store. Cheap to clone; the writer thread stops when the last handle is
+/// dropped.
+#[derive(Debug, Clone)]
+pub struct Store {
+    inner: Arc<Inner>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    commands: mpsc::Sender<writer::Command>,
+    readers: read::Readers,
+    events: broadcast::Sender<Arc<EventRecord>>,
+    options: StoreOptions,
+}
+
+impl Store {
+    /// Opens (creating if needed) the database at `path` and applies migrations.
+    pub fn open(path: &Path) -> Result<Self, StoreError> {
+        Self::open_with(path, StoreOptions::default())
+    }
+
+    pub fn open_with(path: &Path, options: StoreOptions) -> Result<Self, StoreError> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|source| StoreError::CreateDir {
+                path: dir.to_path_buf(),
+                source,
+            })?;
+        }
+        let mut conn = Connection::open(path)?;
+        schema::configure_writer(&conn)?;
+        schema::migrate(&mut conn)?;
+
+        let (commands, receiver) = mpsc::channel(256);
+        let (events, _) = broadcast::channel(options.broadcast_capacity.max(1));
+        let writer_events = events.clone();
+        std::thread::Builder::new()
+            .name("harness-store-writer".into())
+            .spawn(move || writer::run(conn, receiver, writer_events))
+            .map_err(|source| StoreError::CreateDir {
+                path: path.to_path_buf(),
+                source,
+            })?;
+
+        Ok(Self {
+            inner: Arc::new(Inner {
+                commands,
+                readers: read::Readers::new(path.to_path_buf()),
+                events,
+                options,
+            }),
+        })
+    }
+
+    pub(crate) fn page_size(&self) -> usize {
+        self.inner.options.page_size.max(1)
+    }
+
+    /// Creates a session; its first event (`seq` 1) is `session.created`.
+    pub async fn create_session(
+        &self,
+        title: Option<String>,
+        working_dir: Option<String>,
+    ) -> Result<Written, StoreError> {
+        self.write(|reply| writer::Command::CreateSession {
+            title,
+            working_dir,
+            reply,
+        })
+        .await
+    }
+
+    /// Appends an event to a session. Returns the session as it is afterwards; the record
+    /// is `None` when the event would change nothing (e.g. archiving an archived session).
+    pub async fn append(
+        &self,
+        session: SessionId,
+        event: SessionEvent,
+    ) -> Result<Written, StoreError> {
+        self.write(|reply| writer::Command::Append {
+            session,
+            event,
+            reply,
+        })
+        .await
+    }
+
+    async fn write(
+        &self,
+        command: impl FnOnce(writer::Reply) -> writer::Command,
+    ) -> Result<Written, StoreError> {
+        let (reply, result) = oneshot::channel();
+        self.inner
+            .commands
+            .send(command(reply))
+            .await
+            .map_err(|_| StoreError::Closed)?;
+        result.await.map_err(|_| StoreError::Closed)?
+    }
+
+    pub async fn session(&self, id: SessionId) -> Result<Option<SessionInfo>, StoreError> {
+        self.read(move |conn| read::session(conn, id)).await
+    }
+
+    /// Sessions, newest first.
+    pub async fn list_sessions(
+        &self,
+        include_archived: bool,
+    ) -> Result<Vec<SessionInfo>, StoreError> {
+        self.read(move |conn| read::list_sessions(conn, include_archived))
+            .await
+    }
+
+    /// Stored events of `session` with `seq > after`, oldest first, at most `limit`.
+    pub async fn events_after(
+        &self,
+        session: SessionId,
+        after: Seq,
+        limit: usize,
+    ) -> Result<Vec<EventRecord>, StoreError> {
+        self.read(move |conn| read::events_after(conn, session, after, limit))
+            .await
+    }
+
+    /// Subscribes to `session` starting after `after` (0 for everything).
+    pub async fn subscribe(
+        &self,
+        session: SessionId,
+        after: Seq,
+    ) -> Result<Subscription, StoreError> {
+        // Subscribe to live events before checking anything, so nothing written from here
+        // on can be missed.
+        let live = self.inner.events.subscribe();
+        if self.session(session).await?.is_none() {
+            return Err(StoreError::NotFound(session));
+        }
+        Ok(Subscription::new(self.clone(), session, after, live))
+    }
+
+    async fn read<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Connection) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, StoreError> {
+        let inner = Arc::clone(&self.inner);
+        tokio::task::spawn_blocking(move || inner.readers.with(f))
+            .await
+            .map_err(|_| StoreError::Closed)?
+    }
+}
+
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}

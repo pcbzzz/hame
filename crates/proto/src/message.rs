@@ -7,24 +7,41 @@
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
+use crate::session::{Seq, SessionId, SessionInfo};
+
 /// A message from client to daemon.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ClientMessage {
     Request(Request),
+    /// Stop a request that's still running (typically a stream). The daemon ends it with a
+    /// `cancelled` error response.
+    Cancel {
+        id: RequestId,
+    },
 }
 
 /// A message from daemon to client.
+///
+/// Every request ends with exactly one [`Response`]. A request that opens a stream sends
+/// any number of [`StreamItem`]s with the same id before that response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ServerMessage {
     Response(Response),
+    StreamItem(StreamItem),
     /// A message kind from a newer daemon that this client doesn't know.
     #[serde(other)]
     Unknown,
 }
 
 pub type RequestId = u64;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StreamItem {
+    pub id: RequestId,
+    pub item: Value,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Request {
@@ -60,6 +77,8 @@ pub struct ErrorBody {
 pub enum ErrorCode {
     UnknownMethod,
     InvalidParams,
+    NotFound,
+    Cancelled,
     ShuttingDown,
     Internal,
     /// An error code from a newer daemon that this client doesn't know.
@@ -83,23 +102,86 @@ pub enum Call {
     DaemonStatus,
     /// `daemon.shutdown`: stop the daemon after replying.
     DaemonShutdown,
+    /// `session.create`
+    SessionCreate(SessionCreateParams),
+    /// `session.list`
+    SessionList(SessionListParams),
+    /// `session.rename`
+    SessionRename(SessionRenameParams),
+    /// `session.archive`
+    SessionArchive(SessionRef),
+    /// `session.unarchive`
+    SessionUnarchive(SessionRef),
+    /// `session.subscribe`: a stream of [`SubscriptionItem`](crate::session::SubscriptionItem)s.
+    SessionSubscribe(SessionSubscribeParams),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SessionCreateParams {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub working_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SessionListParams {
+    #[serde(default)]
+    pub include_archived: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRenameParams {
+    pub session: SessionId,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRef {
+    pub session: SessionId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionSubscribeParams {
+    pub session: SessionId,
+    /// Send events after this `seq`; 0 means from the start.
+    #[serde(default)]
+    pub after_seq: Seq,
 }
 
 impl Call {
     pub const DAEMON_STATUS: &str = "daemon.status";
     pub const DAEMON_SHUTDOWN: &str = "daemon.shutdown";
+    pub const SESSION_CREATE: &str = "session.create";
+    pub const SESSION_LIST: &str = "session.list";
+    pub const SESSION_RENAME: &str = "session.rename";
+    pub const SESSION_ARCHIVE: &str = "session.archive";
+    pub const SESSION_UNARCHIVE: &str = "session.unarchive";
+    pub const SESSION_SUBSCRIBE: &str = "session.subscribe";
 
     pub fn method(&self) -> &'static str {
         match self {
             Call::DaemonStatus => Self::DAEMON_STATUS,
             Call::DaemonShutdown => Self::DAEMON_SHUTDOWN,
+            Call::SessionCreate(_) => Self::SESSION_CREATE,
+            Call::SessionList(_) => Self::SESSION_LIST,
+            Call::SessionRename(_) => Self::SESSION_RENAME,
+            Call::SessionArchive(_) => Self::SESSION_ARCHIVE,
+            Call::SessionUnarchive(_) => Self::SESSION_UNARCHIVE,
+            Call::SessionSubscribe(_) => Self::SESSION_SUBSCRIBE,
         }
     }
 
     pub fn params(&self) -> Value {
-        match self {
-            Call::DaemonStatus | Call::DaemonShutdown => Value::Null,
-        }
+        let value = match self {
+            Call::DaemonStatus | Call::DaemonShutdown => return Value::Null,
+            Call::SessionCreate(p) => serde_json::to_value(p),
+            Call::SessionList(p) => serde_json::to_value(p),
+            Call::SessionRename(p) => serde_json::to_value(p),
+            Call::SessionArchive(p) | Call::SessionUnarchive(p) => serde_json::to_value(p),
+            Call::SessionSubscribe(p) => serde_json::to_value(p),
+        };
+        value.expect("params serialize to JSON")
     }
 
     pub fn into_request(self, id: RequestId) -> Request {
@@ -112,14 +194,34 @@ impl Call {
 
     /// Parses a wire request into a typed call.
     pub fn from_request(request: &Request) -> Result<Call, ErrorBody> {
-        match request.method.as_str() {
-            Self::DAEMON_STATUS => Ok(Call::DaemonStatus),
-            Self::DAEMON_SHUTDOWN => Ok(Call::DaemonShutdown),
-            other => Err(ErrorBody::new(
-                ErrorCode::UnknownMethod,
-                format!("unknown method `{other}`"),
-            )),
+        fn params<T: DeserializeOwned>(request: &Request) -> Result<T, ErrorBody> {
+            let value = match &request.params {
+                Value::Null => Value::Object(serde_json::Map::new()),
+                other => other.clone(),
+            };
+            serde_json::from_value(value).map_err(|e| {
+                ErrorBody::new(
+                    ErrorCode::InvalidParams,
+                    format!("invalid params for `{}`: {e}", request.method),
+                )
+            })
         }
+        Ok(match request.method.as_str() {
+            Self::DAEMON_STATUS => Call::DaemonStatus,
+            Self::DAEMON_SHUTDOWN => Call::DaemonShutdown,
+            Self::SESSION_CREATE => Call::SessionCreate(params(request)?),
+            Self::SESSION_LIST => Call::SessionList(params(request)?),
+            Self::SESSION_RENAME => Call::SessionRename(params(request)?),
+            Self::SESSION_ARCHIVE => Call::SessionArchive(params(request)?),
+            Self::SESSION_UNARCHIVE => Call::SessionUnarchive(params(request)?),
+            Self::SESSION_SUBSCRIBE => Call::SessionSubscribe(params(request)?),
+            other => {
+                return Err(ErrorBody::new(
+                    ErrorCode::UnknownMethod,
+                    format!("unknown method `{other}`"),
+                ));
+            }
+        })
     }
 }
 
@@ -135,6 +237,23 @@ pub struct StatusResult {
 /// Result of `daemon.shutdown`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ShutdownResult {}
+
+/// Result of `session.create`, `session.rename`, `session.archive` and `session.unarchive`:
+/// the session as it is after the call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionResult {
+    pub session: SessionInfo,
+}
+
+/// Result of `session.list`, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionListResult {
+    pub sessions: Vec<SessionInfo>,
+}
+
+/// Final result of a `session.subscribe` stream that ended without an error.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct StreamEnded {}
 
 /// Builds a successful response from a typed result.
 pub fn ok_response<T: Serialize>(id: RequestId, result: &T) -> Response {
@@ -224,7 +343,7 @@ mod tests {
         let status: StatusResult = decode_result(resp.outcome).unwrap();
         assert_eq!(status.daemon_version, "9");
 
-        let unknown_kind = r#"{"kind":"stream_item","id":1,"item":{}}"#;
+        let unknown_kind = r#"{"kind":"notification","topic":"x"}"#;
         assert_eq!(
             serde_json::from_str::<ServerMessage>(unknown_kind).unwrap(),
             ServerMessage::Unknown
@@ -253,6 +372,75 @@ mod tests {
         assert_eq!(
             Call::from_request(&req).unwrap_err().code,
             ErrorCode::UnknownMethod
+        );
+    }
+
+    #[test]
+    fn cancel_and_stream_item_wire_shapes() {
+        assert_eq!(
+            serde_json::to_value(ClientMessage::Cancel { id: 9 }).unwrap(),
+            json!({"kind": "cancel", "id": 9})
+        );
+        let item = ServerMessage::StreamItem(StreamItem {
+            id: 3,
+            item: json!({"item": "caught_up", "seq": 0}),
+        });
+        let text = serde_json::to_string(&item).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            json!({"kind": "stream_item", "id": 3, "item": {"item": "caught_up", "seq": 0}})
+        );
+        assert_eq!(serde_json::from_str::<ServerMessage>(&text).unwrap(), item);
+    }
+
+    #[test]
+    fn session_calls_round_trip_through_requests() {
+        let session = uuid::Uuid::now_v7();
+        for call in [
+            Call::SessionCreate(SessionCreateParams {
+                title: Some("t".into()),
+                working_dir: None,
+            }),
+            Call::SessionList(SessionListParams {
+                include_archived: true,
+            }),
+            Call::SessionRename(SessionRenameParams {
+                session,
+                title: None,
+            }),
+            Call::SessionArchive(SessionRef { session }),
+            Call::SessionUnarchive(SessionRef { session }),
+            Call::SessionSubscribe(SessionSubscribeParams {
+                session,
+                after_seq: 5,
+            }),
+        ] {
+            let request = call.clone().into_request(1);
+            let wire: Request =
+                serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
+            assert_eq!(Call::from_request(&wire).unwrap(), call);
+        }
+    }
+
+    #[test]
+    fn missing_params_use_defaults_and_bad_params_are_rejected() {
+        let list = Request {
+            id: 1,
+            method: "session.list".into(),
+            params: Value::Null,
+        };
+        assert_eq!(
+            Call::from_request(&list).unwrap(),
+            Call::SessionList(SessionListParams::default())
+        );
+        let bad = Request {
+            id: 2,
+            method: "session.rename".into(),
+            params: json!({"session": "not-a-uuid"}),
+        };
+        assert_eq!(
+            Call::from_request(&bad).unwrap_err().code,
+            ErrorCode::InvalidParams
         );
     }
 }

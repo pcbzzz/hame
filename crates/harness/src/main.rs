@@ -1,6 +1,8 @@
 //! The `harness` command. With no arguments it will open the TUI (not built yet);
 //! subcommands are the CLI, and `harness daemon` runs the daemon itself.
 
+mod session;
+
 use std::process::ExitCode;
 
 use anyhow::Context;
@@ -22,6 +24,11 @@ enum Command {
     Daemon {
         #[command(subcommand)]
         action: Option<DaemonAction>,
+    },
+    /// Create, list, rename, archive and watch sessions.
+    Session {
+        #[command(subcommand)]
+        action: session::SessionAction,
     },
     /// Show the daemon's status, starting it if it isn't running.
     Status {
@@ -69,7 +76,19 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             action: Some(DaemonAction::Stop),
         }) => stop_daemon(paths).await,
         Some(Command::Status { json }) => status(paths, json).await,
+        Some(Command::Session { action }) => {
+            init_logging("warn");
+            let client = connect(paths).await?;
+            session::run(&client, action).await
+        }
     }
+}
+
+/// Connects to the daemon, starting it if needed.
+async fn connect(paths: Paths) -> anyhow::Result<Client> {
+    let exe = std::env::current_exe().context("finding the harness executable")?;
+    let options = ConnectOptions::new(paths, "cli").auto_start(AutoStart::new(exe));
+    Ok(Client::connect(options).await?)
 }
 
 async fn run_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
@@ -105,9 +124,7 @@ async fn stop_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
 
 async fn status(paths: Paths, json: bool) -> anyhow::Result<ExitCode> {
     init_logging("warn");
-    let exe = std::env::current_exe().context("finding the harness executable")?;
-    let client =
-        Client::connect(ConnectOptions::new(paths, "cli").auto_start(AutoStart::new(exe))).await?;
+    let client = connect(paths).await?;
     let status = client.status().await?;
     if json {
         println!("{}", serde_json::to_string(&status)?);

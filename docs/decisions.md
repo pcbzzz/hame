@@ -188,3 +188,9 @@ The daemon asks the first time it sees a workspace or project config file. Untru
 
 ### D58. Tests run with cargo-nextest
 `cargo nextest run --workspace`, never `cargo test`; doctests, when there are any, run with `cargo test --doc`.
+
+### D59. Every request ends with exactly one response; streams send items before it
+Cancelling a request ends it with a `cancelled` error response. See [protocol.md](architecture/protocol.md).
+
+### D60. Sessions are listed and named by the end of their id
+Session ids are UUIDv7, whose leading digits are a timestamp. The CLI shows the last 8 hex digits and accepts any unique ending or prefix, or the full id.

@@ -34,7 +34,8 @@ Using it only for daemon-to-daemon traffic would mean maintaining two RPC system
 **Decided:** the shape of JSON-RPC, not the strict spec.
 
 - **Request:** `id`, `method`, `params`. **Response:** `id`, and a result or a typed error.
-- **Streams:** a request can open a stream (e.g. subscribing to a session). Its items carry the request's `id` and arrive until the stream ends or either side cancels it.
+- **Every request ends with exactly one response.** A request that opens a stream (e.g. subscribing to a session) first sends any number of stream items carrying the request's `id`; its final response ends the stream, with a result or an error.
+- **Cancel:** the client sends `cancel` with a request's `id`; the daemon stops that request and ends it with a `cancelled` error response.
 - **Errors** are a Rust enum with a stable code and message, not JSON-RPC's integer codes.
 - Left out: batches, positional parameters, the `"jsonrpc": "2.0"` field.
 
@@ -55,6 +56,8 @@ Borrowed from irpc's design:
 - **Each request is its own logical stream.** On iroh, each gets a native QUIC stream. On the local socket and WebSocket, frames carry the stream id and we multiplex ourselves.
 - **Explicit end and abort codes.** Dropping a request on either side cancels it and tells the other side why.
 - **Backpressure:** bounded buffers per stream. A client that falls behind a session subscription is dropped back to re-reading from its cursor ([event-log.md](event-log.md)).
+- **Daemon side (built):** per connection, a reader task turns frames into messages, one writer task owns the socket, and each request runs in its own task, so a long-lived stream never blocks other calls. Closing the connection stops all its requests.
+- **Known limit on the local socket:** the client reads all streams of a connection through one reader, so a consumer that stops reading one stream eventually stalls the others on that connection. On iroh each stream is an independent QUIC stream; locally, a client that needs independent streams can open a second connection.
 
 ## Handshake
 

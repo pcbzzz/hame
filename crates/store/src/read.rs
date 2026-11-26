@@ -1,0 +1,149 @@
+//! Read-only connections, kept in a small pool and used from blocking tasks so reads never
+//! wait on the writer (WAL mode lets them run concurrently).
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use harness_proto::session::{EventRecord, Seq, SessionEvent, SessionId, SessionInfo};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
+use uuid::Uuid;
+
+use crate::{StoreError, schema};
+
+const MAX_IDLE: usize = 4;
+
+#[derive(Debug)]
+pub(crate) struct Readers {
+    path: PathBuf,
+    idle: Mutex<Vec<Connection>>,
+}
+
+impl Readers {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            idle: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Runs `f` with a read-only connection.
+    pub(crate) fn with<T>(
+        &self,
+        f: impl FnOnce(&Connection) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let conn = match self.idle.lock().expect("reader pool poisoned").pop() {
+            Some(conn) => conn,
+            None => {
+                let conn = Connection::open_with_flags(
+                    &self.path,
+                    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                )?;
+                schema::configure_reader(&conn)?;
+                conn
+            }
+        };
+        let result = f(&conn);
+        let mut idle = self.idle.lock().expect("reader pool poisoned");
+        if idle.len() < MAX_IDLE {
+            idle.push(conn);
+        }
+        result
+    }
+}
+
+pub(crate) fn session_from_row(row: &Row<'_>) -> rusqlite::Result<SessionInfo> {
+    let id: Vec<u8> = row.get(0)?;
+    let archived_at: Option<i64> = row.get(4)?;
+    Ok(SessionInfo {
+        id: uuid_from(&id, 0)?,
+        title: row.get(1)?,
+        working_dir: row.get(2)?,
+        created_at: row.get(3)?,
+        archived: archived_at.is_some(),
+        last_seq: get_seq(row, 5)?,
+    })
+}
+
+/// Reads a sequence number. SQLite integers are signed; a negative one means corruption.
+pub(crate) fn get_seq(row: &Row<'_>, column: usize) -> rusqlite::Result<Seq> {
+    let value: i64 = row.get(column)?;
+    Seq::try_from(value).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(
+            column,
+            rusqlite::types::Type::Integer,
+            Box::new(e),
+        )
+    })
+}
+
+/// Converts a sequence number for SQLite.
+pub(crate) fn seq_param(seq: Seq) -> i64 {
+    i64::try_from(seq).expect("sequence numbers stay far below i64::MAX")
+}
+
+fn uuid_from(bytes: &[u8], column: usize) -> rusqlite::Result<Uuid> {
+    Uuid::from_slice(bytes).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Blob, Box::new(e))
+    })
+}
+
+pub(crate) fn session(conn: &Connection, id: SessionId) -> Result<Option<SessionInfo>, StoreError> {
+    conn.query_row(
+        "SELECT id, title, working_dir, created_at, archived_at, last_seq FROM sessions WHERE id = ?1",
+        params![id.as_bytes().as_slice()],
+        session_from_row,
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+pub(crate) fn list_sessions(
+    conn: &Connection,
+    include_archived: bool,
+) -> Result<Vec<SessionInfo>, StoreError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, title, working_dir, created_at, archived_at, last_seq FROM sessions
+         WHERE ?1 OR archived_at IS NULL
+         ORDER BY created_at DESC, id DESC",
+    )?;
+    let rows = stmt.query_map(params![include_archived], session_from_row)?;
+    rows.collect::<Result<_, _>>().map_err(Into::into)
+}
+
+/// Events of `session` with `seq > after`, oldest first, at most `limit`.
+pub(crate) fn events_after(
+    conn: &Connection,
+    session: SessionId,
+    after: Seq,
+    limit: usize,
+) -> Result<Vec<EventRecord>, StoreError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT seq, id, type, version, ts, payload FROM events
+         WHERE session = ?1 AND seq > ?2
+         ORDER BY seq
+         LIMIT ?3",
+    )?;
+    let mut rows = stmt.query(params![
+        session.as_bytes().as_slice(),
+        seq_param(after),
+        limit as i64
+    ])?;
+    let mut records = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id: Vec<u8> = row.get(1)?;
+        let kind: String = row.get(2)?;
+        let version: u32 = row.get(3)?;
+        let payload: String = row.get(5)?;
+        let payload =
+            serde_json::from_str(&payload).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        let event = SessionEvent::decode(&kind, version, payload)?;
+        records.push(EventRecord {
+            session,
+            seq: get_seq(row, 0)?,
+            id: uuid_from(&id, 1)?,
+            ts: row.get(4)?,
+            event,
+        });
+    }
+    Ok(records)
+}

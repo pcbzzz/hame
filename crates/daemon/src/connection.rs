@@ -1,21 +1,38 @@
-//! One client connection: check who it is, handshake, then answer requests.
+//! One client connection: check who it is, handshake, then serve requests concurrently.
+//!
+//! Tasks per connection:
+//! - a reader task that turns frames into messages (reading frames inside `select!` isn't
+//!   safe: a cancelled read could lose half a frame),
+//! - one writer task, the only thing that writes to the socket,
+//! - one task per request, so a long-lived stream doesn't block other calls.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use harness_proto::frame::{self, FrameError};
 use harness_proto::handshake::{self, DaemonInfo, Hello, HelloReply};
 use harness_proto::message::{
-    Call, ClientMessage, ErrorBody, ErrorCode, Request, Response, ServerMessage, ShutdownResult,
-    StatusResult, error_response, ok_response,
+    Call, ClientMessage, ErrorBody, ErrorCode, Request, RequestId, Response, ServerMessage,
+    SessionListResult, SessionResult, ShutdownResult, StatusResult, StreamEnded, StreamItem,
+    error_response, ok_response,
 };
+use harness_proto::session::{SessionEvent, SubscriptionItem};
+use harness_store::{Item, StoreError};
 use interprocess::local_socket::tokio::{Stream, prelude::*};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 
 use crate::Shared;
 
 /// How long a client gets to send its hello before being disconnected.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// Outgoing messages buffered per connection before request tasks wait for the socket.
+const OUTGOING_BUFFER: usize = 256;
+
+/// An outgoing message, with an optional notice once it has been written and flushed.
+type Outgoing = (ServerMessage, Option<oneshot::Sender<()>>);
 
 pub(crate) async fn serve(stream: Stream, shared: Arc<Shared>) {
     if !peer_allowed(&stream, &shared) {
@@ -57,50 +74,232 @@ pub(crate) async fn serve(stream: Stream, shared: Arc<Shared>) {
     };
     debug!(client = %hello.client.kind, version = %hello.client.version, protocol_version, "client connected");
 
-    loop {
-        let message: ClientMessage = match frame::read(&mut reader).await {
-            Ok(message) => message,
-            Err(FrameError::Closed) => break,
-            Err(e) => {
-                warn!(error = %e, "dropping connection after unreadable frame");
+    let (out_tx, mut out_rx) = mpsc::channel::<Outgoing>(OUTGOING_BUFFER);
+    let writer_task = tokio::spawn(async move {
+        while let Some((message, written)) = out_rx.recv().await {
+            if let Err(e) = frame::write(&mut writer, &message).await {
+                debug!(error = %e, "client went away");
                 break;
             }
-        };
-        let ClientMessage::Request(request) = message;
-        let (response, then_shutdown) = handle(&request, protocol_version, &shared);
-        if let Err(e) = frame::write(&mut writer, &ServerMessage::Response(response)).await {
-            debug!(error = %e, "client went away");
-            break;
+            if let Some(written) = written {
+                let _ = written.send(());
+            }
         }
-        if then_shutdown {
-            let _ = shared.shutdown.send(true);
+    });
+
+    let (in_tx, mut in_rx) = mpsc::channel::<ClientMessage>(64);
+    let reader_task = tokio::spawn(async move {
+        loop {
+            match frame::read::<_, ClientMessage>(&mut reader).await {
+                Ok(message) => {
+                    if in_tx.send(message).await.is_err() {
+                        break;
+                    }
+                }
+                Err(FrameError::Closed) => break,
+                Err(e) => {
+                    warn!(error = %e, "dropping connection after unreadable frame");
+                    break;
+                }
+            }
+        }
+    });
+
+    let ctx = Arc::new(RequestContext {
+        shared,
+        protocol_version,
+        out: out_tx,
+    });
+    let mut running: HashMap<RequestId, oneshot::Sender<()>> = HashMap::new();
+    let mut tasks: JoinSet<RequestId> = JoinSet::new();
+    loop {
+        tokio::select! {
+            message = in_rx.recv() => match message {
+                Some(ClientMessage::Request(request)) => {
+                    let id = request.id;
+                    if running.contains_key(&id) {
+                        let error = ErrorBody::new(ErrorCode::InvalidParams, format!("request id {id} is already in use"));
+                        let _ = ctx.out.send((ServerMessage::Response(error_response(id, error)), None)).await;
+                        continue;
+                    }
+                    let (cancel_tx, cancel_rx) = oneshot::channel();
+                    running.insert(id, cancel_tx);
+                    let ctx = Arc::clone(&ctx);
+                    tasks.spawn(async move {
+                        if let Some(response) = handle(&ctx, request, cancel_rx).await {
+                            let _ = ctx.out.send((ServerMessage::Response(response), None)).await;
+                        }
+                        id
+                    });
+                }
+                Some(ClientMessage::Cancel { id }) => {
+                    if let Some(cancel) = running.remove(&id) {
+                        let _ = cancel.send(());
+                    }
+                }
+                None => break,
+            },
+            Some(done) = tasks.join_next() => {
+                if let Ok(id) = done {
+                    running.remove(&id);
+                }
+            }
+        }
+    }
+
+    // The client is gone: stop its requests (dropping streams), then let the writer finish.
+    tasks.shutdown().await;
+    reader_task.abort();
+    drop(ctx);
+    let _ = writer_task.await;
+}
+
+struct RequestContext {
+    shared: Arc<Shared>,
+    protocol_version: u32,
+    out: mpsc::Sender<Outgoing>,
+}
+
+/// Answers one request. Streams send their items through `ctx.out` before returning the
+/// final response. Returns `None` when the response has already been sent.
+async fn handle(
+    ctx: &RequestContext,
+    request: Request,
+    cancel: oneshot::Receiver<()>,
+) -> Option<Response> {
+    let id = request.id;
+    if *ctx.shared.shutdown.borrow() {
+        return Some(error_response(
+            id,
+            ErrorBody::new(ErrorCode::ShuttingDown, "daemon is shutting down"),
+        ));
+    }
+    let call = match Call::from_request(&request) {
+        Ok(call) => call,
+        Err(error) => return Some(error_response(id, error)),
+    };
+    let store = &ctx.shared.store;
+    let result = match call {
+        Call::DaemonStatus => {
+            return Some(ok_response(
+                id,
+                &StatusResult {
+                    daemon_version: harness_proto::VERSION.to_string(),
+                    protocol_version: ctx.protocol_version,
+                    pid: std::process::id(),
+                    uptime_secs: ctx.shared.started.elapsed().as_secs(),
+                },
+            ));
+        }
+        Call::DaemonShutdown => {
+            // Make sure the reply reaches the client before the daemon starts exiting.
+            let (written_tx, written_rx) = oneshot::channel();
+            let reply = ServerMessage::Response(ok_response(id, &ShutdownResult {}));
+            if ctx.out.send((reply, Some(written_tx))).await.is_ok() {
+                let _ = tokio::time::timeout(Duration::from_secs(2), written_rx).await;
+            }
+            let _ = ctx.shared.shutdown.send(true);
+            return None;
+        }
+        Call::SessionCreate(params) => store
+            .create_session(params.title, params.working_dir)
+            .await
+            .map(|w| to_result(&SessionResult { session: w.session })),
+        Call::SessionList(params) => store
+            .list_sessions(params.include_archived)
+            .await
+            .map(|sessions| to_result(&SessionListResult { sessions })),
+        Call::SessionRename(params) => store
+            .append(
+                params.session,
+                SessionEvent::Renamed {
+                    title: params.title,
+                },
+            )
+            .await
+            .map(|w| to_result(&SessionResult { session: w.session })),
+        Call::SessionArchive(params) => store
+            .append(params.session, SessionEvent::Archived)
+            .await
+            .map(|w| to_result(&SessionResult { session: w.session })),
+        Call::SessionUnarchive(params) => store
+            .append(params.session, SessionEvent::Unarchived)
+            .await
+            .map(|w| to_result(&SessionResult { session: w.session })),
+        Call::SessionSubscribe(params) => {
+            return Some(subscribe(ctx, id, params.session, params.after_seq, cancel).await);
+        }
+    };
+    Some(match result {
+        Ok(outcome) => Response { id, outcome },
+        Err(e) => error_response(id, store_error(e)),
+    })
+}
+
+async fn subscribe(
+    ctx: &RequestContext,
+    id: RequestId,
+    session: harness_proto::session::SessionId,
+    after: harness_proto::session::Seq,
+    mut cancel: oneshot::Receiver<()>,
+) -> Response {
+    let mut subscription = match ctx.shared.store.subscribe(session, after).await {
+        Ok(subscription) => subscription,
+        Err(e) => return error_response(id, store_error(e)),
+    };
+    loop {
+        let item = tokio::select! {
+            _ = &mut cancel => {
+                return error_response(id, ErrorBody::new(ErrorCode::Cancelled, "subscription cancelled"));
+            }
+            item = subscription.next() => item,
+        };
+        let item = match item {
+            Ok(Some(Item::Event(record))) => SubscriptionItem::Event {
+                record: (*record).clone(),
+            },
+            Ok(Some(Item::CaughtUp(seq))) => SubscriptionItem::CaughtUp { seq },
+            Ok(None) => return ok_response(id, &StreamEnded {}),
+            Err(e) => return error_response(id, store_error(e)),
+        };
+        let item = match serde_json::to_value(&item) {
+            Ok(item) => item,
+            Err(e) => {
+                return error_response(id, ErrorBody::new(ErrorCode::Internal, e.to_string()));
+            }
+        };
+        if ctx
+            .out
+            .send((ServerMessage::StreamItem(StreamItem { id, item }), None))
+            .await
+            .is_err()
+        {
+            // The connection is closing; nobody is left to answer.
+            return ok_response(id, &StreamEnded {});
         }
     }
 }
 
-/// Answers one request. The bool says whether to shut down after the reply is sent.
-fn handle(request: &Request, protocol_version: u32, shared: &Shared) -> (Response, bool) {
-    if *shared.shutdown.borrow() {
-        return (
-            error_response(
-                request.id,
-                ErrorBody::new(ErrorCode::ShuttingDown, "daemon is shutting down"),
-            ),
-            false,
-        );
+fn to_result<T: serde::Serialize>(value: &T) -> harness_proto::message::Outcome {
+    match serde_json::to_value(value) {
+        Ok(value) => harness_proto::message::Outcome::Result(value),
+        Err(e) => harness_proto::message::Outcome::Error(ErrorBody::new(
+            ErrorCode::Internal,
+            e.to_string(),
+        )),
     }
-    match Call::from_request(request) {
-        Ok(Call::DaemonStatus) => {
-            let status = StatusResult {
-                daemon_version: harness_proto::VERSION.to_string(),
-                protocol_version,
-                pid: std::process::id(),
-                uptime_secs: shared.started.elapsed().as_secs(),
-            };
-            (ok_response(request.id, &status), false)
+}
+
+fn store_error(e: StoreError) -> ErrorBody {
+    match e {
+        StoreError::NotFound(id) => {
+            ErrorBody::new(ErrorCode::NotFound, format!("session {id} not found"))
         }
-        Ok(Call::DaemonShutdown) => (ok_response(request.id, &ShutdownResult {}), true),
-        Err(error) => (error_response(request.id, error), false),
+        StoreError::InvalidEvent(message) => ErrorBody::new(ErrorCode::InvalidParams, message),
+        other => {
+            warn!(error = %other, "store error");
+            ErrorBody::new(ErrorCode::Internal, other.to_string())
+        }
     }
 }
 

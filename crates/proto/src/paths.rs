@@ -82,6 +82,11 @@ impl Paths {
         self.runtime.join("daemon.lock")
     }
 
+    /// The daemon's SQLite database: session event logs and derived tables.
+    pub fn database(&self) -> PathBuf {
+        self.data.join("harness.db")
+    }
+
     pub fn daemon_log(&self) -> PathBuf {
         self.state.join("daemon.log")
     }

@@ -4,7 +4,8 @@
 //! 1. Create the private runtime folder.
 //! 2. Take the OS lock on `daemon.lock`. Holding it is what makes this the only daemon, and
 //!    what makes it safe to remove a socket left behind by a crashed daemon.
-//! 3. Bind the socket and serve connections until asked to stop.
+//! 3. Open the session store (only the lock holder may write to it).
+//! 4. Bind the socket and serve connections until asked to stop.
 
 mod connection;
 mod lock;
@@ -14,6 +15,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use harness_proto::paths::{self, Paths};
+use harness_store::{Store, StoreError};
 use interprocess::local_socket::{ListenerOptions, tokio::prelude::*};
 use tokio::sync::watch;
 use tracing::{info, warn};
@@ -26,6 +28,8 @@ pub enum RunError {
     AlreadyRunning { pid: Option<u32> },
     #[error("socket path {0} is too long for this OS (max {max} bytes); set HARNESS_HOME to a shorter folder", max = paths::MAX_SOCKET_PATH_LEN)]
     SocketPathTooLong(PathBuf),
+    #[error("opening the session store: {0}")]
+    Store(#[from] StoreError),
     #[error("{context}: {source}")]
     Io {
         context: String,
@@ -48,6 +52,7 @@ pub(crate) struct Shared {
     pub shutdown: watch::Sender<bool>,
     /// The OS user allowed to connect. `None` where peer credentials aren't checked.
     pub owner_uid: Option<u32>,
+    pub store: Store,
 }
 
 /// Runs the daemon until it receives SIGINT/SIGTERM or a `daemon.shutdown` call.
@@ -58,6 +63,7 @@ pub async fn run(paths: Paths) -> Result<(), RunError> {
         return Err(RunError::SocketPathTooLong(socket_path));
     }
     let lock = DaemonLock::acquire(&paths.lock())?;
+    let store = Store::open(&paths.database())?;
 
     // We hold the lock, so any socket file here belongs to a daemon that died.
     match std::fs::remove_file(&socket_path) {
@@ -79,6 +85,7 @@ pub async fn run(paths: Paths) -> Result<(), RunError> {
         started: Instant::now(),
         shutdown: shutdown_tx,
         owner_uid: lock::owner_uid(&paths.runtime),
+        store,
     });
     info!(pid = std::process::id(), socket = %socket_path.display(), "daemon started");
 

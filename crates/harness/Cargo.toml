@@ -24,6 +24,7 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 interprocess.workspace = true
 tempfile.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

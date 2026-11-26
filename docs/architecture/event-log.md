@@ -21,13 +21,15 @@ events(
   type     TEXT    NOT NULL,
   version  INTEGER NOT NULL,      -- event schema version
   ts       INTEGER NOT NULL,
-  payload  BLOB    NOT NULL,
+  payload  TEXT    NOT NULL,      -- JSON, readable with the sqlite3 command
   UNIQUE(session, seq)
 )
 ```
 
+**Built** (in the `store` crate), together with a derived `sessions` table (title, working directory, created and archived times, last `seq`) updated in the same transaction as each event. Migrations are tracked with SQLite's `user_version`; a database written by a newer harness is refused rather than misread.
+
 - **Clients use `seq` as their cursor:** "everything in this session after seq N". `pos` serves global feeds (e.g. "anything new in any session").
-- **One writer task** in the daemon assigns `seq`, so there are no gaps or races.
+- **One writer thread** in the daemon assigns `seq`, so there are no gaps or races. Reads use separate read-only connections and never wait on it.
 - **Event IDs aren't the order.** UUIDv7 IDs exist for deduplication (e.g. a client retrying a command); ordering always comes from `seq`.
 - **Projections** (session list, current state) are derived tables updated in the same transaction, and can be rebuilt by replaying.
 

@@ -8,7 +8,9 @@ publish.workspace = true
 
 [dependencies]
 harness-proto.workspace = true
+harness-store.workspace = true
 interprocess.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
