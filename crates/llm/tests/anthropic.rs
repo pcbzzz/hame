@@ -1,0 +1,612 @@
+//! The Anthropic adapter against real recorded streams, replayed through a local fake
+//! server. Recordings live in `tests/fixtures/anthropic/` and are made with
+//! `examples/record.rs`. Assertions check structure (stop reasons, block kinds, signatures,
+//! exact replay), not exact model wording, so re-recording doesn't break them.
+
+mod support;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use harness_llm::anthropic::{self, Anthropic, AnthropicConfig, ApiKey, request};
+use harness_llm::{
+    Block, BlockKind, Completion, ErrorKind, Event, LlmError, Message, Provider, Request, Role,
+    StopReason, ToolDef,
+};
+use serde_json::{Value, json};
+use support::{FakeServer, Reply};
+
+const CREDENTIAL: &str = "test-key";
+
+fn fixture(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/anthropic")
+        .join(format!("{name}.sse"));
+    std::fs::read(&path).unwrap_or_else(|_| {
+        panic!(
+            "missing recording {}; record it with \
+             `ANTHROPIC_API_KEY=... cargo run -p harness-llm --example record {name}`",
+            path.display()
+        )
+    })
+}
+
+fn adapter(server: &FakeServer) -> Anthropic {
+    let mut config = AnthropicConfig::new(ApiKey::new("sk-test"), CREDENTIAL);
+    config.base_url = server.base_url.clone();
+    Anthropic::new(config).unwrap()
+}
+
+fn weather_tool() -> ToolDef {
+    ToolDef {
+        name: "get_weather".into(),
+        description: "Weather".into(),
+        input_schema: json!({"type": "object", "properties": {"city": {"type": "string"}}}),
+    }
+}
+
+fn request(messages: Vec<Message>) -> Request {
+    Request {
+        model: "claude-opus-5-5".into(),
+        system: Some("Be brief.".into()),
+        messages,
+        tools: vec![weather_tool()],
+        reasoning: None,
+        max_tokens: 64_000,
+    }
+}
+
+/// Streams raw bytes through the adapter and collects every event (or the first error).
+async fn run_bytes(body: Vec<u8>, chunk: usize) -> (Vec<Event>, Option<LlmError>) {
+    let server = FakeServer::start(Reply::Sse { body, chunk }).await;
+    let adapter = adapter(&server);
+    let mut stream = adapter
+        .stream(&request(vec![Message::user_text("hi")]))
+        .await
+        .unwrap();
+    let mut events = Vec::new();
+    while let Some(item) = tokio::time::timeout(Duration::from_secs(10), stream.recv())
+        .await
+        .expect("stream stalled")
+    {
+        match item {
+            Ok(event) => events.push(event),
+            Err(e) => return (events, Some(e)),
+        }
+    }
+    (events, None)
+}
+
+async fn run(name: &str, chunk: usize) -> (Vec<Event>, Option<LlmError>) {
+    run_bytes(fixture(name), chunk).await
+}
+
+fn completion(events: &[Event]) -> &Completion {
+    match events.last() {
+        Some(Event::Done(c)) => c,
+        other => panic!("expected Done last, got {other:?}"),
+    }
+}
+
+fn block_types(body: &Value, message: usize) -> Vec<String> {
+    body["messages"][message]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["type"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn request_shape_and_headers() {
+    let server = FakeServer::start(Reply::Sse {
+        body: fixture("text"),
+        chunk: 4096,
+    })
+    .await;
+    let adapter = adapter(&server);
+    let mut stream = adapter
+        .stream(&request(vec![Message::user_text("hi")]))
+        .await
+        .unwrap();
+    while stream.recv().await.is_some() {}
+
+    let captured = &server.requests()[0];
+    assert_eq!(captured.path, "/v1/messages");
+    assert_eq!(captured.headers["x-api-key"], "sk-test");
+    assert_eq!(captured.headers["anthropic-version"], "2026-10-21");
+    let body: Value = serde_json::from_str(&captured.body).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "model": "claude-opus-5-5",
+            "max_tokens": 64000,
+            "stream": true,
+            "cache_control": {"type": "ephemeral"},
+            "system": "Be brief.",
+            "tools": [{
+                "name": "get_weather",
+                "description": "Weather",
+                "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}},
+                "eager_input_streaming": true,
+            }],
+            "thinking": {"type": "adaptive", "display": "summarized"},
+            // No level requested: the model's default from the catalog.
+            "output_config": {"effort": "medium"},
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+        })
+    );
+    for banned in ["temperature", "top_p", "top_k"] {
+        assert!(
+            body.get(banned).is_none(),
+            "{banned} is rejected by this API version"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unknown_reasoning_level_is_rejected_before_sending() {
+    let mut req = request(vec![Message::user_text("hi")]);
+    req.reasoning = Some("turbo".into());
+    let err = request::body(&req, CREDENTIAL).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidRequest);
+    assert!(err.message.contains("low, medium, high, xhigh, max"));
+}
+
+#[tokio::test]
+async fn text_stream() {
+    let (events, err) = run("text", 4096).await;
+    assert!(err.is_none(), "{err:?}");
+    assert!(matches!(
+        &events[0],
+        Event::MessageStart { id: Some(_), .. }
+    ));
+    let deltas: String = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::TextDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let done = completion(&events);
+    assert_eq!(done.stop, StopReason::EndTurn);
+    assert!(done.usage.input_tokens > 0 && done.usage.output_tokens > 0);
+    let text: String = done
+        .message
+        .content
+        .iter()
+        .filter_map(|b| match b {
+            Block::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(!text.is_empty());
+    assert_eq!(
+        text, deltas,
+        "the assembled text is exactly the streamed deltas"
+    );
+}
+
+#[tokio::test]
+async fn chunking_never_changes_the_result() {
+    let (whole, _) = run("thinking_tool", 1 << 20).await;
+    for chunk in [1, 3, 17, 200] {
+        let (events, err) = run("thinking_tool", chunk).await;
+        assert!(err.is_none(), "chunk {chunk}: {err:?}");
+        assert_eq!(completion(&events), completion(&whole), "chunk {chunk}");
+    }
+}
+
+#[tokio::test]
+async fn thinking_and_tool_use() {
+    let (events, err) = run("thinking_tool", 64).await;
+    assert!(err.is_none(), "{err:?}");
+    let done = completion(&events);
+    assert_eq!(done.stop, StopReason::ToolUse);
+
+    let reasoning: Vec<_> = done
+        .message
+        .content
+        .iter()
+        .filter_map(|b| match b {
+            Block::Reasoning { raw, .. } => Some(raw),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !reasoning.is_empty(),
+        "the recording should contain thinking; re-record thinking_tool"
+    );
+    for raw in &reasoning {
+        if raw.json["type"] == "thinking" {
+            assert!(
+                raw.json["signature"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty()),
+                "thinking blocks must keep their signature"
+            );
+        }
+        assert_eq!(raw.credential, CREDENTIAL);
+    }
+
+    let index = done
+        .message
+        .content
+        .iter()
+        .position(|b| matches!(b, Block::ToolUse { .. }))
+        .expect("a tool call");
+    let Block::ToolUse {
+        id,
+        name,
+        input,
+        complete,
+        ..
+    } = &done.message.content[index]
+    else {
+        unreachable!()
+    };
+    assert_eq!(name, "get_weather");
+    assert!(input["city"].is_string(), "input: {input}");
+    assert!(*complete);
+    assert!(events.contains(&Event::BlockStart {
+        index,
+        kind: BlockKind::ToolUse {
+            id: id.clone(),
+            name: name.clone()
+        }
+    }));
+}
+
+/// The core replay guarantee: an assembled reply goes back to the API as exactly the
+/// blocks Anthropic sent, and the same history always serializes to the same bytes.
+#[tokio::test]
+async fn replies_replay_exactly_and_deterministically() {
+    let (events, _) = run("thinking_tool", 64).await;
+    let reply = completion(&events).message.clone();
+    let tool_id = reply
+        .content
+        .iter()
+        .find_map(|b| match b {
+            Block::ToolUse { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let raws: Vec<Value> = reply
+        .content
+        .iter()
+        .map(|b| b.raw().unwrap().json.clone())
+        .collect();
+    let history = vec![
+        Message::user_text("hi"),
+        reply,
+        Message {
+            role: Role::User,
+            content: vec![Block::ToolResult {
+                tool_use_id: tool_id.clone(),
+                content: vec![Block::text("sunny")],
+                is_error: false,
+            }],
+        },
+    ];
+    let first = request::body(&request(history.clone()), CREDENTIAL).unwrap();
+    let second = request::body(&request(history), CREDENTIAL).unwrap();
+    assert_eq!(
+        first.to_string(),
+        second.to_string(),
+        "serialization must be byte-stable"
+    );
+    assert_eq!(first["messages"][1]["role"], "assistant");
+    assert_eq!(first["messages"][1]["content"], Value::Array(raws));
+    assert_eq!(
+        first["messages"][2]["content"][0],
+        json!({"type": "tool_result", "tool_use_id": tool_id, "content": [{"type": "text", "text": "sunny"}]})
+    );
+}
+
+#[tokio::test]
+async fn reasoning_from_another_credential_is_not_sent() {
+    let (events, _) = run("thinking_tool", 64).await;
+    let reply = completion(&events).message.clone();
+    let body = request::body(
+        &request(vec![Message::user_text("hi"), reply]),
+        "other-account",
+    )
+    .unwrap();
+    let types = block_types(&body, 1);
+    assert!(!types.iter().any(|t| t.contains("thinking")), "{types:?}");
+    assert!(types.contains(&"tool_use".to_string()));
+}
+
+#[tokio::test]
+async fn tool_calls_cut_off_by_max_tokens_are_incomplete() {
+    let (events, err) = run("max_tokens_tool", 64).await;
+    assert!(err.is_none(), "{err:?}");
+    let done = completion(&events);
+    assert_eq!(done.stop, StopReason::MaxTokens);
+    let tools: Vec<bool> = done
+        .message
+        .content
+        .iter()
+        .filter_map(|b| match b {
+            Block::ToolUse { complete, .. } => Some(*complete),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !tools.is_empty(),
+        "the recording should be cut off inside a tool call; re-record max_tokens_tool"
+    );
+    assert!(tools.iter().all(|c| !c), "no cut-off tool call may run");
+}
+
+#[tokio::test]
+async fn web_search_blocks_are_kept_and_replayed() {
+    let (events, err) = run("web_search", 64).await;
+    assert!(err.is_none(), "{err:?}");
+    let done = completion(&events);
+    assert_eq!(done.stop, StopReason::EndTurn);
+    let others: Vec<&str> = done
+        .message
+        .content
+        .iter()
+        .filter_map(|b| match b {
+            Block::Other { raw } => raw.json["type"].as_str(),
+            _ => None,
+        })
+        .collect();
+    assert!(others.contains(&"server_tool_use"), "{others:?}");
+    assert!(others.contains(&"web_search_tool_result"), "{others:?}");
+    // Server-side tool calls stream their input in fragments; it must be assembled.
+    let server_inputs: Vec<&Value> = done
+        .message
+        .content
+        .iter()
+        .filter_map(|b| match b {
+            Block::Other { raw } if raw.json["type"] == "server_tool_use" => {
+                Some(&raw.json["input"])
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        server_inputs
+            .iter()
+            .all(|i| i.as_object().is_some_and(|o| !o.is_empty())),
+        "server tool inputs: {server_inputs:?}"
+    );
+
+    let original: Vec<String> = done
+        .message
+        .content
+        .iter()
+        .map(|b| b.raw().unwrap().json["type"].as_str().unwrap().to_string())
+        .collect();
+    let body = request::body(
+        &request(vec![Message::user_text("hi"), done.message.clone()]),
+        CREDENTIAL,
+    )
+    .unwrap();
+    assert_eq!(block_types(&body, 1), original);
+}
+
+#[tokio::test]
+async fn parallel_tool_calls_are_all_assembled() {
+    let (events, err) = run("parallel_tools", 64).await;
+    assert!(err.is_none(), "{err:?}");
+    let done = completion(&events);
+    assert_eq!(done.stop, StopReason::ToolUse);
+    let calls: Vec<(&String, &Value, bool)> = done
+        .message
+        .content
+        .iter()
+        .filter_map(|b| match b {
+            Block::ToolUse {
+                id,
+                input,
+                complete,
+                ..
+            } => Some((id, input, *complete)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        calls.len() >= 2,
+        "the recording should have several parallel calls; re-record parallel_tools"
+    );
+    let mut ids: Vec<&String> = calls.iter().map(|(id, _, _)| *id).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), calls.len(), "every call has its own id");
+    for (_, input, complete) in &calls {
+        assert!(complete);
+        assert!(input["city"].is_string(), "input: {input}");
+    }
+}
+
+#[tokio::test]
+async fn citations_are_kept_and_replayed() {
+    let (events, err) = run("citations", 64).await;
+    assert!(err.is_none(), "{err:?}");
+    let done = completion(&events);
+    let cited: Vec<&Value> = done
+        .message
+        .content
+        .iter()
+        .filter_map(|b| match b {
+            Block::Text { raw: Some(raw), .. } => raw.json.get("citations"),
+            _ => None,
+        })
+        .filter(|c| c.as_array().is_some_and(|a| !a.is_empty()))
+        .collect();
+    assert!(
+        !cited.is_empty(),
+        "the recording should contain citations; re-record citations"
+    );
+    let body = request::body(
+        &request(vec![Message::user_text("hi"), done.message.clone()]),
+        CREDENTIAL,
+    )
+    .unwrap();
+    let replayed: Vec<&Value> = body["messages"][1]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|b| b.get("citations"))
+        .filter(|c| c.as_array().is_some_and(|a| !a.is_empty()))
+        .collect();
+    assert_eq!(replayed, cited, "citations go back exactly as received");
+}
+
+/// The real-world check of the replay guarantee: the recorder built the next turn of the
+/// `thinking_tool` conversation with this crate and the real API accepted it (signatures
+/// included). Here we check the adapter still builds exactly that request.
+#[tokio::test]
+async fn the_real_api_accepted_our_replay() {
+    let (events, err) = run("followup", 64).await;
+    assert!(err.is_none(), "{err:?}");
+    completion(&events);
+
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/anthropic/followup.request.json");
+    let sent: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let assistant = &sent["messages"][1];
+    assert_eq!(assistant["role"], "assistant");
+    let has_signed_thinking =
+        assistant["content"].as_array().unwrap().iter().any(|b| {
+            b["type"] == "thinking" && b["signature"].as_str().is_some_and(|s| !s.is_empty())
+        });
+    assert!(
+        has_signed_thinking,
+        "the accepted request replayed a signed thinking block"
+    );
+
+    // The recorder tags blocks with the "recording" credential.
+    let reply =
+        anthropic::assemble(&fixture("thinking_tool"), "claude-sonnet-5-5", "recording").unwrap();
+    let rebuilt = request::body(
+        &request(vec![Message::user_text("hi"), reply.message]),
+        "recording",
+    )
+    .unwrap();
+    assert_eq!(
+        rebuilt["messages"][1], *assistant,
+        "the adapter no longer replays the reply the way the API accepted it \
+         (if thinking_tool was re-recorded alone, record it again: followup is recorded with it)"
+    );
+}
+
+#[tokio::test]
+async fn a_stream_that_ends_early_is_a_network_error() {
+    // A real recording cut off after its first text delta.
+    let full = String::from_utf8(fixture("text")).unwrap();
+    let delta = full
+        .find("event: content_block_delta")
+        .expect("a text delta");
+    let end = delta + full[delta..].find("\n\n").unwrap() + 2;
+    let (events, err) = run_bytes(full.as_bytes()[..end].to_vec(), 64).await;
+    assert!(!events.iter().any(|e| matches!(e, Event::Done(_))));
+    let err = err.expect("an error");
+    assert_eq!(err.kind, ErrorKind::Network);
+    assert!(err.retryable());
+}
+
+/// Every recording assembles into a completion, whatever chunk size it arrives in.
+#[tokio::test]
+async fn every_recording_assembles() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/anthropic");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .strip_suffix(".sse")
+                .map(str::to_string)
+        })
+        .collect();
+    names.sort();
+    assert!(!names.is_empty(), "no recordings in {}", dir.display());
+    for name in names {
+        let (events, err) = run(&name, 97).await;
+        assert!(err.is_none(), "{name}: {err:?}");
+        completion(&events);
+    }
+}
+
+async fn http_error(code: u16, headers: Vec<(&'static str, String)>, body: &str) -> LlmError {
+    let server = FakeServer::start(Reply::Status {
+        code,
+        headers,
+        body: body.to_string(),
+    })
+    .await;
+    adapter(&server)
+        .stream(&request(vec![Message::user_text("hi")]))
+        .await
+        .expect_err("an HTTP error")
+}
+
+/// HTTP errors can't be recorded on demand; bodies follow Anthropic's documented format.
+#[tokio::test]
+async fn http_errors_are_classified() {
+    let rate = http_error(
+        429,
+        vec![("retry-after", "7".into())],
+        r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow"}}"#,
+    )
+    .await;
+    assert_eq!(
+        (rate.kind, rate.status),
+        (ErrorKind::RateLimited, Some(429))
+    );
+    assert_eq!(rate.retry_after, Some(Duration::from_secs(7)));
+
+    let busy = http_error(
+        529,
+        vec![],
+        r#"{"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#,
+    )
+    .await;
+    assert!(busy.retryable());
+
+    let bad = http_error(
+        400,
+        vec![],
+        r#"{"type":"error","error":{"type":"invalid_request_error","message":"no"}}"#,
+    )
+    .await;
+    assert_eq!(bad.kind, ErrorKind::InvalidRequest);
+    assert_eq!(bad.message, "no");
+    assert!(!bad.retryable());
+}
+
+#[tokio::test]
+async fn api_keys_never_appear_in_debug_output() {
+    let config = AnthropicConfig::new(ApiKey::new("sk-secret-value"), "c");
+    assert!(!format!("{config:?}").contains("sk-secret-value"));
+}
+
+/// Talks to the real API. Skipped unless explicitly requested with a key:
+/// `ANTHROPIC_API_KEY=... cargo nextest run -p harness-llm --run-ignored only`
+#[tokio::test]
+#[ignore = "calls the real Anthropic API"]
+async fn live_anthropic_round_trip() {
+    let key = std::env::var("ANTHROPIC_API_KEY").expect("ANTHROPIC_API_KEY");
+    let adapter = Anthropic::new(AnthropicConfig::new(ApiKey::new(key), "live")).unwrap();
+    let req = Request {
+        model: "claude-haiku-5-5".into(),
+        system: None,
+        messages: vec![Message::user_text("Reply with the single word: ok")],
+        tools: vec![],
+        reasoning: Some("low".into()),
+        max_tokens: 1_000,
+    };
+    let mut stream = adapter.stream(&req).await.unwrap();
+    let mut done = None;
+    while let Some(item) = stream.recv().await {
+        if let Event::Done(c) = item.unwrap() {
+            done = Some(c);
+        }
+    }
+    assert_eq!(done.expect("a completion").stop, StopReason::EndTurn);
+}

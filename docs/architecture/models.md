@@ -86,6 +86,21 @@ trait Provider {
 
 More providers and login types can be added by plugins, which reuse these wire formats or implement their own ([plugins.md](plugins.md)).
 
+### The Anthropic adapter (built)
+
+- **Requests** always stream, with `anthropic-version: 2026-10-21`. That version rejects sampling parameters (`temperature`, `top_p`, `top_k`), so the adapter never sends them.
+- **Thinking** is adaptive with readable summaries (`display: "summarized"`), so clients can show reasoning. The reasoning level goes in `output_config.effort`; with no level chosen, the model's default from the catalog is sent.
+- **Tools** get `eager_input_streaming`, so large inputs (file contents, code) stream as they're generated.
+- **Caching:** automatic prompt caching on every request. The request body is deterministic (key order preserved), so a growing conversation keeps a byte-identical prefix.
+- **Replay:** blocks Anthropic produced are sent back as their stored raw JSON. Thinking blocks produced under a different credential are left out, since they only work in the account that created them.
+- **Tool calls that must not run:** a tool call whose input doesn't parse is marked incomplete, and so is **every** tool call in a response that stopped for max tokens or a refusal, even if its input parsed. The agent loop must never run an incomplete tool call.
+- **Unknown block types** are kept as they arrived and replayed unchanged, with their input assembled when it streams in fragments (e.g. `server_tool_use` blocks from web search).
+- **A response cut off by max tokens ends without closing its last block** (seen in real recordings). The adapter closes it; a tool call that was never closed is always incomplete.
+- **Errors** are classified as retryable (rate limit, overload, server errors, network, a stream that ends early) or permanent (bad request, auth, permission, not found, billing, a spend cap), with `retry-after` passed up.
+- **Tests** replay **recorded** real streams (made with `examples/record.rs`, stored in `tests/fixtures/anthropic/`) through a local fake server, checking structure rather than exact wording so re-recording doesn't break them. Cases that can't be produced on demand (a server error mid-stream, a safety refusal, redacted thinking) are unit tests on the stream assembler using the documented event shapes; HTTP error bodies follow the documented format. One live test runs only on request with a key.
+- **Replay is checked against the real API:** recording `thinking_tool` also records its next turn, built by the adapter from the recorded reply plus a tool result. The API accepted it, signed thinking block included, and a test checks the adapter still builds exactly that request (`followup.request.json`). Recordings also cover parallel tool calls and citations.
+- **Citations** (e.g. from web search) arrive as `citations_delta` events and are assembled into the text block, so it replays exactly.
+
 ### Middleware above the adapters
 
 Things every provider needs, written once:

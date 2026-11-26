@@ -1,0 +1,86 @@
+{
+  "model": "claude-sonnet-5-5",
+  "max_tokens": 8000,
+  "stream": true,
+  "cache_control": {
+    "type": "ephemeral"
+  },
+  "system": "Be brief.",
+  "tools": [
+    {
+      "name": "get_weather",
+      "description": "Current weather for a city.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "city"
+        ],
+        "additionalProperties": false
+      },
+      "eager_input_streaming": true
+    }
+  ],
+  "thinking": {
+    "type": "adaptive",
+    "display": "summarized"
+  },
+  "output_config": {
+    "effort": "high"
+  },
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "I'm choosing between Paris and Oslo for a trip this week and want the warmer one. Think about which is likely warmer, then check that city with the tool."
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "thinking",
+          "thinking": "I'm weighing which of the two cities is likely warmer, then I'll check that one with the tool. Paris seems the more likely candidate, so I'll look at Paris, since the request mentions only that one city.\n\n",
+          "signature": "CAQSmgYKEAgUGAI4AUIIdGhpbmtpbmcSDFzcwvrBXWMePiCMYBoMdj9U+L6sGHw1GUUmIjCqhlcBPyn2VxA5NNycKtVhUvG7ah89X3Nf5XSZEd3oLAXxGS4/H2/FU9wDpgqv/VsqtwUXlkHoifRr/IR6JG1tWR7Zs3nFhWCKkR8fibl5DBovkQFbuUW0ZvCeU0emKFfIiTNWBrWBs5or8lnUs9CWs/IoDm6gkNvROhi3xSZE3xOL9y++UO7PRB3hOLh6hds8t6XHT2mcd+0oEC9lRJTmQhbps26GYYKmiA10Qre4CPaVy2shIHCe2+INreewSDI7HYvvIRktkac9ZwOy9450EUhZuD5ZMAKeTwfja9IeogMbpd/QlPQWV3MFh6uSwdjcGUH4k3nOODqPx/VQ0Ku4Sz/6yBhN2TjmftS4a6VmgeSezzpc0EFSiK0aZrSDXhy5cc/mvFEj9tyrkLEk7qBFBrzdZQpLqL/mLXG3YULRLFe0p4y5tfNkCYAOLQaCpJxDvaq5NfhTsKBrvh9+etG8xgQUZMXqU27e2Pi9gw3iZvw9TvcFgpHvfjkgLwJ7YeJqUjm9DewsdrJmQjFxGYMWEgBMfcVIYiDj3SOdum5lykqdj/MEKktkysvTFhKW8YSQjHvnhd6hrvzApfNnnhx/1/jBP378AGvqCV28ZmLSEbJ3s89FHOs17Syf9hExHyKIXVDvLadSXPQpPTdJOtKRxC9h1IJKZkARUp+A8Fq1hH6RlXxdw05uErA22qKAkMm0YJxv292soy7rDNNtoLd/aMWoHG6pGNF9TZz1JQ+DTmRtKMAHQDRnQSo7+gYXk5ap6x2xX4Tn59g6Nt4/c9JfmLC384Sy8CQkKd0LBW/2LsXU3NyZO5WDoqSS+lTQJpQWHiPVIg3LXA5XJf31x9vlhHgDFgspiJjWnQc1nr0seKApyl0+enqXt0uIu2z+cnUIzFDMnWaOY5j3PzurIES0doQyIAPoutSRS5317AG5s1VPMPamjYK67uXtzPRscEZr6AFiyfcRRJOYNEXkH9nOAru8PduiSuAveBgB"
+        },
+        {
+          "type": "text",
+          "text": "Paris is usually warmer than Oslo, so I'll check Paris."
+        },
+        {
+          "type": "tool_use",
+          "id": "toolu_01Ybh2CgCh3j1Z5Q3kEbD3rN",
+          "name": "get_weather",
+          "input": {
+            "city": "Paris"
+          },
+          "caller": {
+            "type": "direct"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "toolu_01Ybh2CgCh3j1Z5Q3kEbD3rN",
+          "content": [
+            {
+              "type": "text",
+              "text": "18°C and sunny"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

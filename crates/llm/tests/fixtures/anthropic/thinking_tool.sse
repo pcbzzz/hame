@@ -1,0 +1,102 @@
+event: message_start
+data: {"type":"message_start","message":{"model":"claude-sonnet-5-5","id":"msg_011ChS4iSu8sRMx1H7YRBYee","type":"message","role":"assistant","content":[],"container":null,"stop_reason":null,"stop_sequence":null,"stop_details":null,"usage":{"input_tokens":429,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":4,"service_tier":"standard","inference_geo":"global","speed":"standard"},"diagnostics":null}        }
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}           }
+
+event: ping
+data: {"type": "ping"}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"I'm we"}           }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"ighing which of"}   }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" the two cities is likely war"}     }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"mer, then I"}  }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"'ll check that"}           }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" one with the tool. Pa"}   }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"ris se"}     }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"ems the more"}            }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" likely cand"}              }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"idate, so I'll look"}            }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" at"}  }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" Paris,"}      }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" since the request"}         }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" mentions only that"}    }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" one city."}      }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"\n\n"}               }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"CAQSmgYKEAgUGAI4AUIIdGhpbmtpbmcSDFzcwvrBXWMePiCMYBoMdj9U+L6sGHw1GUUmIjCqhlcBPyn2VxA5NNycKtVhUvG7ah89X3Nf5XSZEd3oLAXxGS4/H2/FU9wDpgqv/VsqtwUXlkHoifRr/IR6JG1tWR7Zs3nFhWCKkR8fibl5DBovkQFbuUW0ZvCeU0emKFfIiTNWBrWBs5or8lnUs9CWs/IoDm6gkNvROhi3xSZE3xOL9y++UO7PRB3hOLh6hds8t6XHT2mcd+0oEC9lRJTmQhbps26GYYKmiA10Qre4CPaVy2shIHCe2+INreewSDI7HYvvIRktkac9ZwOy9450EUhZuD5ZMAKeTwfja9IeogMbpd/QlPQWV3MFh6uSwdjcGUH4k3nOODqPx/VQ0Ku4Sz/6yBhN2TjmftS4a6VmgeSezzpc0EFSiK0aZrSDXhy5cc/mvFEj9tyrkLEk7qBFBrzdZQpLqL/mLXG3YULRLFe0p4y5tfNkCYAOLQaCpJxDvaq5NfhTsKBrvh9+etG8xgQUZMXqU27e2Pi9gw3iZvw9TvcFgpHvfjkgLwJ7YeJqUjm9DewsdrJmQjFxGYMWEgBMfcVIYiDj3SOdum5lykqdj/MEKktkysvTFhKW8YSQjHvnhd6hrvzApfNnnhx/1/jBP378AGvqCV28ZmLSEbJ3s89FHOs17Syf9hExHyKIXVDvLadSXPQpPTdJOtKRxC9h1IJKZkARUp+A8Fq1hH6RlXxdw05uErA22qKAkMm0YJxv292soy7rDNNtoLd/aMWoHG6pGNF9TZz1JQ+DTmRtKMAHQDRnQSo7+gYXk5ap6x2xX4Tn59g6Nt4/c9JfmLC384Sy8CQkKd0LBW/2LsXU3NyZO5WDoqSS+lTQJpQWHiPVIg3LXA5XJf31x9vlhHgDFgspiJjWnQc1nr0seKApyl0+enqXt0uIu2z+cnUIzFDMnWaOY5j3PzurIES0doQyIAPoutSRS5317AG5s1VPMPamjYK67uXtzPRscEZr6AFiyfcRRJOYNEXkH9nOAru8PduiSuAveBgB"} }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0           }
+
+event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}            }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Paris is us"} }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"ually warmer than Osl"}     }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"o, so"}          }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" I'll check Paris."}          }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":1          }
+
+event: content_block_start
+data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_01Ybh2CgCh3j1Z5Q3kEbD3rN","name":"get_weather","input":{},"caller":{"type":"direct"}}       }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":""}         }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"city\": \"Paris"}        }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"\"}"}  }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":2   }
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null,"stop_details":null,"container":null},"usage":{"input_tokens":429,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":140,"output_tokens_details":{"thinking_tokens":65}} }
+
+event: message_stop
+data: {"type":"message_stop"}
+

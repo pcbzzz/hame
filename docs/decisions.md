@@ -194,3 +194,7 @@ Cancelling a request ends it with a `cancelled` error response. See [protocol.md
 
 ### D60. Sessions are listed and named by the end of their id
 Session ids are UUIDv7, whose leading digits are a timestamp. The CLI shows the last 8 hex digits and accepts any unique ending or prefix, or the full id.
+
+### D61. Tool calls from a response cut off by max tokens or a refusal are never run
+The adapter marks every tool call in such a response incomplete, even when its input parses, as well as any tool call whose input isn't valid JSON or whose block was never closed. See [models.md](architecture/models.md).
+**Why:** a truncated input can still be valid JSON that isn't what the model meant.
