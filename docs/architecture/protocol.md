@@ -1,0 +1,94 @@
+# Protocol
+
+## One RPC layer for everything
+
+**Decided:** a single RPC layer of our own carries both kinds of traffic:
+
+| Traffic | Between | Message set |
+|---|---|---|
+| Control | client ↔ daemon | sessions, input, prompts, daemon management |
+| Peer | daemon ↔ daemon | envelopes: session messages, redirects, receipts ([networking.md](networking.md)) |
+
+Same framing, streams, cancellation, versioning and handshake for both; only the message types differ. Message types are Rust types in `proto`, shared by the daemon and every client (D31).
+
+It runs over any byte stream:
+
+| Transport | Used for |
+|---|---|
+| Local socket (`interprocess`: Unix socket or named pipe) | Local clients, phase 1 |
+| iroh streams | Remote clients (phase 3) and daemon to daemon (phase 5) |
+| WebSocket | A possible browser client later |
+
+### Why not irpc
+
+`irpc` (from the iroh team, 1.0 in November 2026) has the right shapes: one stream per request, long-lived server streams, clear cancellation. But:
+
+- It only runs over QUIC, in-process channels or iroh; there's no way to plug in a Unix socket, a named pipe or a WebSocket without forking it.
+- Its wire format is postcard, which doesn't label fields, so adding a field breaks older clients. Version skew is normal for us (a phone app lagging behind its daemon). Its versioning companion, `n0-schema`, was days old at the time.
+- A browser client would need it compiled to WebAssembly, and iroh is hard to use in browsers.
+
+Using it only for daemon-to-daemon traffic would mean maintaining two RPC systems. Running it everywhere would be possible by writing an iroh custom transport over Unix datagram sockets (iroh's custom transport API is still experimental), but the versioning cost would remain: with a positional format, a field added to a message breaks decoding on the other side, so every change would have to be a new message type. A self-describing format lets old and new versions ignore or default the fields they don't know, and keeps us free to add transports. We borrow irpc's design ideas instead.
+
+## Messages
+
+**Decided:** the shape of JSON-RPC, not the strict spec.
+
+- **Request:** `id`, `method`, `params`. **Response:** `id`, and a result or a typed error.
+- **Streams:** a request can open a stream (e.g. subscribing to a session). Its items carry the request's `id` and arrive until the stream ends or either side cancels it.
+- **Errors** are a Rust enum with a stable code and message, not JSON-RPC's integer codes.
+- Left out: batches, positional parameters, the `"jsonrpc": "2.0"` field.
+
+Why not strict JSON-RPC: it has no real concept of streams, and our main use (catch up from a cursor, then live events, sometimes for hours) is a stream. Strictness would buy compatibility with generic tools we don't need.
+
+## Encoding and framing
+
+**Decided:**
+
+- **JSON** by default: readable with `socat` and in logs, easy test fixtures, works in a browser, provider payloads are already JSON, and fields can be added freely.
+- **CBOR** can be negotiated in the handshake as a binary alternative (smaller, same field-labeled structure, so versioning works the same). Likely for daemon-to-daemon traffic.
+- **Framing:** each frame is a 4-byte length followed by the encoded message, with a maximum frame size. On WebSocket, one message per frame.
+
+## Streams and multiplexing
+
+Borrowed from irpc's design:
+
+- **Each request is its own logical stream.** On iroh, each gets a native QUIC stream. On the local socket and WebSocket, frames carry the stream id and we multiplex ourselves.
+- **Explicit end and abort codes.** Dropping a request on either side cancels it and tells the other side why.
+- **Backpressure:** bounded buffers per stream. A client that falls behind a session subscription is dropped back to re-reading from its cursor ([event-log.md](event-log.md)).
+
+## Handshake
+
+The first exchange on every connection:
+
+- **Client → daemon:** supported protocol versions, encodings, client kind and version, and capabilities.
+- **Daemon → client:** the chosen version and encoding, its own version, and capabilities.
+- If the client's binary is newer than the daemon, it can request an upgrade, which starts the in-place handover ([daemon.md](daemon.md)).
+
+Who's connecting:
+
+- **Local:** the socket only accepts the same OS user, and the daemon checks the peer's user ID.
+- **iroh:** the peer's device key, checked against the device list ([identity.md](identity.md)).
+
+## Versioning
+
+- **Additions only within a protocol version:** new optional fields (with defaults) and new methods or event kinds.
+- **Unknown fields** are ignored. **Unknown event kinds** decode into an "unknown" case instead of failing.
+- **Unknown methods** get an "unknown method" error for that request only; the connection stays open.
+- **Breaking changes** bump the protocol version; the daemon supports a range of versions at once.
+
+## Phase 1 calls
+
+| Area | Calls |
+|---|---|
+| Sessions | create, list, archive, subscribe (from a cursor), set model, reasoning level and mode |
+| Input | send (queue, steer or send now), edit, cancel or switch an inbox item, interrupt |
+| Prompts | answer a permission prompt, answer a question |
+| Daemon | status, shutdown, upgrade |
+| Credentials | add or list API keys (local clients only) |
+
+The list grows as features land.
+
+## Open
+
+- How a browser would reach a daemon remotely. Browsers can't open raw UDP sockets, so iroh compiled to WebAssembly only connects through relay servers. Options: iroh in the browser over relays; the new `iroh-webrtc-transport` crate, which promotes a WebRTC data channel into a direct iroh connection (maturity unknown as of November 2026); or a WebSocket-to-iroh bridge on a relay or service node. In every case the same RPC layer runs on top, since it already works over iroh streams.
+- Maximum frame size and per-stream buffer sizes.

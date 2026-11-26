@@ -1,0 +1,131 @@
+# Model providers
+
+## The problem
+
+Every provider has its own API shape: different message formats, streaming events, tool-call formats, reasoning ("thinking") blocks, caching rules and error behavior. The agent loop shouldn't know any of that. It should talk to one interface, and each provider gets an adapter.
+
+The hard part isn't the common 80% (text in, text out, tool calls). It's the provider-specific parts that **must not be lost in translation**, because losing them silently breaks things or costs money:
+
+- **Reasoning blocks must be passed back unchanged.** Anthropic returns thinking blocks that must be sent back exactly as received on later turns. Newer Claude models also tie them to the model and conversation that produced them, and check that earlier history wasn't edited. Other providers have their own opaque reasoning items with similar rules.
+- **Caching is prefix-based.** Anthropic's prompt cache matches on an exact prefix in the order tools → system → messages. Any byte change early in the request invalidates everything after it, so the request we build must be byte-stable turn to turn.
+- **Controls differ.** Anthropic's current models use an `effort` level (low to max) instead of a thinking-token budget, some can't turn thinking off, and some reject forced tool choice. Other providers have different knobs.
+- **Stop reasons differ,** including safety refusals that arrive as a normal response with a refusal stop reason.
+
+A lowest-common-denominator library that flattens everything into "role + text" loses exactly these things.
+
+## Our own `llm` crate
+
+**Decided:** we write our own crate (working name `llm`) with a canonical conversation model, one trait, and one adapter per API. Generic multi-provider crates (e.g. `genai`, `rig`) tend to flatten exactly the details above. Provider-specific client crates may still be used inside individual adapters.
+
+### Canonical types
+
+```rust
+// Sketch, not final.
+enum Block {
+    Text(String),
+    Image(ImageSource),
+    Document(DocumentSource),
+    ToolUse   { id: String, name: String, input: serde_json::Value },
+    ToolResult{ id: String, content: Vec<Block>, is_error: bool },
+    Reasoning { summary: Option<String>, raw: ProviderRaw },  // opaque, replayed verbatim
+}
+
+struct ProviderRaw {
+    provider: ProviderId,     // which API produced it
+    model: String,            // which model produced it
+    credential: CredentialId, // which account produced it (see credentials.md)
+    payload: serde_json::Value, // exactly what the provider sent
+}
+```
+
+- Every block can carry its **raw provider payload**, tagged with the provider, model and credential that produced it. The credential matters because some reasoning blocks only work in the account that created them ([credentials.md](credentials.md)). When replaying to the same provider and model, the adapter sends the raw payload unchanged. When replaying to a different one, the adapter decides: send it anyway (Anthropic drops blocks a model can't read, without charging) or strip it.
+- **Mid-conversation system messages** are first-class. Anthropic's newer models accept system messages inside the message list, which lets us add instructions without touching the cached prefix. Adapters for providers without this fall back to the closest equivalent.
+
+### Request
+
+- model, messages, top-level system prompt
+- tools: name, description, JSON Schema, strict flag
+- **reasoning level:** one of the levels the chosen model supports (see below).
+- max output tokens
+- cache hints: where stable content ends
+- per-provider options: a typed escape hatch for features that don't generalize
+
+### Streaming events
+
+One event enum for all providers:
+
+```
+MessageStart · BlockStart{index, kind} · TextDelta · ReasoningDelta
+ToolInputDelta{partial_json} · BlockStop · Usage{input, output, cache_read, cache_write}
+Stop{ EndTurn | ToolUse | MaxTokens | Refusal{category} | Paused | Other } · Error
+```
+
+- Tool inputs stream as partial JSON, so a large file write shows up as it's generated. The agent loop **validates the final input against the tool's schema** before running anything, because a truncated stream can parse into an incomplete input.
+- The loop checks the stop reason before running tools: `MaxTokens` or `Refusal` means don't run the half-formed calls.
+
+### The trait
+
+```rust
+// Sketch.
+trait Provider {
+    fn id(&self) -> ProviderId;
+    async fn stream(&self, req: Request) -> Result<impl Stream<Item = Result<Event>>>;
+    async fn list_models(&self) -> Result<Vec<ModelInfo>>;  // where the API offers it
+    async fn count_tokens(&self, req: &Request) -> Result<u32>; // optional
+}
+```
+
+### Adapters
+
+| Adapter | Covers |
+|---|---|
+| `anthropic` | Anthropic Messages API, with an API key. Other login types come through provider plugins (D33). No official Rust SDK, so this is plain HTTP. Later: the same API through Bedrock, Vertex and other clouds as auth/endpoint variants. |
+| `openai` | OpenAI's current API (Responses), including its reasoning items |
+| `gemini` | Google Gemini |
+| `openai-compatible` | Chat Completions with a configurable base URL: OpenRouter, Ollama, LM Studio, vLLM, Groq, and most local or hosted open models |
+
+More providers and login types can be added by plugins, which reuse these wire formats or implement their own ([plugins.md](plugins.md)).
+
+### Middleware above the adapters
+
+Things every provider needs, written once:
+
+- **Retries** with backoff, honoring the provider's retry-after hints; distinguish retryable errors (rate limit, overload, network) from permanent ones (bad request).
+- **Fallbacks:** a chain of models to try on overload or refusal, configurable per session or worker. Use provider-native fallbacks where the API offers them. Rate and quota limits are handled first by credential pools ([credentials.md](credentials.md)).
+- **Usage and cost accounting** from each response's usage numbers, feeding the loop budgets in [messaging.md](messaging.md).
+- **Rate limiting** per provider key.
+- **Record and replay** of raw provider traffic for tests, so adapter tests don't call real APIs.
+
+## How it fits with sessions
+
+The session event log ([event-log.md](event-log.md)) and provider requirements line up well, as long as we keep one rule: **history is append-only.**
+
+- The log stores what was actually sent and received, canonical blocks plus raw provider payloads. The next request is built from the log, so it's byte-identical to the last one plus new turns. That keeps the cache warm and keeps reasoning blocks valid.
+- **Never rewrite earlier turns** to inject context. Context that changes (environment, permission mode, later the ledger) is appended as small updates, not edited into the system prompt ([context.md](context.md)).
+- **Compaction** (summarizing old history when the context gets long) is itself a new event. Use provider-native compaction where available, our own summarization otherwise.
+- **Switching models mid-session** is allowed. Reasoning blocks from the old model are kept in the log; the adapter decides what to send.
+
+## Reasoning levels
+
+**Decided:** each model defines its own reasoning levels. There's no single abstract scale that every provider is forced into.
+
+- The model catalog lists each model's levels and its default. For example, a current Claude model offers `low`, `medium`, `high`, `xhigh` and `max` (with different defaults per model, and some that can't turn reasoning off), while other providers have their own sets, and some models have none.
+- Clients show the levels of the selected model. A request carries one of those levels, and the adapter rejects one the model doesn't have.
+- **When the model changes** (a fallback, a pool switch to another provider, or a worker configured before its model was picked), the level maps to the nearest one the new model has, by its position in each model's ordered list. The session log records the mapping.
+
+## Compaction
+
+**Decided:** use the provider's own compaction when it has one. Fall back to our own summarization only for providers that don't.
+
+- Provider compaction returns blocks that must be kept and sent back on later requests. They're stored in the event log like any other raw provider block, so this fits the append-only rule.
+- Our own summarization, where used, is a new event that marks where the summary replaces older history when building the next request.
+
+## Model catalog
+
+- A built-in catalog of known models: provider, context window, max output, capabilities (tools, images, reasoning, caching, compaction), reasoning levels and default, and pricing for cost accounting.
+- User overrides and additions in config, for local models and new releases.
+- Live discovery where the provider offers it. Anthropic's Models API, for example, reports context window and capabilities per model.
+
+## Credentials
+
+API keys and OAuth logins live only in daemons, sync between your nodes when allowed, and can be pooled for automatic failover. See [credentials.md](credentials.md).

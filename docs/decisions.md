@@ -1,0 +1,187 @@
+# Decisions
+
+A running log of decisions, newest at the bottom. Each entry says what was decided and why. When a decision changes, edit its entry so the log always describes the current design.
+
+### D1. One daemon per machine, many clients
+All clients on a machine talk to a single daemon. Sessions, tools, MCP servers, credentials and storage live in the daemon; clients are UI only.
+**Why:** one owner for state; several clients can share a session; sessions outlive clients.
+
+### D2. Sessions are append-only event logs
+**Why:** gap-free reconnects with cursors, many simultaneous viewers, history and crash recovery from one mechanism, permission prompts answered from any client.
+
+### D3. Rust for the daemon, shared client library and terminal client
+**Why:** reliable long-running daemon, strong networking ecosystem (iroh), one shared client core for every platform.
+
+### D4. iroh for remote and node-to-node transport
+**Why:** dial by key, NAT traversal with relay fallback, end-to-end encryption, stable 1.0 protocol and API, multiple protocols (ALPNs) on one endpoint. WebRTC adds signaling/TURN infrastructure and mainly pays off for browser clients, which can instead use the same JSON protocol over WebSocket (D55); libp2p is heavier than needed.
+
+### D5. Mobile and remote access must work away from home
+No requirement for same network, port forwarding or a VPN. (Follows from D4.)
+
+### D6. Every user runs their own daemons; a daemon has one owner
+Multi-user means users connecting their own networks through grants, not users sharing a daemon.
+
+### D7. No accounts; identity is a user keypair that signs a device list
+**Why:** a server can't add devices or forge grants; nothing about the user beyond public keys is stored anywhere; any server-side infrastructure becomes optional and self-hostable.
+
+### D8. Every node authorizes every connection itself
+Own device (current device list, not revoked) → that device's scopes; valid grant → only what it covers; otherwise close. Knowing or reaching a node grants nothing.
+
+### D9. Cross-user access through signed, narrowable, revocable grants
+The same mechanism covers a user's own sessions with a broad default grant.
+
+### D10. Node-to-node messages use an envelope that supports forwarding from day one
+Routing header readable by forwarders; payload end-to-end signed and encrypted. v1 only sends directly, but forwarding, gateways and store-and-forward can be added without a protocol change.
+
+### D11. Messages from other users are untrusted input
+Marked as untrusted to the model, can't trigger tool use without approval, limited by grants, with hop and budget limits on every conversation.
+
+### D12. One SwiftUI multiplatform app for iOS and macOS, using the Rust client through UniFFI
+**Why:** one Apple codebase; no second implementation of networking and security in Swift.
+
+### D13. ratatui for the terminal client, built first
+**Why:** fastest way to exercise the daemon and protocol.
+
+### D14. Sessions interact only by sending messages; no remote exec
+A session runs tools only on its own node. Work on another node happens by messaging a session there. The daemon, not the agent, keeps track of which sessions exist and what they're doing; the exact shape (workers, threads, the ledger) is in [messaging.md](architecture/messaging.md), and the worker model is still open.
+**Why:** remote exec is remote code execution, while a message leaves the decision with the node doing the work, under its own policy. Agents are bad at remembering where things are, so the daemon tracks it instead. Delegation, chat and cross-user collaboration become one mechanism.
+
+### D15. Design thoroughly before building
+Write the design down in `docs/` and settle the expensive-to-change parts (identity, envelope, session model) before scaffolding code.
+
+### D16. XcodeGen for the Apple project
+The Xcode project is generated from a checked-in `project.yml`; the `.xcodeproj` is not committed.
+**Why:** reviewable, merge-friendly project definition; no hand-edited project files.
+
+### D17. The daemon tracks projects across nodes; agents refer to them by name
+Sync destinations come from the project registry, so repeated syncs are no-ops and always land in the same place.
+**Why:** agents re-download, copy to new locations and look in the wrong places when they have to remember paths.
+
+### D18. Build in phases, starting with local basics
+One machine and a terminal client first, then outward: more providers, remote clients, the Apple app, multi-node, multi-user, the service node. See [roadmap.md](roadmap.md). Shapes that are hard to retrofit (device key, event log format, envelope, append-only history) are designed in from phase 1.
+
+### D19. A remote terminal into your own nodes
+Any of your clients can open a terminal on any of your nodes. It's a human at a keyboard, not an agent, so it fits with D14. Planned for phase 5.
+
+### D20. Session history sent to models is append-only
+Requests are built from the event log and earlier turns are never rewritten; new context (like the per-turn ledger) is appended as new messages.
+**Why:** keeps prompt caches warm and keeps providers' opaque reasoning blocks valid; newer Claude models check that earlier history wasn't edited.
+
+### D21. Our own `llm` crate for model providers
+One canonical conversation model, one trait, one adapter per API. See [models.md](architecture/models.md).
+**Why:** generic multi-provider crates flatten raw reasoning blocks, cache-stable requests and provider-specific controls, which this project depends on.
+
+### D22. Each model defines its own reasoning levels
+The catalog lists each model's levels and default; clients show those. On a model change, the level maps to the nearest one by position.
+
+### D23. Use provider compaction where it exists
+Our own summarization only for providers without it.
+
+### D24. Credentials sync between nodes, chosen per node at pairing
+A new node gets all, selected or no credentials. Credentials are encrypted per node; revoking a node prompts rotating the keys it held. See [credentials.md](architecture/credentials.md).
+
+### D25. Credential pools with automatic failover
+Several credentials per provider, sticky per session, switching on rate or quota limits, with pool state shared across nodes. Pools can mix OAuth logins and API keys, and move back to the preferred credential when it resets. Whether a setup complies with a provider's terms is the user's call.
+
+### D26. Phase 1 starts with Anthropic, API key only
+Other login types come later through provider plugins (D33).
+**Why:** Anthropic does not allow third-party apps to offer Claude subscription login or handle its tokens; the API key is the supported route. See [credentials.md](architecture/credentials.md).
+
+### D27. The project is called `harness`
+Cargo package names carry the prefix (`harness-proto`); crate folders don't. The command is `harness` too, with no alias for now. A real product name comes later.
+
+### D28. Crates are created only when they have code
+No empty crates scaffolded ahead of time. Phase 1 needs `proto`, `llm`, `daemon`, `client` and `tui`.
+
+### D29. Sessions and file tools run in the daemon; commands run under a process supervisor
+One shared supervisor runs every command and outlives the daemon, so updates and daemon crashes don't kill running builds or servers. It exits once it has no processes and no daemon. See [daemon.md](architecture/daemon.md).
+
+### D30. macOS and Linux first, Windows soon after
+Local connections use the `interprocess` crate from the start, so Windows needs little extra work.
+
+### D31. The control protocol is typed
+Message types are defined in Rust in `proto` and shared by the daemon and every client. Encoding and framing are in D55.
+
+### D32. The phase 1 tool set follows Claude Code's tools
+Claude Code's tools are the baseline list; each is built once the harness has what it needs (e.g. web tools, subagents and skills come later).
+**Why:** models are heavily trained on tools of this shape, and it's a proven, complete set for coding work.
+
+### D33. Plugins are written in Luau; tools come from MCP
+Luau, embedded through `mlua`, for providers and login flows, hooks and commands. Plugins reach the outside world only through host functions that enforce what the user approved. Tools are added through MCP servers. Provider plugins plug into the daemon's agent loop at the provider boundary (auth only, adjustments, or a full adapter); they never run the loop. See [plugins.md](architecture/plugins.md).
+**Why:** a sandbox built for untrusted code, small and easy to write, readable before approval; the daemon holds credentials and conversations, so plugins must not get ambient access.
+
+### D34. Workspaces hold projects; projects hold sessions
+A workspace is a root folder (e.g. `~/Projects`), a project is a folder inside it (no setup needed) or the workspace folder itself when the workspace is a single repo, and a session is one conversation in a project. Settings cascade global → workspace → project → session. Folders outside any workspace still work with global defaults. See [projects.md](architecture/projects.md).
+
+### D35. Privately licensed for now
+No open-source license; the code is private. Can be revisited later.
+
+### D36. Edit is exact string replacement, and requires a Read first
+The edit is refused if the file changed since the session last read it.
+**Why:** models are trained on this shape, and agents never overwrite changes they haven't seen.
+
+### D37. Bash behaves like Claude Code's Bash tool
+Parameters `command`, `description`, `timeout`, `run_in_background`, with companion tools for background processes. The working directory carries over between calls while it stays inside the project; environment variables and other shell state don't.
+**Why:** models are trained on this exact shape.
+
+### D38. Permission modes: ask, accept edits, auto, read-only, allow all
+Built-in protections, then deny rules, then ask rules, then allow rules, then the mode. Auto mode uses a reviewer model through the `llm` crate. See [tools.md](architecture/tools.md).
+
+### D39. No OS sandbox for commands
+Safety comes from permission rules, modes, the auto-mode reviewer and the built-in protections. Can be revisited later.
+
+### D40. Follow the big harnesses on the model-facing side
+Tool names, parameters, descriptions, behaviors and prompt conventions follow what Claude Code and Codex do, unless there's a clear reason to differ.
+**Why:** models are trained heavily on those harnesses, so matching them gets better behavior for free.
+
+### D41. Toolchain: edition 2024, tokio, rusqlite, thiserror/anyhow, tracing, clap, interprocess
+SQLite over RocksDB: the data is relational, write volume is small, and it builds everywhere. See [development.md](development.md).
+
+### D42. One `harness` binary for the CLI and TUI
+No arguments opens the TUI; subcommands are the CLI.
+
+### D43. Three layers of tests
+Recorded provider traffic for adapters, a scripted fake model for the agent loop, and end-to-end tests that drive a real daemon through `client`.
+
+### D44. The device key lives in the daemon crate until `identity` exists
+Generated on first start (phase 1); moves into `identity` in phase 3.
+
+### D45. Tool calls from one response run in parallel
+All results are recorded and sent back together in one message.
+
+### D46. Messages sent mid-turn are queued by default, with an option to steer
+Queue delivers after the agent fully stops; steer delivers at the next safe point in the turn (after the whole tool batch). See [agent-loop.md](architecture/agent-loop.md).
+
+### D47. Stop reasons, interrupting and session states as in agent-loop.md
+Max tokens and refusals aren't errors; retryable errors retry or fail over; permanent errors put the session in a retryable error state. Interrupting records partial output as aborted and gives unfinished tool calls an "interrupted" result. Sessions have explicit states (idle, running, waiting for approval or answer, retrying, paused, error).
+
+### D48. Changing context is appended, never written into the prompt
+Tools, base instructions and instruction files form a fixed prefix. The environment (directory, date, git, model, permission mode) starts as the first message, and changes are appended as small updates against that baseline, like Codex. Switching modes never invalidates the cache. See [context.md](architecture/context.md).
+
+### D49. Base instructions per model family
+Claude-family models get a Claude Code–style prompt, GPT-family models a Codex-style one, others a generic default. Written by us, not copied.
+
+### D50. Instruction files: AGENTS.md first, CLAUDE.md as fallback
+Per folder: `AGENTS.override.md`, then `AGENTS.md`, then `CLAUDE.md`. Global file, then the workspace root down to the working directory; subfolders load lazily; `@path` imports; 32 KiB default budget.
+
+### D51. XDG folders on Linux and macOS
+`~/.config/harness`, `~/.local/share/harness`, `~/.local/state/harness`, `~/.cache/harness`, with a `HARNESS_HOME` override. No new dot folder in the home directory. See [development.md](development.md).
+
+### D52. One binary everywhere, installed in one place
+The daemon is the same `harness` binary (`harness daemon`). The Mac app and the CLI installer install it into the same versions folder and share whatever is already there. Adding it to the PATH is done by the CLI installer or an option in the app's settings.
+
+### D53. Edited instruction files become one squashed update
+Compared against the last version the model saw when the next request is built, so several saves become one update and a reverted edit becomes none. The agent's own edits produce no update.
+
+### D54. Updates hand sessions over in place
+The new daemon starts alongside the old one, takes over the listening socket, and takes each session at its next safe point; a session mid-response moves once that response finishes. Each session has one owner at a time. Running sessions keep going during an update.
+
+### D55. One RPC layer for client and daemon-to-daemon traffic
+Our own, over any byte stream (local socket, iroh streams, WebSocket later). Shaped like JSON-RPC without the strict spec, with streams built in. JSON by default, CBOR negotiable. Additive-only versioning within a protocol version. See [protocol.md](architecture/protocol.md).
+**Why:** irpc only runs over QUIC, uses postcard (fragile across versions) and is hard to use from a browser; using it only between daemons would mean two RPC systems.
+
+### D56. TOML config files at every level
+`~/.config/harness/config.toml` globally; `.harness/config.toml` in workspaces and projects (committable), plus `.harness/config.local.toml` for personal project overrides. Session settings live in the database. Workspaces are registered in the global config. See [config.md](architecture/config.md).
+
+### D57. Repo config must be trusted before it can widen permissions
+The daemon asks the first time it sees a workspace or project config file. Untrusted files can only make things stricter. Trust is stored in the daemon per folder and file content.

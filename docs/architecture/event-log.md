@@ -1,0 +1,96 @@
+# Session event log
+
+**Proposed**, based on research into how existing harnesses store sessions (Claude Code, Codex CLI, opencode, Zed, Goose) and standard event-sourcing practice. Sources are listed at the end.
+
+## What others learned
+
+- **Everyone has moved to SQLite** (opencode, Goose, Zed), away from JSONL or JSON file trees.
+- **Nobody stores individual tokens.** Codex, opencode and Claude Code all drop streaming deltas and persist only completed blocks.
+- **Parent-pointer chains are fragile.** Claude Code links each message to its parent by ID with no total order; many reported "resume lost most of my session" bugs come from broken chains. The order of the log should *be* the order of the conversation.
+- **Never copy history into compaction records.** Codex embeds the full replacement history in every compaction record; sessions reached hundreds of MB to GBs, with images duplicated hundreds of times.
+- **opencode is closest to this design:** an event table per session with sequence numbers, projections into session/message tables, and events marked either durable or ephemeral ("stream fragments are live-only").
+
+## Table
+
+```sql
+events(
+  pos      INTEGER PRIMARY KEY,   -- global position (across all sessions)
+  session  BLOB    NOT NULL,      -- session id
+  seq      INTEGER NOT NULL,      -- per-session, gapless: the client cursor
+  id       BLOB    NOT NULL,      -- UUIDv7, for idempotency / dedup
+  type     TEXT    NOT NULL,
+  version  INTEGER NOT NULL,      -- event schema version
+  ts       INTEGER NOT NULL,
+  payload  BLOB    NOT NULL,
+  UNIQUE(session, seq)
+)
+```
+
+- **Clients use `seq` as their cursor:** "everything in this session after seq N". `pos` serves global feeds (e.g. "anything new in any session").
+- **One writer task** in the daemon assigns `seq`, so there are no gaps or races.
+- **Event IDs aren't the order.** UUIDv7 IDs exist for deduplication (e.g. a client retrying a command); ordering always comes from `seq`.
+- **Projections** (session list, current state) are derived tables updated in the same transaction, and can be rebuilt by replaying.
+
+## Durable vs live-only events
+
+| Kind | Stored? | Examples |
+|---|---|---|
+| Durable | yes | `MessageStarted`, `BlockCompleted`, `MessageCompleted{usage, stop_reason}`, user input, tool calls and results, permission requests and answers, inbound and outbound messages, compaction |
+| Live-only | no, broadcast only | `Delta{message, block, delta_seq, text}` for streaming text, reasoning and tool input |
+
+- **`BlockCompleted` holds the provider's exact payload:** thinking text with its signature, compaction blocks, and the tool input string exactly as it arrived (not re-serialized JSON).
+- **Requests are rebuilt by concatenating stored raw blocks in order,** never by re-encoding parsed structs. That keeps them byte-identical, which preserved reasoning blocks need and which keeps prompt caches warm ([models.md](models.md)).
+
+## Live subscriptions and reconnecting
+
+SQLite can't notify other processes of changes, but the daemon is the only writer, so it just broadcasts each commit in-process.
+
+Catching up without gaps:
+
+1. Subscribe to the in-process broadcast first.
+2. Query stored events with `seq > cursor` and send them.
+3. Drain the broadcast, skipping anything already sent.
+4. Send `CaughtUp{seq}`, then live events.
+
+If a subscriber falls behind the broadcast buffer, re-query from its cursor. The database is the source of truth; the broadcast is only a wake-up signal.
+
+**Reconnecting mid-stream:** the daemon keeps an in-memory accumulator for each block that's still streaming. After `CaughtUp`, it sends `PartialSnapshot{message, block, text_so_far, delta_seq}`, then live deltas. A phone that reconnects halfway through a long answer sees everything so far, with no delta rows ever stored.
+
+## Crashes
+
+- Optionally write a `BlockCheckpoint` every few seconds or KB of output, and delete checkpoints once the block completes.
+- On restart, an unfinished message becomes `MessageAborted`. Provider streams can't be resumed, and a partial reasoning block without its signature can't be sent back anyway.
+
+## Forks and compaction
+
+- **A fork is a new session** whose first event is `Forked{parent_session, at_seq}`. No parent-pointer chains.
+- **Compaction is an event** holding the summary (or the provider's compaction block) and `replaces_through_seq`. It refers back to history; it never copies it. The context for the next request is built from the last compaction onward.
+
+## Large content
+
+Large tool output, images and files go into a **content-addressed blob table** (or the iroh-blobs store), referenced by hash from events. Identical content is stored once, and it can be compressed (Zed uses zstd).
+
+## Schema evolution
+
+Every event has a `type` and `version`. Old versions are upgraded **on read** by a chain of pure functions; stored rows are never rewritten. Raw provider payloads are opaque and never upgraded.
+
+## SQLite settings
+
+WAL mode, `synchronous=NORMAL`, a busy timeout, one writer task and a small pool of readers.
+
+## Open
+
+- Whether to write `BlockCheckpoint`s at all, and how often.
+- Exact event type list for phase 1.
+- Snapshots: whether loading a long session needs periodic snapshots, or replay from the last compaction is fast enough.
+
+## Sources
+
+- opencode (event store, projector, durable vs ephemeral events): https://github.com/anomalyco/opencode
+- Codex CLI persistence policy (drops deltas): https://raw.githubusercontent.com/openai/codex/main/codex-rs/rollout/src/policy.rs
+- Codex compaction size problem: openai/codex#24948
+- Claude Code resume bugs from broken parent chains: https://github.com/anthropics/claude-code/issues/36583 and community reports
+- Zed moving threads to SQLite with zstd: zed-industries/zed#31741
+- Goose moving to SQLite: https://goose-docs.ai/docs/guides/sessions/session-management
+- Catch-up subscriptions (KurrentDB): https://docs.kurrent.io/clients/rust/v1.2/subscriptions
+- Preserving thinking blocks: https://platform.claude.com/docs/en/build-with-claude/thinking

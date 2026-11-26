@@ -1,0 +1,109 @@
+# Agent loop
+
+The loop that runs a session's turns: call the model, run the tools it asks for, repeat until it's done. It runs in the daemon (session host), talks to providers through the `llm` crate ([models.md](models.md)), and records everything in the event log ([event-log.md](event-log.md)).
+
+## A turn
+
+1. Build the request from the event log (append-only, D20).
+2. Stream the model's response; broadcast deltas live, store completed blocks.
+3. Handle the stop reason (below). If it's tool use:
+   - check permissions for each call ([tools.md](tools.md)),
+   - **run the calls in parallel** (Decided),
+   - record **all** results, then send them back together in one message.
+4. Deliver any steering messages (below), then go back to step 1.
+5. When the model ends its turn, the session goes idle and the next queued message, if any, starts a new turn.
+
+## Messages sent while the agent is working
+
+**Decided:** two delivery modes, with **queue as the default** and an option to steer instead.
+
+| Mode | Delivered |
+|---|---|
+| **Queue** | After the agent fully stops. Starts a new turn. |
+| **Steer** | At the next safe point inside the current turn, so the agent sees it mid-work |
+
+### How others do it (research, November 2026)
+
+- **Claude Code:** messages sent while working are delivered when the current tool calls finish, within the same turn (effectively steering). Anything left is sent when the turn ends. Queued messages show greyed out and can be pulled back into the input to edit. Ctrl+Enter sends immediately, interrupting.
+- **Codex CLI:** Enter steers, Tab queues. Pending input is picked up only after a model response *and its tools* finish. An experimental option aborts the current model stream when a steer arrives. Running tools are never interrupted. Undelivered input survives errors and interrupts.
+- **pi:** Enter steers, Alt+Enter queues. Steering is checked only after *all* tool calls of a response finish. It once skipped the remaining tool calls when a steer arrived, and reverted that.
+- **opencode:** a persisted per-session inbox; each item is marked steer or queue and can be switched until it's delivered.
+- **Cursor:** queued messages wait for the end of the turn; no delivery between tool calls.
+
+### Design
+
+**Proposed:** a persisted inbox per session. Each item has an id, an order and a delivery mode. Until it's delivered, an item can be edited, cancelled or switched between queue and steer, from any client. Inbox items are session events, so every client sees the same inbox.
+
+**Steer points (Decided, D46):**
+
+- After the **whole batch** of tool calls finishes and its results are recorded, before the next model request. Never between parallel calls; every tool call needs its result before anything else is added.
+- After a response that ends the turn without tool calls: append the steer and continue the same turn instead of going idle.
+- Steering never interrupts a running tool or a streaming response.
+
+**Send now (Decided):** a separate action (like Claude Code's Ctrl+Enter) interrupts the turn (below) and delivers the message immediately.
+
+**Queue delivery:** one item per new turn, in order.
+
+**Atomic hand-off:** an item leaves the inbox in the same database transaction that appends it to the conversation. Nothing is delivered after an interrupt has started; undelivered items stay in the inbox. Steers are held during compaction and retries and delivered at the next safe point. These are the bugs other harnesses hit: steers lost into aborted runs, or stuck during compaction.
+
+### How a steer looks to the model
+
+- **Anthropic:** the user's words go as a text block **after** the last tool result in the same user message, marked as sent by the user while the agent was working (e.g. "The user sent the following message while you were working: …"). Anthropic's docs recommend a mid-conversation system message for most current models, but say Sonnet 5.5 and Haiku 5.5 may treat system-role injections as untrusted and should get the text block instead. The adapter picks per model. Harness notices go in a separate block, never mixed with the user's words.
+- **OpenAI Responses:** a user message item after all the function call outputs.
+- Always appended; earlier history is never edited, so prompt caches stay valid.
+
+## Interrupting
+
+**Decided:** Esc (or a stop button) stops the model stream and kills running tools.
+
+- The partial response is recorded as aborted.
+- Each tool call without a result gets an "interrupted by the user" result, so the history stays valid for the next request.
+- Queued and steering messages stay in the inbox. Nothing typed is lost.
+
+## Stop reasons
+
+**Decided:**
+
+| Stop reason | Meaning | Handling |
+|---|---|---|
+| End of turn | The model is done | Deliver pending steers (continuing the turn) or go idle and start the next queued item |
+| Tool use | It wants tools | Run them and continue |
+| Max tokens | Response cut off | Not an error. Cut off in text: ask the model to continue (newer Claude models don't accept a partial assistant reply to resume). Cut off mid-tool-call: discard the incomplete call and tell the model it was cut off. Defaults are high (streaming allows large outputs), so this is rare. |
+| Refusal | A provider safety system declined | Show it with the provider's reason category; optionally try a fallback model (Anthropic has fallbacks built into the API). Never retry the same request blindly. |
+| Pause turn | A provider-side tool needs another round trip | Resend to continue; invisible to the user |
+| Context too long | The conversation outgrew the window | Compact, then retry |
+
+**Errors:**
+
+- **Retryable** (rate limit, overload, server error, network): retry with backoff or fail over in the credential pool ([credentials.md](credentials.md)). Shown as "retrying" with a countdown.
+- **Permanent** (invalid request, bad key, unknown model): the session goes to the error state with the reason. Nothing is lost; after fixing the cause, retry continues from the same point.
+
+## Session states
+
+**Decided:**
+
+| State | Meaning |
+|---|---|
+| idle | Waiting for the user |
+| running | Model streaming or tools running |
+| waiting for approval | A permission prompt is open |
+| waiting for answer | The agent asked the user a question |
+| retrying | Temporary failure, retrying automatically |
+| paused | Every credential is at its limit; resumes at the earliest reset |
+| error | Needs the user to fix something; can be retried |
+
+## Open
+
+- Whether queued items can optionally be delivered all at once instead of one per turn.
+- Key bindings in the TUI for steer, queue and send now.
+- How "continue" is worded after a max-tokens cut-off, following what the big harnesses do (D40).
+
+## Sources
+
+- Claude Code queueing: https://code.claude.com/docs/en/interactive-mode.md
+- Anthropic mid-conversation messages: https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages
+- Codex app-server steering: https://developers.openai.com/codex/app-server.md; source in `openai/codex` (`codex-rs/core/src/session/turn.rs`)
+- pi changelog: https://unpkg.com/@earendil-works/pi-coding-agent@1.5.2/CHANGELOG.md
+- oh-my-pi changelog: https://cdn.jsdelivr.net/npm/@oh-my-pi/pi-agent-core@15.11.3/CHANGELOG.md
+- opencode session inbox: `anomalyco/opencode`, `packages/core`
+- Cursor queueing: https://forum.cursor.com/t/cursors-queued-message-doesnt-work-well-with-codex-models/158542
