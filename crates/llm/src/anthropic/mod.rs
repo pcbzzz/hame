@@ -96,6 +96,29 @@ impl Anthropic {
         Ok(Self { client, config })
     }
 
+    /// Checks that the key works, with a call that costs nothing (listing one model).
+    pub async fn verify_key(&self) -> Result<(), LlmError> {
+        let url = format!(
+            "{}/v1/models?limit=1",
+            self.config.base_url.trim_end_matches('/')
+        );
+        let response = self
+            .client
+            .get(url)
+            .header("x-api-key", self.config.api_key.expose())
+            .header("anthropic-version", API_VERSION)
+            .send()
+            .await
+            .map_err(network)?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let headers = response.headers().clone();
+        let text = response.text().await.unwrap_or_default();
+        Err(error::from_response(status.as_u16(), &headers, &text))
+    }
+
     async fn start(&self, request: &Request) -> Result<EventStream, LlmError> {
         let body = request::body(request, &self.config.credential)?;
         let url = format!("{}/v1/messages", self.config.base_url.trim_end_matches('/'));

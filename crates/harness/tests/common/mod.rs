@@ -40,6 +40,8 @@ impl Home {
         let mut cmd = Command::new(BIN);
         cmd.args(args)
             .env("HARNESS_HOME", self.path())
+            // Tests must never touch the real keychain.
+            .env("HARNESS_SECRET_STORE", "file")
             .env_remove("RUST_LOG");
         cmd
     }
@@ -86,5 +88,38 @@ pub fn wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) {
             "condition not met within {timeout:?}"
         );
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A tiny HTTP server that answers every request with one canned response and records
+/// each request's first line and headers.
+pub struct FakeHttp {
+    pub base_url: String,
+    pub requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl FakeHttp {
+    pub fn start(status: u16, body: &'static str) -> Self {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = std::sync::Arc::clone(&requests);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                log.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let reply = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        Self { base_url, requests }
     }
 }

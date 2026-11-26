@@ -5,8 +5,13 @@ Provider credentials (API keys and OAuth logins) live in daemons, sync between t
 ## Where credentials live
 
 - **Only in daemons.** Clients (phones, the TUI on a laptop that isn't running a daemon) never hold provider credentials.
-- **At rest:** in the OS keychain where available, otherwise encrypted on disk. Where that disk encryption key comes from is open; it's separate from the node's encryption key used for syncing (below).
-- Credentials are never written into session event logs, envelopes or gossip in plaintext.
+- **At rest (Decided, built):** the secret goes in the OS keychain (macOS Keychain, Windows Credential Manager, Secret Service on Linux desktops). Where there's no usable keychain (typically a headless Linux server), it goes in `credentials.json` in the data folder, created readable only by the user, as `gh`, the AWS CLI and Claude Code do. Encrypting that file with a key stored beside it would add nothing. `HARNESS_SECRET_STORE` forces `keychain` or `file`; the default, `auto`, tries the keychain first. Verified against the real macOS Keychain; the Linux Secret Service and Windows Credential Manager paths haven't been run yet.
+- **Metadata** (id, provider, label, the secret's last four characters, which one is the default) lives in the daemon's database, never the secret. Ids look like `anthropic-3fa2c1`, are never reused, and are what raw provider blocks are tagged with.
+- **Several credentials per provider, one default.** The first added becomes the default; removing the default promotes the newest remaining one.
+- **Keys are checked when added** with a call that costs nothing (Anthropic's Models API). A rejected key isn't stored; an unreachable provider is reported as such, not as a rejection. `--no-verify` skips the check.
+- **Local clients only:** credential calls that add or remove secrets are refused for anything but a local connection.
+- **CLI:** `harness credential add <provider> [--label] [--no-verify]` reads the key at a hidden prompt or from stdin, never as an argument (shell history). Also `list`, `remove <id>`, `default <id>`.
+- Credentials are never written into session event logs, envelopes, logs or gossip in plaintext. The data and state folders are private to the user, since session history and logs hold whole conversations.
 
 ## Syncing between nodes
 

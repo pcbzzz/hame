@@ -9,6 +9,7 @@
 //!
 //! See docs/architecture/event-log.md.
 
+mod credentials;
 mod read;
 mod schema;
 mod subscription;
@@ -17,6 +18,7 @@ mod writer;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use harness_proto::credential::{CredentialId, CredentialInfo};
 use harness_proto::session::{
     EventDecodeError, EventRecord, Seq, SessionEvent, SessionId, SessionInfo,
 };
@@ -31,6 +33,8 @@ pub use writer::Written;
 pub enum StoreError {
     #[error("session {0} not found")]
     NotFound(SessionId),
+    #[error("credential {0} not found")]
+    CredentialNotFound(String),
     #[error("invalid event: {0}")]
     InvalidEvent(String),
     #[error(
@@ -166,6 +170,58 @@ impl Store {
         self.inner
             .commands
             .send(command(reply))
+            .await
+            .map_err(|_| StoreError::Closed)?;
+        result.await.map_err(|_| StoreError::Closed)?
+    }
+
+    /// Records a credential's metadata and returns it with its new id. The first
+    /// credential for a provider becomes its default.
+    pub async fn add_credential(
+        &self,
+        provider: String,
+        label: Option<String>,
+        hint: String,
+    ) -> Result<CredentialInfo, StoreError> {
+        self.credential_write(|reply| credentials::Command::Add {
+            provider,
+            label,
+            hint,
+            reply,
+        })
+        .await
+    }
+
+    /// Removes a credential's metadata, promoting another default if needed.
+    pub async fn remove_credential(&self, id: CredentialId) -> Result<CredentialInfo, StoreError> {
+        self.credential_write(|reply| credentials::Command::Remove { id, reply })
+            .await
+    }
+
+    pub async fn set_default_credential(
+        &self,
+        id: CredentialId,
+    ) -> Result<CredentialInfo, StoreError> {
+        self.credential_write(|reply| credentials::Command::SetDefault { id, reply })
+            .await
+    }
+
+    pub async fn list_credentials(&self) -> Result<Vec<CredentialInfo>, StoreError> {
+        self.read(credentials::list).await
+    }
+
+    pub async fn credential(&self, id: CredentialId) -> Result<Option<CredentialInfo>, StoreError> {
+        self.read(move |conn| credentials::get(conn, &id)).await
+    }
+
+    async fn credential_write(
+        &self,
+        command: impl FnOnce(credentials::Reply) -> credentials::Command,
+    ) -> Result<CredentialInfo, StoreError> {
+        let (reply, result) = oneshot::channel();
+        self.inner
+            .commands
+            .send(writer::Command::Credential(command(reply)))
             .await
             .map_err(|_| StoreError::Closed)?;
         result.await.map_err(|_| StoreError::Closed)?

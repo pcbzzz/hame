@@ -8,7 +8,9 @@
 //! 4. Bind the socket and serve connections until asked to stop.
 
 mod connection;
+mod credentials;
 mod lock;
+pub mod secrets;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -30,6 +32,8 @@ pub enum RunError {
     SocketPathTooLong(PathBuf),
     #[error("opening the session store: {0}")]
     Store(#[from] StoreError),
+    #[error("opening the secret store: {0}")]
+    Secrets(#[from] secrets::SecretError),
     #[error("{context}: {source}")]
     Io {
         context: String,
@@ -53,6 +57,7 @@ pub(crate) struct Shared {
     /// The OS user allowed to connect. `None` where peer credentials aren't checked.
     pub owner_uid: Option<u32>,
     pub store: Store,
+    pub credentials: credentials::Credentials,
 }
 
 /// Runs the daemon until it receives SIGINT/SIGTERM or a `daemon.shutdown` call.
@@ -63,7 +68,11 @@ pub async fn run(paths: Paths) -> Result<(), RunError> {
         return Err(RunError::SocketPathTooLong(socket_path));
     }
     let lock = DaemonLock::acquire(&paths.lock())?;
+    // Session history and logs are private: whole conversations end up in them.
+    lock::create_private_dir(&paths.data)?;
+    lock::create_private_dir(&paths.state)?;
     let store = Store::open(&paths.database())?;
+    let secrets = secrets::open(&paths)?;
 
     // We hold the lock, so any socket file here belongs to a daemon that died.
     match std::fs::remove_file(&socket_path) {
@@ -85,6 +94,7 @@ pub async fn run(paths: Paths) -> Result<(), RunError> {
         started: Instant::now(),
         shutdown: shutdown_tx,
         owner_uid: lock::owner_uid(&paths.runtime),
+        credentials: credentials::Credentials::new(store.clone(), secrets),
         store,
     });
     info!(pid = std::process::id(), socket = %socket_path.display(), "daemon started");

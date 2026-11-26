@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
+use crate::credential::{CredentialId, CredentialInfo, Secret};
 use crate::session::{Seq, SessionId, SessionInfo};
 
 /// A message from client to daemon.
@@ -79,6 +80,12 @@ pub enum ErrorCode {
     InvalidParams,
     NotFound,
     Cancelled,
+    /// Not allowed from this connection (e.g. credential calls from a remote client).
+    Forbidden,
+    /// A provider rejected a credential.
+    CredentialRejected,
+    /// Something the daemon needed (e.g. a provider's API) couldn't be reached.
+    Unavailable,
     ShuttingDown,
     Internal,
     /// An error code from a newer daemon that this client doesn't know.
@@ -112,6 +119,14 @@ pub enum Call {
     SessionArchive(SessionRef),
     /// `session.unarchive`
     SessionUnarchive(SessionRef),
+    /// `credential.add` (local clients only)
+    CredentialAdd(CredentialAddParams),
+    /// `credential.list`
+    CredentialList,
+    /// `credential.remove`
+    CredentialRemove(CredentialRef),
+    /// `credential.set_default`
+    CredentialSetDefault(CredentialRef),
     /// `session.subscribe`: a stream of [`SubscriptionItem`](crate::session::SubscriptionItem)s.
     SessionSubscribe(SessionSubscribeParams),
 }
@@ -149,6 +164,27 @@ pub struct SessionSubscribeParams {
     pub after_seq: Seq,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CredentialAddParams {
+    /// e.g. `anthropic`.
+    pub provider: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    pub secret: Secret,
+    /// Check the credential with the provider before storing it.
+    #[serde(default = "default_true")]
+    pub verify: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CredentialRef {
+    pub id: CredentialId,
+}
+
 impl Call {
     pub const DAEMON_STATUS: &str = "daemon.status";
     pub const DAEMON_SHUTDOWN: &str = "daemon.shutdown";
@@ -158,6 +194,10 @@ impl Call {
     pub const SESSION_ARCHIVE: &str = "session.archive";
     pub const SESSION_UNARCHIVE: &str = "session.unarchive";
     pub const SESSION_SUBSCRIBE: &str = "session.subscribe";
+    pub const CREDENTIAL_ADD: &str = "credential.add";
+    pub const CREDENTIAL_LIST: &str = "credential.list";
+    pub const CREDENTIAL_REMOVE: &str = "credential.remove";
+    pub const CREDENTIAL_SET_DEFAULT: &str = "credential.set_default";
 
     pub fn method(&self) -> &'static str {
         match self {
@@ -169,17 +209,23 @@ impl Call {
             Call::SessionArchive(_) => Self::SESSION_ARCHIVE,
             Call::SessionUnarchive(_) => Self::SESSION_UNARCHIVE,
             Call::SessionSubscribe(_) => Self::SESSION_SUBSCRIBE,
+            Call::CredentialAdd(_) => Self::CREDENTIAL_ADD,
+            Call::CredentialList => Self::CREDENTIAL_LIST,
+            Call::CredentialRemove(_) => Self::CREDENTIAL_REMOVE,
+            Call::CredentialSetDefault(_) => Self::CREDENTIAL_SET_DEFAULT,
         }
     }
 
     pub fn params(&self) -> Value {
         let value = match self {
-            Call::DaemonStatus | Call::DaemonShutdown => return Value::Null,
+            Call::DaemonStatus | Call::DaemonShutdown | Call::CredentialList => return Value::Null,
             Call::SessionCreate(p) => serde_json::to_value(p),
             Call::SessionList(p) => serde_json::to_value(p),
             Call::SessionRename(p) => serde_json::to_value(p),
             Call::SessionArchive(p) | Call::SessionUnarchive(p) => serde_json::to_value(p),
             Call::SessionSubscribe(p) => serde_json::to_value(p),
+            Call::CredentialAdd(p) => serde_json::to_value(p),
+            Call::CredentialRemove(p) | Call::CredentialSetDefault(p) => serde_json::to_value(p),
         };
         value.expect("params serialize to JSON")
     }
@@ -215,6 +261,10 @@ impl Call {
             Self::SESSION_ARCHIVE => Call::SessionArchive(params(request)?),
             Self::SESSION_UNARCHIVE => Call::SessionUnarchive(params(request)?),
             Self::SESSION_SUBSCRIBE => Call::SessionSubscribe(params(request)?),
+            Self::CREDENTIAL_ADD => Call::CredentialAdd(params(request)?),
+            Self::CREDENTIAL_LIST => Call::CredentialList,
+            Self::CREDENTIAL_REMOVE => Call::CredentialRemove(params(request)?),
+            Self::CREDENTIAL_SET_DEFAULT => Call::CredentialSetDefault(params(request)?),
             other => {
                 return Err(ErrorBody::new(
                     ErrorCode::UnknownMethod,
@@ -249,6 +299,18 @@ pub struct SessionResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionListResult {
     pub sessions: Vec<SessionInfo>,
+}
+
+/// Result of `credential.add`, `credential.remove` and `credential.set_default`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CredentialResult {
+    pub credential: CredentialInfo,
+}
+
+/// Result of `credential.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CredentialListResult {
+    pub credentials: Vec<CredentialInfo>,
 }
 
 /// Final result of a `session.subscribe` stream that ended without an error.
@@ -442,5 +504,40 @@ mod tests {
             Call::from_request(&bad).unwrap_err().code,
             ErrorCode::InvalidParams
         );
+    }
+
+    #[test]
+    fn credential_calls_round_trip_and_verify_by_default() {
+        for call in [
+            Call::CredentialAdd(CredentialAddParams {
+                provider: "anthropic".into(),
+                label: Some("personal".into()),
+                secret: Secret::new("sk-x"),
+                verify: false,
+            }),
+            Call::CredentialList,
+            Call::CredentialRemove(CredentialRef {
+                id: "anthropic-1a2b3c".into(),
+            }),
+            Call::CredentialSetDefault(CredentialRef {
+                id: "anthropic-1a2b3c".into(),
+            }),
+        ] {
+            let request = call.clone().into_request(1);
+            let wire: Request =
+                serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
+            assert_eq!(Call::from_request(&wire).unwrap(), call);
+        }
+        let without_verify = Request {
+            id: 1,
+            method: "credential.add".into(),
+            params: json!({"provider": "anthropic", "secret": "sk-x"}),
+        };
+        match Call::from_request(&without_verify).unwrap() {
+            Call::CredentialAdd(p) => {
+                assert!(p.verify, "keys are checked unless a client opts out")
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 }

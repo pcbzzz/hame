@@ -581,6 +581,30 @@ async fn http_errors_are_classified() {
 }
 
 #[tokio::test]
+async fn verifying_a_key_uses_the_free_models_call() {
+    let ok = FakeServer::start(Reply::Status {
+        code: 200,
+        headers: vec![],
+        body: r#"{"data":[],"has_more":false}"#.into(),
+    })
+    .await;
+    adapter(&ok).verify_key().await.unwrap();
+    let captured = &ok.requests()[0];
+    assert_eq!(captured.path, "/v1/models?limit=1");
+    assert_eq!(captured.headers["x-api-key"], "sk-test");
+    assert_eq!(captured.headers["anthropic-version"], "2026-10-21");
+
+    let rejected = FakeServer::start(Reply::Status {
+        code: 401,
+        headers: vec![],
+        body: r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#.into(),
+    })
+    .await;
+    let err = adapter(&rejected).verify_key().await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Authentication);
+}
+
+#[tokio::test]
 async fn api_keys_never_appear_in_debug_output() {
     let config = AnthropicConfig::new(ApiKey::new("sk-secret-value"), "c");
     assert!(!format!("{config:?}").contains("sk-secret-value"));

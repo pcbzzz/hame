@@ -30,6 +30,22 @@ const MIGRATIONS: &[&str] = &[
         UNIQUE (session, seq)
     ) STRICT;
     ",
+    // 2: provider credentials (metadata only; secrets live in the keychain or a private
+    // file), and every id ever issued, so ids are never reused.
+    r"
+    CREATE TABLE credentials (
+        id         TEXT PRIMARY KEY,
+        provider   TEXT    NOT NULL,
+        label      TEXT,
+        hint       TEXT    NOT NULL,
+        created_at INTEGER NOT NULL,
+        is_default INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE TABLE credential_ids (
+        id TEXT PRIMARY KEY
+    ) STRICT;
+    ",
 ];
 
 /// The schema version this build writes.

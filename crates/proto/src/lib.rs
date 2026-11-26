@@ -3,6 +3,7 @@
 //! This crate opens no sockets and touches no files. Framing helpers are generic over
 //! async streams; path resolution takes an environment lookup function.
 
+pub mod credential;
 pub mod frame;
 pub mod handshake;
 pub mod message;

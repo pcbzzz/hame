@@ -13,9 +13,9 @@ use std::time::Duration;
 use harness_proto::frame::{self, FrameError};
 use harness_proto::handshake::{self, DaemonInfo, Hello, HelloReply};
 use harness_proto::message::{
-    Call, ClientMessage, ErrorBody, ErrorCode, Request, RequestId, Response, ServerMessage,
-    SessionListResult, SessionResult, ShutdownResult, StatusResult, StreamEnded, StreamItem,
-    error_response, ok_response,
+    Call, ClientMessage, CredentialListResult, CredentialResult, ErrorBody, ErrorCode, Request,
+    RequestId, Response, ServerMessage, SessionListResult, SessionResult, ShutdownResult,
+    StatusResult, StreamEnded, StreamItem, error_response, ok_response,
 };
 use harness_proto::session::{SessionEvent, SubscriptionItem};
 use harness_store::{Item, StoreError};
@@ -109,6 +109,8 @@ pub(crate) async fn serve(stream: Stream, shared: Arc<Shared>) {
         shared,
         protocol_version,
         out: out_tx,
+        // This handler serves the local socket; remote transports will pass false.
+        local: true,
     });
     let mut running: HashMap<RequestId, oneshot::Sender<()>> = HashMap::new();
     let mut tasks: JoinSet<RequestId> = JoinSet::new();
@@ -158,6 +160,9 @@ struct RequestContext {
     shared: Arc<Shared>,
     protocol_version: u32,
     out: mpsc::Sender<Outgoing>,
+    /// Whether the client connected through the local socket. Secrets may only be
+    /// handled for local clients.
+    local: bool,
 }
 
 /// Answers one request. Streams send their items through `ctx.out` before returning the
@@ -204,11 +209,13 @@ async fn handle(
         Call::SessionCreate(params) => store
             .create_session(params.title, params.working_dir)
             .await
-            .map(|w| to_result(&SessionResult { session: w.session })),
+            .map(|w| to_result(&SessionResult { session: w.session }))
+            .map_err(store_error),
         Call::SessionList(params) => store
             .list_sessions(params.include_archived)
             .await
-            .map(|sessions| to_result(&SessionListResult { sessions })),
+            .map(|sessions| to_result(&SessionListResult { sessions }))
+            .map_err(store_error),
         Call::SessionRename(params) => store
             .append(
                 params.session,
@@ -217,22 +224,57 @@ async fn handle(
                 },
             )
             .await
-            .map(|w| to_result(&SessionResult { session: w.session })),
+            .map(|w| to_result(&SessionResult { session: w.session }))
+            .map_err(store_error),
         Call::SessionArchive(params) => store
             .append(params.session, SessionEvent::Archived)
             .await
-            .map(|w| to_result(&SessionResult { session: w.session })),
+            .map(|w| to_result(&SessionResult { session: w.session }))
+            .map_err(store_error),
         Call::SessionUnarchive(params) => store
             .append(params.session, SessionEvent::Unarchived)
             .await
-            .map(|w| to_result(&SessionResult { session: w.session })),
+            .map(|w| to_result(&SessionResult { session: w.session }))
+            .map_err(store_error),
+        Call::CredentialAdd(params) => {
+            if !ctx.local {
+                return Some(error_response(id, forbidden()));
+            }
+            ctx.shared
+                .credentials
+                .add(params)
+                .await
+                .map(|credential| to_result(&CredentialResult { credential }))
+        }
+        Call::CredentialList => ctx
+            .shared
+            .credentials
+            .list()
+            .await
+            .map(|credentials| to_result(&CredentialListResult { credentials })),
+        Call::CredentialRemove(params) => {
+            if !ctx.local {
+                return Some(error_response(id, forbidden()));
+            }
+            ctx.shared
+                .credentials
+                .remove(params.id)
+                .await
+                .map(|credential| to_result(&CredentialResult { credential }))
+        }
+        Call::CredentialSetDefault(params) => ctx
+            .shared
+            .credentials
+            .set_default(params.id)
+            .await
+            .map(|credential| to_result(&CredentialResult { credential })),
         Call::SessionSubscribe(params) => {
             return Some(subscribe(ctx, id, params.session, params.after_seq, cancel).await);
         }
     };
     Some(match result {
         Ok(outcome) => Response { id, outcome },
-        Err(e) => error_response(id, store_error(e)),
+        Err(error) => error_response(id, error),
     })
 }
 
@@ -288,6 +330,13 @@ fn to_result<T: serde::Serialize>(value: &T) -> harness_proto::message::Outcome 
             e.to_string(),
         )),
     }
+}
+
+fn forbidden() -> ErrorBody {
+    ErrorBody::new(
+        ErrorCode::Forbidden,
+        "credentials can only be managed from this machine",
+    )
 }
 
 fn store_error(e: StoreError) -> ErrorBody {

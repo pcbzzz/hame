@@ -18,7 +18,6 @@ Grouped by area. When one is settled, record it in [decisions.md](decisions.md) 
 - **Agent loop:** queue delivery (one per turn or all at once), TUI key bindings, and the wording of "continue" after a cut-off. See [agent-loop.md](architecture/agent-loop.md).
 - **MCP:** daemon-wide servers, per-session servers, or both? Not discussed yet.
 - **Event log details:** whether to write crash checkpoints and how often, the phase 1 event type list, and whether long sessions need snapshots. See [event-log.md](architecture/event-log.md).
-- **Credentials at rest** without an OS keychain: where the disk encryption key comes from.
 
 ## Networking
 

@@ -43,6 +43,18 @@ How the code is built and tested. Nothing is scaffolded yet; crates are created 
 
 A single `HARNESS_HOME` variable can move everything into one folder (useful for tests and multiple installs).
 
+Other environment variables:
+
+| Variable | Effect |
+|---|---|
+| `HARNESS_SECRET_STORE` | `keychain`, `file` or `auto` (default). Tests always use `file`, so they never touch the real keychain. |
+| `HARNESS_ANTHROPIC_BASE_URL` | Where the daemon checks Anthropic keys (tests point it at a fake server). |
+
+Tests that touch the outside world are skipped unless asked for:
+
+- The real OS keychain: `cargo nextest run -p harness-daemon --run-ignored only -E 'test(keychain)'` (stores, reads, overwrites and deletes a throwaway entry).
+- The real Anthropic API: `ANTHROPIC_API_KEY=... cargo nextest run -p harness-llm --run-ignored only`.
+
 ### Binaries
 
 | Install method | Location |

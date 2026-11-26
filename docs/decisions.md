@@ -198,3 +198,11 @@ Session ids are UUIDv7, whose leading digits are a timestamp. The CLI shows the 
 ### D61. Tool calls from a response cut off by max tokens or a refusal are never run
 The adapter marks every tool call in such a response incomplete, even when its input parses, as well as any tool call whose input isn't valid JSON or whose block was never closed. See [models.md](architecture/models.md).
 **Why:** a truncated input can still be valid JSON that isn't what the model meant.
+
+### D62. Secrets in the OS keychain, or a private file where there is none
+Metadata in the database; the secret in the keychain, or `credentials.json` readable only by the user. Several credentials per provider with one default; keys are checked with a free call when added; credential calls are local-only. See [credentials.md](architecture/credentials.md).
+**Why:** headless servers, where daemons often run, usually have no keychain; encrypting the file with a key stored next to it would add nothing.
+
+### D63. Session data and logs are private to the user
+The daemon creates the data and state folders readable only by its user.
+**Why:** session history and logs hold whole conversations.

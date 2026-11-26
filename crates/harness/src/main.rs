@@ -1,6 +1,7 @@
 //! The `harness` command. With no arguments it will open the TUI (not built yet);
 //! subcommands are the CLI, and `harness daemon` runs the daemon itself.
 
+mod credential;
 mod session;
 
 use std::process::ExitCode;
@@ -24,6 +25,11 @@ enum Command {
     Daemon {
         #[command(subcommand)]
         action: Option<DaemonAction>,
+    },
+    /// Add, list and remove provider credentials (API keys).
+    Credential {
+        #[command(subcommand)]
+        action: credential::CredentialAction,
     },
     /// Create, list, rename, archive and watch sessions.
     Session {
@@ -76,6 +82,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             action: Some(DaemonAction::Stop),
         }) => stop_daemon(paths).await,
         Some(Command::Status { json }) => status(paths, json).await,
+        Some(Command::Credential { action }) => {
+            init_logging("warn");
+            let client = connect(paths).await?;
+            credential::run(&client, action).await
+        }
         Some(Command::Session { action }) => {
             init_logging("warn");
             let client = connect(paths).await?;

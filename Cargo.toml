@@ -26,6 +26,8 @@ anyhow = "1"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
 interprocess = { version = "2", features = ["tokio"] }
+keyring = "4"
+rpassword = "7"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

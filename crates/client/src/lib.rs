@@ -12,10 +12,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use harness_proto::credential::{CredentialId, CredentialInfo, Secret};
 use harness_proto::frame::{self, FrameError};
 use harness_proto::handshake::{Hello, HelloReply, Rejected, Welcome};
 use harness_proto::message::{
-    Call, ClientMessage, ErrorBody, Outcome, RequestId, ServerMessage, SessionCreateParams,
+    Call, ClientMessage, CredentialAddParams, CredentialListResult, CredentialRef,
+    CredentialResult, ErrorBody, Outcome, RequestId, ServerMessage, SessionCreateParams,
     SessionListParams, SessionListResult, SessionRef, SessionRenameParams, SessionResult,
     SessionSubscribeParams, ShutdownResult, StatusResult, decode_result,
 };
@@ -239,6 +241,48 @@ impl Client {
             .call(Call::SessionUnarchive(SessionRef { session }))
             .await?;
         Ok(result.session)
+    }
+
+    /// Stores a provider credential in the daemon. With `verify`, the daemon checks it
+    /// with the provider first.
+    pub async fn add_credential(
+        &self,
+        provider: impl Into<String>,
+        label: Option<String>,
+        secret: Secret,
+        verify: bool,
+    ) -> Result<CredentialInfo, ClientError> {
+        let result: CredentialResult = self
+            .call(Call::CredentialAdd(CredentialAddParams {
+                provider: provider.into(),
+                label,
+                secret,
+                verify,
+            }))
+            .await?;
+        Ok(result.credential)
+    }
+
+    pub async fn list_credentials(&self) -> Result<Vec<CredentialInfo>, ClientError> {
+        let result: CredentialListResult = self.call(Call::CredentialList).await?;
+        Ok(result.credentials)
+    }
+
+    pub async fn remove_credential(&self, id: CredentialId) -> Result<CredentialInfo, ClientError> {
+        let result: CredentialResult = self
+            .call(Call::CredentialRemove(CredentialRef { id }))
+            .await?;
+        Ok(result.credential)
+    }
+
+    pub async fn set_default_credential(
+        &self,
+        id: CredentialId,
+    ) -> Result<CredentialInfo, ClientError> {
+        let result: CredentialResult = self
+            .call(Call::CredentialSetDefault(CredentialRef { id }))
+            .await?;
+        Ok(result.credential)
     }
 
     /// Subscribes to a session's events after `after_seq` (0 for everything): stored

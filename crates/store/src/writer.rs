@@ -33,6 +33,7 @@ pub(crate) enum Command {
         event: SessionEvent,
         reply: Reply,
     },
+    Credential(crate::credentials::Command),
 }
 
 /// Runs until every `Store` handle (and so every sender) is dropped.
@@ -43,6 +44,10 @@ pub(crate) fn run(
 ) {
     while let Some(command) = commands.blocking_recv() {
         let (result, reply) = match command {
+            Command::Credential(command) => {
+                crate::credentials::apply(&mut conn, command);
+                continue;
+            }
             Command::CreateSession {
                 title,
                 working_dir,
