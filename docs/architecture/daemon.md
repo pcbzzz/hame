@@ -4,13 +4,17 @@
 
 **Decided:** every client on a machine talks to one daemon, however it was opened (CLI, TUI, desktop app).
 
-### The socket is the lock (Proposed)
+### A lock file plus the socket (Decided, built)
 
-1. Try to bind the daemon socket (in `$XDG_RUNTIME_DIR/harness` on Linux, the state folder on macOS, a named pipe on Windows; see [development.md](../development.md)).
-2. If the address is in use, try to connect. If something answers, a daemon is running: use it.
-3. If the connect fails, the socket is stale (the old daemon crashed). Remove it and bind again.
+The socket and lock live in a private runtime folder (`0700`): `$XDG_RUNTIME_DIR/harness` on Linux, the state folder on macOS, a named pipe on Windows ([development.md](../development.md)).
 
-This is more reliable than PID files, which go stale and get reused. The socket gets `0600` permissions so only the owning OS user can connect.
+1. Take an exclusive OS lock on `daemon.lock`, held for the daemon's whole life. If another process holds it, a daemon is already running: exit with "already running (pid N)". The pid is written into the lock file for that message.
+2. Holding the lock, remove any socket file left by a crashed daemon, then bind the socket (`0600`).
+3. On exit, the socket is removed and the lock released. After a crash, the OS releases the lock automatically, so it can never go stale.
+
+Why not the socket alone: two daemons starting at the same moment could each decide the other's socket is stale and delete it. The lock makes exactly one of them win. Connecting clients are also checked against the daemon's own OS user ID, on top of the file permissions.
+
+Socket paths are limited to about 104 bytes on macOS (108 on Linux); a daemon whose socket path is too long fails with a clear error suggesting a shorter `HARNESS_HOME`.
 
 ### Starting it
 

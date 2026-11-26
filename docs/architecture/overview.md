@@ -48,9 +48,9 @@ It helps to think in three layers:
 
 ## Crate layout
 
-**Decided:** a crate is created only when there is code to put in it, never scaffolded empty ahead of time. Phase 1 needs `proto`, `llm`, `daemon`, `client` and `tui`; the others appear in later phases. Folders are unprefixed; Cargo package names carry the project prefix (`harness-proto`). **Proposed:** the split into crates below.
+**Decided:** a crate is created only when there is code to put in it, never scaffolded empty ahead of time. Phase 1 needs `proto`, `llm`, `daemon`, `client` and `harness`; the others appear in later phases. Folders are unprefixed; Cargo package names carry the project prefix (`harness-proto`). **Proposed:** the split into crates below.
 
-There is one `harness` binary (D42, D52), built by the `tui` crate: no arguments opens the TUI, subcommands are the CLI, and `harness daemon` and `harness supervisor` run the daemon library and the process supervisor.
+There is one `harness` binary (D42, D52), built by the `harness` crate: no arguments opens the TUI, subcommands are the CLI, and `harness daemon` and `harness supervisor` run the daemon library and the process supervisor. The TUI is part of that crate, not a crate of its own.
 
 ```
 crates/
@@ -61,13 +61,13 @@ crates/
   daemon            # the daemon library: singleton lock, sessions, agent loop, tools, process supervisor
   client            # client library: connect (local or iroh), auth, subscribe, reconnect
   ffi               # UniFFI bindings over client, for Swift (and later Kotlin)
-  tui               # builds the `harness` binary: TUI, CLI, and entry points for daemon and supervisor
+  harness           # the `harness` binary: CLI, TUI, and entry points for daemon and supervisor
 apps/
   apple/            # one SwiftUI multiplatform app (iOS + macOS)
 service/            # later: self-hostable service node (relay, push gateway, store-and-forward)
 ```
 
-Dependency direction: `proto` ← `identity` ← `net` ← `daemon` / `client` ← `ffi` / `tui`. The daemon also depends on `llm`, which depends on nothing else in the Cargo workspace. Client code never depends on the daemon crate; only the binary's entry point links it.
+Dependency direction: `proto` ← `identity` ← `net` ← `daemon` / `client` ← `ffi` / `harness`. The daemon also depends on `llm`, which depends on nothing else in the Cargo workspace. Client code never depends on the daemon crate; only the binary's entry point links it.
 
 ## Where things live
 

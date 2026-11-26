@@ -91,7 +91,7 @@ Other login types come later through provider plugins (D33).
 Cargo package names carry the prefix (`harness-proto`); crate folders don't. The command is `harness` too, with no alias for now. A real product name comes later.
 
 ### D28. Crates are created only when they have code
-No empty crates scaffolded ahead of time. Phase 1 needs `proto`, `llm`, `daemon`, `client` and `tui`.
+No empty crates scaffolded ahead of time. Phase 1 needs `proto`, `llm`, `daemon`, `client` and `harness` (the binary, which also holds the TUI).
 
 ### D29. Sessions and file tools run in the daemon; commands run under a process supervisor
 One shared supervisor runs every command and outlives the daemon, so updates and daemon crashes don't kill running builds or servers. It exits once it has no processes and no daemon. See [daemon.md](architecture/daemon.md).
@@ -185,3 +185,6 @@ Our own, over any byte stream (local socket, iroh streams, WebSocket later). Sha
 
 ### D57. Repo config must be trusted before it can widen permissions
 The daemon asks the first time it sees a workspace or project config file. Untrusted files can only make things stricter. Trust is stored in the daemon per folder and file content.
+
+### D58. Tests run with cargo-nextest
+`cargo nextest run --workspace`, never `cargo test`; doctests, when there are any, run with `cargo test --doc`.

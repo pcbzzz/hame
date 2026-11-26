@@ -1,0 +1,159 @@
+//! The `harness` command. With no arguments it will open the TUI (not built yet);
+//! subcommands are the CLI, and `harness daemon` runs the daemon itself.
+
+use std::process::ExitCode;
+
+use anyhow::Context;
+use clap::{Parser, Subcommand};
+use harness_client::{AutoStart, Client, ClientError, ConnectOptions};
+use harness_proto::paths::Paths;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Debug, Parser)]
+#[command(name = "harness", version, about = "An AI agent harness")]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Run the daemon in the foreground, or manage it.
+    Daemon {
+        #[command(subcommand)]
+        action: Option<DaemonAction>,
+    },
+    /// Show the daemon's status, starting it if it isn't running.
+    Status {
+        /// Print the status as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DaemonAction {
+    /// Stop the running daemon.
+    Stop,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("error: could not start the async runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run(cli)) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+    let paths = Paths::from_env().context("resolving harness folders")?;
+    match cli.command {
+        None => {
+            use clap::CommandFactory;
+            Cli::command().print_help()?;
+            println!();
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Command::Daemon { action: None }) => run_daemon(paths).await,
+        Some(Command::Daemon {
+            action: Some(DaemonAction::Stop),
+        }) => stop_daemon(paths).await,
+        Some(Command::Status { json }) => status(paths, json).await,
+    }
+}
+
+async fn run_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
+    init_logging("info");
+    match harness_daemon::run(paths).await {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(e @ harness_daemon::RunError::AlreadyRunning { .. }) => {
+            eprintln!("{e}");
+            Ok(ExitCode::from(2))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn stop_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
+    init_logging("warn");
+    match Client::connect(ConnectOptions::new(paths, "cli")).await {
+        Ok(client) => {
+            client
+                .shutdown()
+                .await
+                .context("asking the daemon to stop")?;
+            println!("daemon stopped");
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(ClientError::NotRunning) => {
+            println!("daemon is not running");
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn status(paths: Paths, json: bool) -> anyhow::Result<ExitCode> {
+    init_logging("warn");
+    let exe = std::env::current_exe().context("finding the harness executable")?;
+    let client =
+        Client::connect(ConnectOptions::new(paths, "cli").auto_start(AutoStart::new(exe))).await?;
+    let status = client.status().await?;
+    if json {
+        println!("{}", serde_json::to_string(&status)?);
+    } else {
+        println!("daemon running");
+        println!("  version   {}", status.daemon_version);
+        println!("  pid       {}", status.pid);
+        println!("  uptime    {}", format_uptime(status.uptime_secs));
+        println!("  protocol  {}", status.protocol_version);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn format_uptime(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m {}s", secs / 60, secs % 60),
+        _ => format!("{}h {}m", secs / 3600, (secs % 3600) / 60),
+    }
+}
+
+fn init_logging(default: &str) {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default));
+    // No color codes when stderr is a file, e.g. the daemon log written by auto-start.
+    let ansi = std::io::IsTerminal::is_terminal(&std::io::stderr());
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(ansi)
+        .try_init();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uptime_formatting() {
+        assert_eq!(format_uptime(5), "5s");
+        assert_eq!(format_uptime(125), "2m 5s");
+        assert_eq!(format_uptime(7260), "2h 1m");
+    }
+
+    #[test]
+    fn cli_definition_is_valid() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
+}

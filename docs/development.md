@@ -62,7 +62,9 @@ macOS and Linux first; Windows soon after. Local connections use `interprocess` 
 
 ## Testing
 
-**Decided:** three layers.
+**Decided:** tests run with [cargo-nextest](https://nexte.st) (`cargo nextest run --workspace`), not `cargo test`. Nextest doesn't run doctests, so `cargo test --doc` covers those separately when there are any.
+
+Three layers:
 
 | Layer | Tests | How |
 |---|---|---|
