@@ -21,6 +21,8 @@ harness-daemon = { path = "crates/daemon" }
 harness-client = { path = "crates/client" }
 harness-store = { path = "crates/store" }
 harness-llm = { path = "crates/llm" }
+harness-platform = { path = "crates/platform" }
+harness-supervisor = { path = "crates/supervisor" }
 
 anyhow = "1"
 bytes = "1"

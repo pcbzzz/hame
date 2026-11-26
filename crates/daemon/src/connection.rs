@@ -19,7 +19,7 @@ use harness_proto::message::{
 };
 use harness_proto::session::{SessionEvent, SubscriptionItem};
 use harness_store::{Item, StoreError};
-use interprocess::local_socket::tokio::{Stream, prelude::*};
+use interprocess::local_socket::tokio::Stream;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
@@ -35,7 +35,7 @@ const OUTGOING_BUFFER: usize = 256;
 type Outgoing = (ServerMessage, Option<oneshot::Sender<()>>);
 
 pub(crate) async fn serve(stream: Stream, shared: Arc<Shared>) {
-    if !peer_allowed(&stream, &shared) {
+    if !harness_platform::socket::peer_allowed(&stream, shared.owner_uid) {
         return;
     }
     let (mut reader, mut writer) = tokio::io::split(stream);
@@ -348,28 +348,6 @@ fn store_error(e: StoreError) -> ErrorBody {
         other => {
             warn!(error = %other, "store error");
             ErrorBody::new(ErrorCode::Internal, other.to_string())
-        }
-    }
-}
-
-/// Only the daemon's own OS user may connect. The socket's folder and file permissions
-/// already enforce this; checking the peer's uid is a second layer.
-fn peer_allowed(stream: &Stream, shared: &Shared) -> bool {
-    let Some(owner) = shared.owner_uid else {
-        return true;
-    };
-    match stream.peer_creds() {
-        Ok(creds) => match creds.euid() {
-            Some(uid) if uid == owner => true,
-            Some(uid) => {
-                warn!(uid, "refused connection from another user");
-                false
-            }
-            None => true,
-        },
-        Err(e) => {
-            warn!(error = %e, "could not read peer credentials; refusing connection");
-            false
         }
     }
 }

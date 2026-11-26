@@ -206,3 +206,15 @@ Metadata in the database; the secret in the keychain, or `credentials.json` read
 ### D63. Session data and logs are private to the user
 The daemon creates the data and state folders readable only by its user.
 **Why:** session history and logs hold whole conversations.
+
+### D64. A command's stdout and stderr go to one file, in the order produced
+The process writes straight to the file, so the supervisor never copies output and output survives a supervisor crash. Agents separate the streams per command when needed.
+**Why:** the order between the two streams can't be rebuilt from separate files, and keeping them on one file descriptor is what lets the process write directly.
+
+### D65. A new supervisor stops commands left running by a crashed one
+Each command's pid and OS start time are recorded; a leftover group is stopped only when both match, then reported lost.
+**Why:** children outlive their parent on Unix; the start time check means a reused pid is never killed by mistake.
+
+### D66. Processes that start other harness processes hand down their exact folder layout
+Through `HARNESS_CONFIG_DIR`, `HARNESS_DATA_DIR`, `HARNESS_STATE_DIR`, `HARNESS_CACHE_DIR` and `HARNESS_RUNTIME_DIR`.
+**Why:** a child resolving folders from its own environment can silently use different ones (a test once started a supervisor in the real home folder this way).

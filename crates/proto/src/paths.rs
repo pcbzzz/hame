@@ -8,6 +8,15 @@ use std::path::{Path, PathBuf};
 
 const APP: &str = "harness";
 
+/// Variables naming every folder explicitly; all five must be set to take effect.
+const EXPLICIT_VARS: [&str; 5] = [
+    "HARNESS_CONFIG_DIR",
+    "HARNESS_DATA_DIR",
+    "HARNESS_STATE_DIR",
+    "HARNESS_CACHE_DIR",
+    "HARNESS_RUNTIME_DIR",
+];
+
 /// Folders harness uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
@@ -37,6 +46,25 @@ impl Paths {
     /// Resolves folders using `env` to look up environment variables.
     pub fn resolve(env: impl Fn(&str) -> Option<PathBuf>) -> Result<Self, PathsError> {
         let non_empty = |key: &str| env(key).filter(|p| !p.as_os_str().is_empty());
+
+        // An exact layout handed down by a parent process (see `Paths::to_env`) wins.
+        let explicit: Vec<Option<PathBuf>> = EXPLICIT_VARS.iter().map(|k| non_empty(k)).collect();
+        if let [
+            Some(config),
+            Some(data),
+            Some(state),
+            Some(cache),
+            Some(runtime),
+        ] = &explicit[..]
+        {
+            return Ok(Self {
+                config: config.clone(),
+                data: data.clone(),
+                state: state.clone(),
+                cache: cache.clone(),
+                runtime: runtime.clone(),
+            });
+        }
 
         if let Some(root) = non_empty("HARNESS_HOME") {
             return Ok(Self {
@@ -74,6 +102,23 @@ impl Paths {
         })
     }
 
+    /// Environment variables that make a child process use exactly this layout, whatever
+    /// its own environment says. Set them when starting the daemon or supervisor.
+    pub fn to_env(&self) -> Vec<(&'static str, PathBuf)> {
+        let dirs = [
+            &self.config,
+            &self.data,
+            &self.state,
+            &self.cache,
+            &self.runtime,
+        ];
+        EXPLICIT_VARS
+            .iter()
+            .zip(dirs)
+            .map(|(k, v)| (*k, v.clone()))
+            .collect()
+    }
+
     pub fn socket(&self) -> PathBuf {
         self.runtime.join("daemon.sock")
     }
@@ -95,13 +140,37 @@ impl Paths {
     /// name is derived from the socket path with a fixed hash (FNV-1a): daemon and client
     /// must compute the same name even when built by different compiler versions.
     pub fn pipe_name(&self) -> String {
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for byte in self.socket().as_os_str().as_encoded_bytes() {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        format!("harness-{hash:016x}")
+        pipe_name_for(&self.socket())
     }
+
+    /// The process supervisor's socket and lock, next to the daemon's.
+    pub fn supervisor_socket(&self) -> PathBuf {
+        self.runtime.join("supervisor.sock")
+    }
+
+    pub fn supervisor_lock(&self) -> PathBuf {
+        self.runtime.join("supervisor.lock")
+    }
+
+    pub fn supervisor_log(&self) -> PathBuf {
+        self.state.join("supervisor.log")
+    }
+
+    /// One folder per command the supervisor runs: its output, metadata and exit status.
+    pub fn processes(&self) -> PathBuf {
+        self.state.join("processes")
+    }
+}
+
+/// The Windows named pipe name for a socket path, with a fixed hash (FNV-1a) so every
+/// build computes the same name.
+pub fn pipe_name_for(socket: &Path) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in socket.as_os_str().as_encoded_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("harness-{hash:016x}")
 }
 
 /// Longest socket path the OS accepts (`sun_path` minus the trailing NUL).
@@ -210,5 +279,23 @@ mod tests {
         assert!(socket_path_fits(Path::new("/tmp/h/run/daemon.sock")));
         let long = format!("/{}", "x".repeat(MAX_SOCKET_PATH_LEN));
         assert!(!socket_path_fits(Path::new(&long)));
+    }
+
+    #[test]
+    fn an_explicit_layout_round_trips_through_the_environment() {
+        let original = resolve(&[("HOME", "/home/u"), ("XDG_DATA_HOME", "/d")]).unwrap();
+        let env: HashMap<String, PathBuf> = original
+            .to_env()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        // Even with a different HOME and HARNESS_HOME, the handed-down layout wins.
+        let child = Paths::resolve(|k| match k {
+            "HOME" => Some(PathBuf::from("/elsewhere")),
+            "HARNESS_HOME" => Some(PathBuf::from("/other")),
+            _ => env.get(k).cloned(),
+        })
+        .unwrap();
+        assert_eq!(child, original);
     }
 }

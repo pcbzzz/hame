@@ -58,7 +58,10 @@ crates/
   identity          # user/device keys, device lists, grants, signatures
   net               # iroh endpoint, ALPN routing, address resolution, gossip, forwarding
   llm               # model provider interface and adapters (Anthropic, OpenAI, Gemini, OpenAI-compatible)
-  daemon            # the daemon library: singleton lock, sessions, agent loop, tools, process supervisor
+  daemon            # the daemon library: sessions, agent loop, tools, credentials
+  store             # SQLite event store: sessions, events, subscriptions, credential metadata
+  supervisor        # the process supervisor and the client the daemon uses
+  platform          # OS plumbing: singleton lock, private files, local sockets, detached processes
   client            # client library: connect (local or iroh), auth, subscribe, reconnect
   ffi               # UniFFI bindings over client, for Swift (and later Kotlin)
   harness           # the `harness` binary: CLI, TUI, and entry points for daemon and supervisor

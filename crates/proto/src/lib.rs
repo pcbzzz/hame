@@ -9,6 +9,7 @@ pub mod handshake;
 pub mod message;
 pub mod paths;
 pub mod session;
+pub mod supervisor;
 
 /// Protocol versions this build understands, newest last.
 pub const SUPPORTED_PROTOCOL_VERSIONS: &[u32] = &[1];

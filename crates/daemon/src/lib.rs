@@ -9,20 +9,19 @@
 
 mod connection;
 mod credentials;
-mod lock;
 pub mod secrets;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use harness_platform::lock::{LockError, SingletonLock};
+use harness_platform::{fs, socket};
 use harness_proto::paths::{self, Paths};
 use harness_store::{Store, StoreError};
-use interprocess::local_socket::{ListenerOptions, tokio::prelude::*};
+use interprocess::local_socket::tokio::prelude::*;
 use tokio::sync::watch;
 use tracing::{info, warn};
-
-pub use lock::DaemonLock;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
@@ -49,6 +48,27 @@ pub(crate) fn io_err(context: impl Into<String>) -> impl FnOnce(std::io::Error) 
     }
 }
 
+impl From<LockError> for RunError {
+    fn from(e: LockError) -> Self {
+        match e {
+            LockError::Held { pid } => RunError::AlreadyRunning { pid },
+            LockError::Io { path, source } => RunError::Io {
+                context: format!("locking {path}"),
+                source,
+            },
+        }
+    }
+}
+
+impl From<socket::BindError> for RunError {
+    fn from(e: socket::BindError) -> Self {
+        match e {
+            socket::BindError::PathTooLong(path) => RunError::SocketPathTooLong(path),
+            socket::BindError::Io { context, source } => RunError::Io { context, source },
+        }
+    }
+}
+
 /// State shared by every connection.
 #[derive(Debug)]
 pub(crate) struct Shared {
@@ -62,38 +82,26 @@ pub(crate) struct Shared {
 
 /// Runs the daemon until it receives SIGINT/SIGTERM or a `daemon.shutdown` call.
 pub async fn run(paths: Paths) -> Result<(), RunError> {
-    lock::create_private_dir(&paths.runtime)?;
+    fs::create_private_dir(&paths.runtime)
+        .map_err(io_err(format!("creating {}", paths.runtime.display())))?;
     let socket_path = paths.socket();
     if !paths::socket_path_fits(&socket_path) {
         return Err(RunError::SocketPathTooLong(socket_path));
     }
-    let lock = DaemonLock::acquire(&paths.lock())?;
+    let lock = SingletonLock::acquire(&paths.lock())?;
     // Session history and logs are private: whole conversations end up in them.
-    lock::create_private_dir(&paths.data)?;
-    lock::create_private_dir(&paths.state)?;
+    for dir in [&paths.data, &paths.state] {
+        fs::create_private_dir(dir).map_err(io_err(format!("creating {}", dir.display())))?;
+    }
     let store = Store::open(&paths.database())?;
     let secrets = secrets::open(&paths)?;
-
-    // We hold the lock, so any socket file here belongs to a daemon that died.
-    match std::fs::remove_file(&socket_path) {
-        Ok(()) => info!(path = %socket_path.display(), "removed stale socket"),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(io_err("removing stale socket")(e)),
-    }
-
-    let name = socket_name(&paths).map_err(io_err("building socket name"))?;
-    let listener = ListenerOptions::new()
-        .name(name)
-        .reclaim_name(true)
-        .create_tokio()
-        .map_err(io_err(format!("binding {}", socket_path.display())))?;
-    lock::make_private_file(&socket_path)?;
+    let listener = socket::bind(&socket_path)?;
 
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let shared = Arc::new(Shared {
         started: Instant::now(),
         shutdown: shutdown_tx,
-        owner_uid: lock::owner_uid(&paths.runtime),
+        owner_uid: fs::owner_uid(&paths.runtime),
         credentials: credentials::Credentials::new(store.clone(), secrets),
         store,
     });
@@ -126,25 +134,6 @@ pub async fn run(paths: Paths) -> Result<(), RunError> {
     drop(lock);
     info!("daemon stopped");
     Ok(())
-}
-
-/// The local socket name for a layout: the socket file on Unix, a named pipe on Windows.
-#[cfg(unix)]
-fn socket_name(paths: &Paths) -> std::io::Result<interprocess::local_socket::Name<'static>> {
-    use interprocess::local_socket::GenericFilePath;
-    paths
-        .socket()
-        .to_fs_name::<GenericFilePath>()
-        .map(|n| n.into_owned())
-}
-
-#[cfg(windows)]
-fn socket_name(paths: &Paths) -> std::io::Result<interprocess::local_socket::Name<'static>> {
-    use interprocess::local_socket::GenericNamespaced;
-    paths
-        .pipe_name()
-        .to_ns_name::<GenericNamespaced>()
-        .map(|n| n.into_owned())
 }
 
 async fn shutdown_signal() {

@@ -123,3 +123,12 @@ impl FakeHttp {
         Self { base_url, requests }
     }
 }
+
+/// Waits until something accepts connections on a Unix socket (a leftover socket file
+/// from a killed process doesn't count).
+#[cfg(unix)]
+pub fn wait_connectable(socket: &Path) {
+    wait_until(Duration::from_secs(10), || {
+        std::os::unix::net::UnixStream::connect(socket).is_ok()
+    });
+}

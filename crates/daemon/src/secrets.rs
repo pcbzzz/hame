@@ -123,25 +123,9 @@ impl FileStore {
         std::fs::create_dir_all(dir).map_err(|e| self.err(e))?;
         let tmp = self.path.with_extension("json.tmp");
         let bytes = serde_json::to_vec_pretty(map).map_err(|e| self.err(e))?;
-        write_private(&tmp, &bytes).map_err(|e| self.err(e))?;
+        harness_platform::fs::write_private(&tmp, &bytes).map_err(|e| self.err(e))?;
         std::fs::rename(&tmp, &self.path).map_err(|e| self.err(e))
     }
-}
-
-/// Writes a file that only this user can read, created with those permissions (never
-/// briefly world-readable).
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
 }
 
 impl SecretStore for FileStore {

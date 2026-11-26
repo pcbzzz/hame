@@ -785,8 +785,10 @@ dependencies = [
  "harness-client",
  "harness-daemon",
  "harness-proto",
+ "harness-supervisor",
  "interprocess",
  "rpassword",
+ "rustix",
  "serde_json",
  "tempfile",
  "tokio",
@@ -799,6 +801,7 @@ dependencies = [
 name = "harness-client"
 version = "0.1.0"
 dependencies = [
+ "harness-platform",
  "harness-proto",
  "interprocess",
  "serde",
@@ -813,6 +816,7 @@ name = "harness-daemon"
 version = "0.1.0"
 dependencies = [
  "harness-llm",
+ "harness-platform",
  "harness-proto",
  "harness-store",
  "interprocess",
@@ -832,6 +836,17 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "harness-platform"
+version = "0.1.0"
+dependencies = [
+ "harness-proto",
+ "interprocess",
  "thiserror",
  "tokio",
  "tracing",
@@ -860,6 +875,22 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "harness-supervisor"
+version = "0.1.0"
+dependencies = [
+ "harness-platform",
+ "harness-proto",
+ "interprocess",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

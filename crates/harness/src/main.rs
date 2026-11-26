@@ -36,6 +36,9 @@ enum Command {
         #[command(subcommand)]
         action: session::SessionAction,
     },
+    /// Run the process supervisor (started by the daemon; not meant to be run by hand).
+    #[command(hide = true)]
+    Supervisor,
     /// Show the daemon's status, starting it if it isn't running.
     Status {
         /// Print the status as JSON.
@@ -82,6 +85,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             action: Some(DaemonAction::Stop),
         }) => stop_daemon(paths).await,
         Some(Command::Status { json }) => status(paths, json).await,
+        Some(Command::Supervisor) => run_supervisor(paths).await,
         Some(Command::Credential { action }) => {
             init_logging("warn");
             let client = connect(paths).await?;
@@ -107,6 +111,25 @@ async fn run_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
     match harness_daemon::run(paths).await {
         Ok(()) => Ok(ExitCode::SUCCESS),
         Err(e @ harness_daemon::RunError::AlreadyRunning { .. }) => {
+            eprintln!("{e}");
+            Ok(ExitCode::from(2))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn run_supervisor(paths: Paths) -> anyhow::Result<ExitCode> {
+    init_logging("info");
+    let mut options = harness_supervisor::Options::default();
+    if let Some(secs) = std::env::var("HARNESS_SUPERVISOR_IDLE_SECS")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+    {
+        options.idle_timeout = std::time::Duration::from_secs_f64(secs);
+    }
+    match harness_supervisor::run(paths, options).await {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(e @ harness_supervisor::SupervisorError::AlreadyRunning { .. }) => {
             eprintln!("{e}");
             Ok(ExitCode::from(2))
         }

@@ -63,11 +63,15 @@ daemon v1.4 ──► supervisor v1.4 ──► cargo build
 ```
 
 - **It outlives the daemon.** A daemon update or crash doesn't kill a long build or a dev server; the next daemon reconnects and keeps reading their output.
-- **It does almost nothing:** start processes (with a terminal when needed), write their output to files the daemon can read from any point, pass signals, report exit status. A small, versioned protocol with the daemon. Permissions, truncation and events all stay in the daemon.
+- **It does almost nothing:** start processes, pass signals, report exit status, over a small versioned protocol (its own message set on the same framing). Permissions, timeouts, truncation and events all stay in the daemon.
+- **Output goes straight to a file (built).** Each command's stdout and stderr share one file, `state/processes/<id>/output`, in the order produced, like a terminal shows them. The process writes there directly; the supervisor never copies output, so output survives even a supervisor crash, and the daemon reads it from any offset. Agents can still separate the streams per command (`2>errors.txt`).
+- **Each command runs in its own process group (built),** with stdin closed, so a signal reaches everything it started (`bash -c 'sleep 100 & …'` stops entirely). Terminal support comes later, with the remote terminal.
+- **Exits are recorded on disk** (`exit.json`) as well as sent to the connected daemon, so a daemon that was down when a command finished still finds out.
 - **It's the same binary,** started as `harness supervisor`.
 - **When an update changes the supervisor,** the old one keeps its existing processes, new commands go to a new one, and the old one exits after its last process finishes. At most two exist briefly. The versions folder keeps the old binary on disk until nothing uses it ([development.md](../development.md)).
-- **No leaks.** A supervisor exits on its own once it has no processes and no daemon is connected. Each has a known socket in the runtime folder, so a starting daemon finds every live supervisor and reconciles: reattach what it knows, stop processes belonging to archived or deleted sessions.
-- **Trade-off:** a supervisor crash ends all running commands. Keeping it this small is what makes that unlikely.
+- **No leaks.** A supervisor exits on its own after 30 seconds with no processes and no daemon connected. Each has a known socket in the runtime folder, so a starting daemon finds the live supervisor and reattaches; finished commands are deleted once the daemon has recorded them, and any left over are cleaned up after 7 days.
+- **If the supervisor itself crashes,** its commands keep running: on Unix a parent's death doesn't kill its children, and commands here have no terminal and write to files, not pipes. Each command's pid and OS start time are recorded when it starts. The next supervisor stops any leftover group it can positively identify (same pid *and* start time, so a reused pid is never touched) and reports those commands as lost, with their output intact. Keeping the supervisor tiny is what makes this rare.
+- **The daemon and supervisor hand their exact folder layout to the processes they start** (`HARNESS_*_DIR` variables), so a child never resolves different folders from its own environment.
 
 ## Where sessions live
 

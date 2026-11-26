@@ -1,9 +1,7 @@
 //! Starting the daemon in the background when a client finds none running.
 
 use std::ffi::OsString;
-use std::fs::OpenOptions;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use harness_proto::paths::Paths;
@@ -63,40 +61,13 @@ impl AutoStart {
     }
 
     fn spawn_detached(&self, paths: &Paths) -> std::io::Result<()> {
-        std::fs::create_dir_all(&paths.state)?;
-        let log = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(paths.daemon_log())?;
-        let mut command = Command::new(&self.program);
-        command
-            .args(&self.args)
-            .stdin(Stdio::null())
-            .stdout(log.try_clone()?)
-            .stderr(log);
-        detach(&mut command);
-        let mut child = command.spawn()?;
-        debug!(pid = child.id(), "started daemon");
-        // Reap the child if it exits while we're still running (e.g. "already running"), so
-        // long-lived clients don't collect zombie processes.
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
+        let pid = harness_platform::spawn::spawn_detached(
+            &self.program,
+            &self.args,
+            paths,
+            &paths.daemon_log(),
+        )?;
+        debug!(pid, "started daemon");
         Ok(())
     }
-}
-
-/// Puts the daemon in its own process group so it isn't killed with the client's terminal.
-#[cfg(unix)]
-fn detach(command: &mut Command) {
-    use std::os::unix::process::CommandExt;
-    command.process_group(0);
-}
-
-#[cfg(windows)]
-fn detach(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
 }

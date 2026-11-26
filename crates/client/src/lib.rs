@@ -23,7 +23,7 @@ use harness_proto::message::{
 };
 use harness_proto::paths::Paths;
 use harness_proto::session::{Seq, SessionId, SessionInfo, SubscriptionItem};
-use interprocess::local_socket::tokio::{Stream, prelude::*};
+use interprocess::local_socket::tokio::Stream;
 use serde::de::DeserializeOwned;
 use tokio::io::WriteHalf;
 use tokio::sync::{Mutex, mpsc, oneshot};
@@ -415,36 +415,10 @@ async fn read_loop(mut reader: tokio::io::ReadHalf<Stream>, pending: Pending) {
 }
 
 pub(crate) async fn connect_once(paths: &Paths) -> std::io::Result<Stream> {
-    let name = harness_daemon_socket_name(paths)?;
-    Stream::connect(name).await
+    harness_platform::socket::connect(&paths.socket()).await
 }
 
 /// Whether a connect error means "no daemon is listening" (as opposed to, say, permissions).
 pub(crate) fn daemon_absent(e: &std::io::Error) -> bool {
-    matches!(
-        e.kind(),
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-    )
-}
-
-#[cfg(unix)]
-fn harness_daemon_socket_name(
-    paths: &Paths,
-) -> std::io::Result<interprocess::local_socket::Name<'static>> {
-    use interprocess::local_socket::GenericFilePath;
-    paths
-        .socket()
-        .to_fs_name::<GenericFilePath>()
-        .map(|n| n.into_owned())
-}
-
-#[cfg(windows)]
-fn harness_daemon_socket_name(
-    paths: &Paths,
-) -> std::io::Result<interprocess::local_socket::Name<'static>> {
-    use interprocess::local_socket::GenericNamespaced;
-    paths
-        .pipe_name()
-        .to_ns_name::<GenericNamespaced>()
-        .map(|n| n.into_owned())
+    harness_platform::socket::is_absent(e)
 }
