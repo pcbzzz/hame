@@ -7,9 +7,9 @@ use std::process::{Command, Stdio};
 
 use harness_proto::paths::Paths;
 
-/// Starts `program args` in its own process group with stdout and stderr appended to
-/// `log`, so it isn't killed with the caller's terminal. `paths` is handed down so the
-/// child uses exactly the caller's folders. Returns its pid.
+/// Starts `program args` detached from the caller: in a session of its own with no
+/// controlling terminal, working in the data folder, stdout and stderr appended to `log`.
+/// `paths` is handed down so the child uses exactly the caller's folders. Returns its pid.
 pub fn spawn_detached<I, S>(
     program: &Path,
     args: I,
@@ -23,15 +23,19 @@ where
     if let Some(dir) = log.parent() {
         crate::fs::create_private_dir(dir)?;
     }
+    crate::fs::create_private_dir(&paths.data)?;
     let log = OpenOptions::new().create(true).append(true).open(log)?;
+
     let mut command = Command::new(program);
     command
         .args(args)
         .envs(paths.to_env())
+        .current_dir(&paths.data)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
     detach(&mut command);
+
     let mut child = command.spawn()?;
     let pid = child.id();
     // Reap it if it exits while we're still running (e.g. "already running"), so
@@ -45,7 +49,16 @@ where
 #[cfg(unix)]
 fn detach(command: &mut Command) {
     use std::os::unix::process::CommandExt;
-    command.process_group(0);
+
+    // SAFETY: runs in the child between fork and exec, and only calls setsid, which is
+    // async-signal-safe and touches no memory shared with the parent.
+    #[allow(unsafe_code)]
+    unsafe {
+        command.pre_exec(|| {
+            rustix::process::setsid()?;
+            Ok(())
+        });
+    }
 }
 
 #[cfg(windows)]

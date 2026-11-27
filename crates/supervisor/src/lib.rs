@@ -59,8 +59,12 @@ fn io_err(context: impl Into<String>) -> impl FnOnce(std::io::Error) -> Supervis
 }
 
 /// Runs the supervisor until it's idle (no processes, no clients) for `idle_timeout`, or
-/// receives SIGINT/SIGTERM.
-pub async fn run(paths: Paths, options: Options) -> Result<(), SupervisorError> {
+/// `stop` completes.
+pub async fn run(
+    paths: Paths,
+    options: Options,
+    stop: impl Future<Output = ()>,
+) -> Result<(), SupervisorError> {
     fs::create_private_dir(&paths.runtime).map_err(io_err("creating the runtime folder"))?;
     let _lock = SingletonLock::acquire(&paths.supervisor_lock()).map_err(|e| match e {
         LockError::Held { pid } => SupervisorError::AlreadyRunning { pid },
@@ -82,8 +86,7 @@ pub async fn run(paths: Paths, options: Options) -> Result<(), SupervisorError> 
 
     let mut idle_since: Option<tokio::time::Instant> = None;
     let mut tick = tokio::time::interval(Duration::from_millis(100));
-    let signals = shutdown_signal();
-    tokio::pin!(signals);
+    tokio::pin!(stop);
     loop {
         tokio::select! {
             accepted = listener.accept() => match accepted {
@@ -105,26 +108,11 @@ pub async fn run(paths: Paths, options: Options) -> Result<(), SupervisorError> 
                     (true, Some(_)) => {}
                 }
             }
-            _ = &mut signals => {
-                info!("stopping on signal; running commands are left to the next supervisor");
+            () = &mut stop => {
+                info!("stopping; running commands are left to the next supervisor");
                 break;
             }
         }
     }
     Ok(())
-}
-
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        if let Ok(mut term) = signal(SignalKind::terminate()) {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = term.recv() => {}
-            }
-            return;
-        }
-    }
-    let _ = tokio::signal::ctrl_c().await;
 }

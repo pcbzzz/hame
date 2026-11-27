@@ -1091,6 +1091,7 @@ version = "0.1.0"
 dependencies = [
  "harness-proto",
  "interprocess",
+ "rustix",
  "thiserror",
  "tokio",
  "tracing",

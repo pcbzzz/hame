@@ -9,6 +9,9 @@ publish.workspace = true
 [dependencies]
 harness-proto.workspace = true
 interprocess.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

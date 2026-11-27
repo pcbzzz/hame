@@ -41,6 +41,7 @@ lopdf = { version = "0.47", default-features = false }
 notify = { version = "9", features = ["tokio"] }
 rpassword = "7"
 regex = "1"
+rustix = { version = "1", features = ["process"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

@@ -127,12 +127,16 @@ impl Client {
     pub async fn connect(options: ConnectOptions) -> Result<Self, ClientError> {
         let stream = match connect_once(&options.paths).await {
             Ok(stream) => stream,
-            Err(e) if daemon_absent(&e) => match &options.auto_start {
-                Some(auto_start) => auto_start.start_and_connect(&options.paths).await?,
-                None => return Err(ClientError::NotRunning),
-            },
+            Err(e) if daemon_absent(&e) => {
+                let Some(auto_start) = &options.auto_start else {
+                    return Err(ClientError::NotRunning);
+                };
+
+                auto_start.start_and_connect(&options.paths).await?
+            }
             Err(e) => return Err(ClientError::Connect(e)),
         };
+
         Self::handshake(stream, &options).await
     }
 

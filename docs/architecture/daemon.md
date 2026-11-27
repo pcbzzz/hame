@@ -18,7 +18,7 @@ Socket paths are limited to about 104 bytes on macOS (108 on Linux); a daemon wh
 
 ### Starting it
 
-- **Clients start it when needed.** A client connects; if nothing answers, it starts the daemon detached and retries with a short backoff.
+- **Clients start it when needed.** A client connects; if nothing answers, it starts the daemon detached (a session of its own with no controlling terminal, working in the data folder, output to the daemon log) and retries with a short backoff. The daemon keeps the client's environment and umask: commands run in a login shell, which rebuilds the environment, and files agents write should get the user's usual permissions.
 - **Optionally as a service.** Register with launchd (macOS) or systemd (Linux user service) so the node stays reachable from other devices when no local client is open. Headless nodes (servers, the x86 box) always run this way.
 
 ### Upgrades: in-place handover

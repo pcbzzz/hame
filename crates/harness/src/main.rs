@@ -97,7 +97,7 @@ async fn connect(paths: Paths) -> anyhow::Result<Client> {
 
 async fn run_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
     init_logging("info");
-    match harness_daemon::run(paths).await {
+    match harness_daemon::run(paths, stop_signal()).await {
         Ok(()) => Ok(ExitCode::SUCCESS),
         Err(e @ harness_daemon::RunError::AlreadyRunning { .. }) => {
             eprintln!("{e}");
@@ -116,7 +116,7 @@ async fn run_supervisor(paths: Paths) -> anyhow::Result<ExitCode> {
     {
         options.idle_timeout = std::time::Duration::from_secs_f64(secs);
     }
-    match harness_supervisor::run(paths, options).await {
+    match harness_supervisor::run(paths, options, stop_signal()).await {
         Ok(()) => Ok(ExitCode::SUCCESS),
         Err(e @ harness_supervisor::SupervisorError::AlreadyRunning { .. }) => {
             eprintln!("{e}");
@@ -159,6 +159,25 @@ async fn status(paths: Paths, json: bool) -> anyhow::Result<ExitCode> {
         println!("  protocol  {}", status.protocol_version);
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Completes on SIGINT or SIGTERM: a daemon or supervisor run by hand, or stopped by
+/// launchd, systemd or `kill`.
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        let mut term = signal(SignalKind::terminate()).expect("SIGTERM can be watched at startup");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 fn format_uptime(secs: u64) -> String {

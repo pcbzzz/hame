@@ -85,8 +85,8 @@ pub(crate) struct Shared {
     pub agents: Arc<agent::Agents>,
 }
 
-/// Runs the daemon until it receives SIGINT/SIGTERM or a `daemon.shutdown` call.
-pub async fn run(paths: Paths) -> Result<(), RunError> {
+/// Runs the daemon until `stop` completes or a client calls `daemon.shutdown`.
+pub async fn run(paths: Paths, stop: impl Future<Output = ()>) -> Result<(), RunError> {
     fs::create_private_dir(&paths.runtime)
         .map_err(io_err(format!("creating {}", paths.runtime.display())))?;
     let socket_path = paths.socket();
@@ -138,8 +138,7 @@ pub async fn run(paths: Paths) -> Result<(), RunError> {
     });
     info!(pid = std::process::id(), socket = %socket_path.display(), "daemon started");
 
-    let signals = shutdown_signal();
-    tokio::pin!(signals);
+    tokio::pin!(stop);
     loop {
         tokio::select! {
             accepted = listener.accept() => match accepted {
@@ -153,8 +152,8 @@ pub async fn run(paths: Paths) -> Result<(), RunError> {
                 info!("shutdown requested by a client");
                 break;
             }
-            _ = &mut signals => {
-                info!("shutdown requested by signal");
+            () = &mut stop => {
+                info!("shutdown requested");
                 break;
             }
         }
@@ -162,27 +161,4 @@ pub async fn run(paths: Paths) -> Result<(), RunError> {
 
     info!("daemon stopping");
     Ok(())
-}
-
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        match signal(SignalKind::terminate()) {
-            Ok(mut term) => {
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
-                    _ = term.recv() => {}
-                }
-            }
-            Err(e) => {
-                warn!(error = %e, "cannot listen for SIGTERM");
-                let _ = tokio::signal::ctrl_c().await;
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
-    }
 }

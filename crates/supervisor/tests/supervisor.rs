@@ -33,6 +33,7 @@ async fn start() -> Running {
             Options {
                 idle_timeout: Duration::from_secs(600),
             },
+            std::future::pending(),
         )
         .await
         .unwrap();
