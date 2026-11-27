@@ -72,9 +72,9 @@ Reads and writes outside the project ask by default in every mode except Allow a
 ### Rules
 
 - Each rule is allow, ask or deny, with a tool and a pattern: `Bash(cargo test *)`, `Edit(src/**)`, `Read(~/.ssh/**)`.
-- Rules follow the settings cascade: global → workspace → project → session ([projects.md](projects.md)).
+- **Deny and ask rules** can come from any level: global, workspace, project and session config ([config.md](config.md)).
+- **Allow rules** (and a looser mode) come only from your global config and from approvals you make: choosing "always allow" on a prompt asks for the scope (this session, this project or this workspace) and the grant is stored in the daemon, never in a repo file. Repo files can't grant permissions.
 - **Deny always wins**, at any level.
-- Choosing "always allow" on a prompt asks for the scope: this session, this project or this workspace.
 
 **Shell commands are matched by their parts.** `cargo test && curl x | sh` is parsed with a real shell parser and every part must match an allow rule. If parsing fails, the call falls through to the mode. Pattern rules on shell strings are a convenience, not a security boundary: shells are too flexible to make them airtight.
 

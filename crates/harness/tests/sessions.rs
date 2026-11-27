@@ -2,15 +2,12 @@
 
 mod common;
 
-use std::io::{BufRead, BufReader};
-use std::process::Stdio;
-use std::sync::mpsc;
 use std::time::Duration;
 
 use common::Home;
 use harness_client::{Client, ClientError, ConnectOptions, Subscription};
 use harness_proto::message::ErrorCode;
-use harness_proto::session::{SessionEvent, SessionInfo, SubscriptionItem};
+use harness_proto::session::{SessionEvent, SubscriptionItem};
 
 async fn client(home: &Home) -> Client {
     home.status(); // starts the daemon
@@ -35,107 +32,33 @@ fn event(item: SubscriptionItem) -> (u64, SessionEvent) {
     }
 }
 
-fn sessions_json(home: &Home, all: bool) -> Vec<SessionInfo> {
-    let mut args = vec!["session", "list", "--json"];
-    if all {
-        args.push("--all");
-    }
-    let out = home.run(&args);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    serde_json::from_slice(&out.stdout).unwrap()
-}
-
-#[test]
-fn cli_creates_renames_and_archives_sessions() {
+#[tokio::test]
+async fn sessions_are_created_renamed_and_archived() {
     let home = Home::new();
-    let out = home.run(&["session", "new", "--title", "first"]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let id = String::from_utf8(out.stdout).unwrap().trim().to_string();
-
-    let sessions = sessions_json(&home, false);
-    assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0].id.to_string(), id);
-    assert_eq!(sessions[0].title.as_deref(), Some("first"));
-    assert!(
-        sessions[0].working_dir.is_some(),
-        "new records the current directory"
-    );
-
-    // The short form (last 8 hex digits) is accepted everywhere a session is named.
-    let short = &id.replace('-', "")[24..];
-    assert!(
-        home.run(&["session", "rename", short, "second"])
-            .status
-            .success()
-    );
-    assert!(home.run(&["session", "archive", short]).status.success());
-    assert!(sessions_json(&home, false).is_empty());
-    let all = sessions_json(&home, true);
-    assert_eq!(all[0].title.as_deref(), Some("second"));
-    assert!(all[0].archived);
-    assert_eq!(all[0].last_seq, 3);
-
-    let missing = home.run(&["session", "archive", "deadbeef"]);
-    assert!(!missing.status.success());
-    assert!(String::from_utf8_lossy(&missing.stderr).contains("no session matches"));
-}
-
-#[test]
-fn watch_prints_history_then_live_events() {
-    let home = Home::new();
-    let id = String::from_utf8(home.run(&["session", "new", "--title", "w"]).stdout).unwrap();
-    let id = id.trim().to_string();
-
-    let mut watch = home
-        .cmd(&["session", "watch", &id])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
+    let client = client(&home).await;
+    let session = client
+        .create_session(Some("first".into()), Some("/work".into()))
+        .await
         .unwrap();
-    let (tx, rx) = mpsc::channel();
-    let stdout = watch.stdout.take().unwrap();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines() {
-            let item: SubscriptionItem = serde_json::from_str(&line.unwrap()).unwrap();
-            if tx.send(item).is_err() {
-                break;
-            }
-        }
-    });
-    let recv = || {
-        rx.recv_timeout(Duration::from_secs(10))
-            .expect("watch output")
-    };
+    assert_eq!(session.title.as_deref(), Some("first"));
+    assert_eq!(session.working_dir.as_deref(), Some("/work"));
+    assert_eq!(session.last_seq, 1);
 
-    assert!(matches!(event(recv()), (1, SessionEvent::Created { .. })));
-    assert_eq!(recv(), SubscriptionItem::CaughtUp { seq: 1 });
+    let renamed = client
+        .rename_session(session.id, Some("second".into()))
+        .await
+        .unwrap();
+    assert_eq!(renamed.title.as_deref(), Some("second"));
+    let archived = client.archive_session(session.id).await.unwrap();
+    assert!(archived.archived);
+    assert!(client.list_sessions(false).await.unwrap().is_empty());
+    let all = client.list_sessions(true).await.unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].last_seq, 3);
+    assert!(!client.unarchive_session(session.id).await.unwrap().archived);
 
-    // A change made by another client shows up live.
-    assert!(
-        home.run(&["session", "rename", &id, "live"])
-            .status
-            .success()
-    );
-    assert_eq!(
-        event(recv()),
-        (
-            2,
-            SessionEvent::Renamed {
-                title: Some("live".into())
-            }
-        )
-    );
-
-    watch.kill().unwrap();
-    watch.wait().unwrap();
+    let missing = client.archive_session(uuid::Uuid::now_v7()).await;
+    assert!(matches!(missing, Err(ClientError::Daemon(e)) if e.code == ErrorCode::NotFound));
 }
 
 #[tokio::test]

@@ -26,7 +26,7 @@ How the code is built and tested. Nothing is scaffolded yet; crates are created 
 
 ## Binary
 
-**Decided:** one binary, `harness`. With no arguments it opens the TUI; subcommands are the CLI (`harness node add ...`). The daemon is the same binary, started as `harness daemon`. A freshly started client and daemon come from the same binary; a running daemon can be older until it hands over to the new version ([daemon.md](architecture/daemon.md)). launchd or systemd just point at `harness daemon`.
+**Decided:** one binary, `harness`. With no arguments it opens the TUI; subcommands manage the daemon and local setup (`harness daemon`, `harness credential …`), not sessions ([clients.md](architecture/clients.md)). The daemon is the same binary, started as `harness daemon`. A freshly started client and daemon come from the same binary; a running daemon can be older until it hands over to the new version ([daemon.md](architecture/daemon.md)). launchd or systemd just point at `harness daemon`.
 
 ## Where files live
 

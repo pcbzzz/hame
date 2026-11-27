@@ -54,7 +54,7 @@ The Xcode project is generated from a checked-in `project.yml`; the `.xcodeproj`
 **Why:** reviewable, merge-friendly project definition; no hand-edited project files.
 
 ### D17. The daemon tracks projects across nodes; agents refer to them by name
-Sync destinations come from the project registry, so repeated syncs are no-ops and always land in the same place.
+Sync destinations come from the project registry, so repeated syncs are no-ops and always land in the same place. Git repos sync the git way, with your own node as the remote (D69).
 **Why:** agents re-download, copy to new locations and look in the wrong places when they have to remember paths.
 
 ### D18. Build in phases, starting with local basics
@@ -111,7 +111,7 @@ Luau, embedded through `mlua`, for providers and login flows, hooks and commands
 **Why:** a sandbox built for untrusted code, small and easy to write, readable before approval; the daemon holds credentials and conversations, so plugins must not get ambient access.
 
 ### D34. Workspaces hold projects; projects hold sessions
-A workspace is a root folder (e.g. `~/Projects`), a project is a folder inside it (no setup needed) or the workspace folder itself when the workspace is a single repo, and a session is one conversation in a project. Settings cascade global → workspace → project → session. Folders outside any workspace still work with global defaults. See [projects.md](architecture/projects.md).
+A workspace is a root folder (e.g. `~/Projects`) that groups projects and supplies defaults; a project is a folder you've added (trusted, D57), inside a workspace or on its own; a session is one conversation in a project, and every session belongs to one. Settings cascade global → workspace → project → session. See [projects.md](architecture/projects.md).
 
 ### D35. Privately licensed for now
 No open-source license; the code is private. Can be revisited later.
@@ -125,7 +125,7 @@ Parameters `command`, `description`, `timeout`, `run_in_background`, with compan
 **Why:** models are trained on this exact shape.
 
 ### D38. Permission modes: ask, accept edits, auto, read-only, allow all
-Built-in protections, then deny rules, then ask rules, then allow rules, then the mode. Auto mode uses a reviewer model through the `llm` crate. See [tools.md](architecture/tools.md).
+Built-in protections, then deny rules, then ask rules, then allow rules, then the mode. Allow rules and looser modes come only from your global config and your approvals (D68). Auto mode uses a reviewer model through the `llm` crate. See [tools.md](architecture/tools.md).
 
 ### D39. No OS sandbox for commands
 Safety comes from permission rules, modes, the auto-mode reviewer and the built-in protections. Can be revisited later.
@@ -183,17 +183,15 @@ Our own, over any byte stream (local socket, iroh streams, WebSocket later). Sha
 ### D56. TOML config files at every level
 `~/.config/harness/config.toml` globally; `.harness/config.toml` in workspaces and projects (committable), plus `.harness/config.local.toml` for personal project overrides. Session settings live in the database. Workspaces are registered in the global config. See [config.md](architecture/config.md).
 
-### D57. Repo config must be trusted before it can widen permissions
-The daemon asks the first time it sees a workspace or project config file. Untrusted files can only make things stricter. Trust is stored in the daemon per folder and file content.
+### D57. Projects define trust; adding a project is trusting it
+Nothing in a project folder is read until it's added, and sessions only run in added projects. Projects synced from your own nodes arrive trusted; folders from elsewhere ask, wherever they are. Trust is stored in the daemon, never in the repo. See [config.md](architecture/config.md).
+**Why:** an agent can clone anything; a cloned folder must stay inert until you decide otherwise.
 
 ### D58. Tests run with cargo-nextest
 `cargo nextest run --workspace`, never `cargo test`; doctests, when there are any, run with `cargo test --doc`.
 
 ### D59. Every request ends with exactly one response; streams send items before it
 Cancelling a request ends it with a `cancelled` error response. See [protocol.md](architecture/protocol.md).
-
-### D60. Sessions are listed and named by the end of their id
-Session ids are UUIDv7, whose leading digits are a timestamp. The CLI shows the last 8 hex digits and accepts any unique ending or prefix, or the full id.
 
 ### D61. Tool calls from a response cut off by max tokens or a refusal are never run
 The adapter marks every tool call in such a response incomplete, even when its input parses, as well as any tool call whose input isn't valid JSON or whose block was never closed. See [models.md](architecture/models.md).
@@ -218,3 +216,19 @@ Each command's pid and OS start time are recorded; a leftover group is stopped o
 ### D66. Processes that start other harness processes hand down their exact folder layout
 Through `HARNESS_CONFIG_DIR`, `HARNESS_DATA_DIR`, `HARNESS_STATE_DIR`, `HARNESS_CACHE_DIR` and `HARNESS_RUNTIME_DIR`.
 **Why:** a child resolving folders from its own environment can silently use different ones (a test once started a supervisor in the real home folder this way).
+
+### D67. Sessions are used through clients, not CLI commands
+The CLI manages the daemon and machine-local setup (credentials, later adding nodes); everything about sessions goes through a client connected to the daemon. See [clients.md](architecture/clients.md).
+
+### D68. Only you grant permissions
+Allow rules and looser permission modes come only from your global config and from approvals you make in a client, which are stored in the daemon. Workspace and project files can only restrict permissions, and set everything else. See [config.md](architecture/config.md).
+**Why:** a repo file, or a `git pull`, must never be able to loosen what an agent may do.
+
+### D69. Git repos sync between your nodes the git way
+Your own node is the git remote (a `git-remote-harness` helper over iroh): unpushed commits and branches come along, uncommitted changes follow as a patch, and the target needs no git-host access. Ignored files are never copied unless a project lists them (secrets included, sent encrypted and written private). Folders that aren't repos use file sync. See [projects.md](architecture/projects.md).
+
+### D70. The node with git-host access does the pushing
+Work from other nodes comes back to it by fetching over iroh. No keys are copied and no SSH agent is forwarded by default.
+
+### D71. Config changes apply live
+The daemon watches the global config always and project and workspace config only while a project is active (a client subscribed, or a session running or with queued input); it re-checks a project's files before a turn starts, so changes made while unwatched still apply. Effective settings stream to clients with `config.subscribe`, and sessions pick changes up at their next turn. See [config.md](architecture/config.md).

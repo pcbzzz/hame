@@ -62,6 +62,6 @@ Start with [vision.md](vision.md), then [architecture/overview.md](architecture/
 | **Refresh lease** | Which node is allowed to refresh a given OAuth login, so two nodes never refresh it at once. |
 | **Published address** | A name a user publishes for other users to message, mapped to one of their sessions. |
 | **Plugin** | A Luau script that adds a provider, login flow, hook or command. Tools come from MCP instead. |
-| **Trust** | Approval of a repo's config file before it can widen permissions. |
+| **Trust** | Adding a project is trusting it: nothing in a project folder is read, and no session runs there, until then. Projects synced from your own nodes arrive trusted. |
 | **Workspace** | A root folder that holds projects, e.g. `~/Projects`. Sets defaults for everything inside. |
-| **Project** | A folder inside a workspace (or the workspace itself, if it's a single repo). Holds many sessions; can exist on several nodes, and the daemon tracks where. |
+| **Project** | A folder you've added (and so trusted), inside a workspace or on its own. Holds many sessions; can exist on several nodes, and the daemon tracks where. |

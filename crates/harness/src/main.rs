@@ -2,7 +2,6 @@
 //! subcommands are the CLI, and `harness daemon` runs the daemon itself.
 
 mod credential;
-mod session;
 
 use std::process::ExitCode;
 
@@ -30,11 +29,6 @@ enum Command {
     Credential {
         #[command(subcommand)]
         action: credential::CredentialAction,
-    },
-    /// Create, list, rename, archive and watch sessions.
-    Session {
-        #[command(subcommand)]
-        action: session::SessionAction,
     },
     /// Run the process supervisor (started by the daemon; not meant to be run by hand).
     #[command(hide = true)]
@@ -90,11 +84,6 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             init_logging("warn");
             let client = connect(paths).await?;
             credential::run(&client, action).await
-        }
-        Some(Command::Session { action }) => {
-            init_logging("warn");
-            let client = connect(paths).await?;
-            session::run(&client, action).await
         }
     }
 }

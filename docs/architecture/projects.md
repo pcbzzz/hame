@@ -16,20 +16,18 @@ Workspace  ~/Projects              settings: credential pool, default model,
 
 | | Workspace | Project | Session |
 |---|---|---|---|
-| What it is | A root folder holding projects, e.g. `~/Projects` | A folder inside a workspace | One conversation with an agent |
+| What it is | A root folder holding projects, e.g. `~/Projects` | A folder you've added (trusted), inside a workspace or on its own | One conversation with an agent |
 | Lasts | Until removed from config | As long as the folder exists | Until archived |
 | How many | A few per user | Many per workspace | Many per project, over time and at once |
 | Holds | Default settings for everything inside | Files, setting overrides, instructions, sync locations | History, model, reasoning level, open threads |
 
-- **Projects need no setup.** By default, a project is a direct subfolder of a workspace (whether deeper folders can be projects is Open). Make `~/Projects/new-thing`, start a session there, and the daemon sees a new project.
-- **A session's working directory** is its project folder or a subfolder of it.
-- **Not everyone organizes like this, and that's fine:**
-  - A workspace can be any folder, including a single repo. Then that folder is both the workspace and its only project.
-  - A session started in a folder outside any workspace uses global defaults and belongs to no project.
+- **Adding a project is trusting it** ([config.md](config.md)). Nothing in a folder is read until it's added, and sessions only run in added projects. Inside a workspace, a project is a direct subfolder by default (whether deeper folders can be projects is Open).
+- **Every session belongs to a project.** Its working directory is the project folder or a subfolder of it.
+- **Workspaces group projects and supply defaults;** they don't trust what's in them. A folder outside any workspace can be added as a standalone project, and a single-repo workspace can add its own root as its only project.
 
 ## Settings cascade
 
-**Decided:** global → workspace → project → session. Each level can override the one above.
+**Decided:** global → workspace → project → session. Each level can override the one above, except that only your global config and your own approvals can grant permissions ([config.md](config.md)).
 
 Examples: `~/Projects` uses one credential pool and default model, a `~/Work` workspace uses a work API key, one project pins a different model, and one session raises its reasoning level.
 
@@ -52,26 +50,39 @@ project: ai-harness
 - Agents use the project name; the daemon resolves the path on each node.
 - The registry is part of each session's per-turn ledger ([messaging.md](messaging.md)), so "where is that project?" is answered in context, not from memory.
 
-### Sync
+### Getting a project onto another node
 
-```jsonc
-sync { "project": "ai-harness", "to": "x86-box" }
-```
+**Decided:** git repos sync the git way, with your own node acting as the remote. Folders that aren't repos fall back to file sync.
 
-- Built on iroh-blobs: content-addressed, so a sync only sends what changed, and interrupted transfers resume.
-- **The destination comes from the registry, not the agent.** Syncing twice changes nothing and always lands in the same place. The first sync to a node picks a location (inside a workspace on that node, or a per-node default) and registers it.
-- Moving files between your own nodes is data, not execution, so `sync` is a plain tool rather than a message to another session. The receiving node's policy decides which paths may be written by syncs from other nodes.
+**Git repos:**
 
-Typical flow for "test this on x86":
+- **Your node is the git remote.** harness ships a git remote helper (`git-remote-harness`), so to git another of your nodes looks like any remote (`harness://macbook/ai-harness`). git does the work (packfiles, deltas, only what's missing); iroh carries the bytes.
+- **The target needs no access to the git host:** no SSH key, no token, no route to GitHub. That's how a box on a private network gets a project.
+- **Unpushed commits and local branches come along,** which a clone from GitHub wouldn't give you.
+- **Uncommitted changes** (modified tracked files and new untracked ones) go across as a patch on top, so the copy matches the working tree, not just the last commit.
+- **The copy's `origin`** points at the same remote as the source's, so a node that has its own git-host access can also pull directly.
+- **Ongoing sync is ordinary git.** Each copy is a normal working tree; a session on another node commits to a branch, and the source fetches that branch back over iroh. git handles direction and conflicts, as it does between people.
 
-1. The session on macbook calls `sync { project: "ai-harness", to: "x86-box" }`.
+**Ignored files** (`node_modules`, `target/`, `.env`, …) **are never copied by default.** A project can list ignored files it wants copied, `.env`-style secrets included, approved once when you trust the copy. They travel over iroh's encrypted connection and are written readable only by you on the other node.
+
+**Folders that aren't repos** sync with content-addressed file transfer over iroh-blobs (only what changed is sent, interrupted transfers resume), respecting an ignore file.
+
+**Trust travels with the copy:** a project synced from one of your own nodes arrives trusted ([config.md](config.md)).
+
+### Pushing to the git host
+
+**Decided:** the session on the node that has git-host access does the pushing. Work done on other nodes comes back to it by fetching over iroh, and it pushes from there. No keys are copied to other nodes and no SSH agent is forwarded by default.
+
+### Typical flow for "test this on x86"
+
+1. The session on macbook syncs the project to x86-box (commits, branch, uncommitted changes).
 2. It sends a message to a session in that project on x86-box: "run the test suite and report failures."
-3. That session runs the tests locally and replies in the thread.
+3. That session runs the tests locally and replies in the thread. If it fixes something, it commits to a branch; the macbook session fetches the branch and, having push access, pushes it.
+
+The destination folder comes from the project registry, not the agent: syncing twice changes nothing and always lands in the same place.
 
 ## Open
 
-- **Sync direction and conflicts.** One source of truth per project (lean), or two-way sync? What happens when a session on another node changes files on its copy: sync back, or report a diff?
-- **What's excluded:** `.gitignore` rules by default? Build outputs like `target/` are large and architecture-specific, so they should never sync.
-- **Git-aware sync:** sync by commit plus working-tree diff instead of raw files?
 - **Single files** outside any project: a scratch area per node, or always send them as message attachments?
 - **Nested projects:** only direct subfolders of a workspace count as projects, or deeper folders too (e.g. `~/Projects/clients/acme`)?
+- **Git-host access on other nodes** when a session there genuinely needs it: SSH agent forwarding over iroh (with per-use confirmation), or per-node credentials.
