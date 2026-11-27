@@ -16,7 +16,7 @@ All four freeze the opening context and **append a message describing what chang
 **Decided:**
 
 ```
-1. Tool definitions        fixed for the session
+1. Tool definitions        fixed for the session; deferred ones are loaded on demand (tools.md)
 2. Base instructions       per model family; no date, directory or mode in here
 3. Instruction files       AGENTS.md and friends (below)
 4. Environment context     first message: the full starting state
@@ -35,7 +35,7 @@ Claude Code's prompt is proprietary, so we write our own following its structure
 
 **Decided:** baseline plus appended differences, like Codex.
 
-- The daemon keeps a typed **context state** with named sections: working directory, OS and shell, date and timezone, workspace and project, git snapshot, model, permission mode.
+- The daemon keeps a typed **context state** with named sections: working directory, OS and shell, date and timezone, workspace and project, git snapshot, model, permission mode, the names of deferred tools and MCP server instructions ([tools.md](tools.md)).
 - The first message of a session renders the full state. That baseline is stored in the event log, so a resumed session doesn't send it twice.
 - Before each request, the current state is compared with the last one sent. Only changed sections are appended, as a short context update message.
 - Each section has three renderings, like opencode: initial, changed and removed.

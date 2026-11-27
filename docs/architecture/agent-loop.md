@@ -32,7 +32,7 @@ The loop that runs a session's turns: call the model, run the tools it asks for,
 
 ### Design
 
-**Proposed:** a persisted inbox per session. Each item has an id, an order and a delivery mode. Until it's delivered, an item can be edited, cancelled or switched between queue and steer, from any client. Inbox items are session events, so every client sees the same inbox.
+**Decided:** a persisted inbox per session. Each item has an id, an order and a delivery mode. Until it's delivered, an item can be edited, cancelled or switched between queue and steer, from any client. Inbox items are session events, so every client sees the same inbox. Clients use `input.send` (queue, steer or send now), `input.edit`, `input.cancel`, `input.switch` and `session.interrupt` ([protocol.md](protocol.md)).
 
 **Steer points (Decided, D46):**
 
@@ -60,6 +60,17 @@ The loop that runs a session's turns: call the model, run the tools it asks for,
 - Each tool call without a result gets an "interrupted by the user" result, so the history stays valid for the next request.
 - Queued and steering messages stay in the inbox. Nothing typed is lost.
 
+## Live output
+
+**Decided:** what's still streaming isn't stored. Text, reasoning and tool input deltas go out on the session subscription as **live items** without a sequence number; a block becomes an event only once it's complete ([event-log.md](event-log.md)).
+
+- A client that subscribes in the middle of a response gets the stored history, then a **snapshot** of the partial response so far, then the remaining deltas.
+- A client that reconnects after a gap re-reads events from its cursor and gets a fresh snapshot; deltas are never replayed.
+
+## Restarts
+
+**Decided:** if the daemon stops in the middle of a turn, the next daemon treats that turn as interrupted when it starts: whatever was partial is recorded as aborted, each open tool call gets an "interrupted" result, and the inbox is untouched. Upgrading without stopping turns (handover) comes in phase 2 ([daemon.md](daemon.md)).
+
 ## Stop reasons
 
 **Decided:**
@@ -75,7 +86,7 @@ The loop that runs a session's turns: call the model, run the tools it asks for,
 
 **Errors:**
 
-- **Retryable** (rate limit, overload, server error, network): retry with backoff or fail over in the credential pool ([credentials.md](credentials.md)). Shown as "retrying" with a countdown.
+- **Retryable** (rate limit, overload, server error, network): retry with backoff, honoring `retry-after`, or fail over in the credential pool ([credentials.md](credentials.md)). Shown as "retrying" with a countdown. Phase 1 retries up to three times on the same credential; pools come in phase 2.
 - **Permanent** (invalid request, bad key, unknown model): the session goes to the error state with the reason. Nothing is lost; after fixing the cause, retry continues from the same point.
 
 ## Session states
@@ -91,6 +102,8 @@ The loop that runs a session's turns: call the model, run the tools it asks for,
 | retrying | Temporary failure, retrying automatically |
 | paused | Every credential is at its limit; resumes at the earliest reset |
 | error | Needs the user to fix something; can be retried |
+
+Idle, running and error are stored as events, so a client that connects later sees them. Retrying (and its countdown) is live only: it's gone the moment the retry starts or gives up.
 
 ## Open
 

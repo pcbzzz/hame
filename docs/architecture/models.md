@@ -27,6 +27,8 @@ enum Block {
     Document(DocumentSource),
     ToolUse   { id: String, name: String, input: serde_json::Value },
     ToolResult{ id: String, content: Vec<Block>, is_error: bool },
+    ToolReference { name: String },  // inside a ToolResult: loads a deferred tool
+    ToolAdded(ToolDef), ToolRemoved { name: String },  // in a system message: tools changing mid-session
     Reasoning { summary: Option<String>, raw: ProviderRaw },  // opaque, replayed verbatim
 }
 
@@ -44,7 +46,7 @@ struct ProviderRaw {
 ### Request
 
 - model, messages, top-level system prompt
-- tools: name, description, JSON Schema, strict flag
+- tools: name, description, JSON Schema, strict flag, deferred flag ([tools.md](tools.md))
 - **reasoning level:** one of the levels the chosen model supports (see below).
 - max output tokens
 - cache hints: where stable content ends

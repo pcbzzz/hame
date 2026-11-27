@@ -18,6 +18,68 @@ Later: web fetch and search (phase 2), subagents (messaging and workers, phase 5
 
 Commands (Bash) run under the process supervisor, which outlives the daemon; built-in file tools run inside the daemon ([daemon.md](daemon.md), D29).
 
+## Loading tools on demand
+
+**Decided:** follow Claude Code (checked against its 2.1.331 binary). Only the tools used all the time are loaded into the model's context; the rest are **deferred**: the model sees a list of them and loads the ones it needs with a **ToolSearch** tool. A session with many tools (MCP servers, later remote nodes) doesn't spend context on definitions it never uses, and the model chooses better from a short list.
+
+### What's loaded
+
+- **Always loaded:** Bash, Read, Write, Edit, Glob, Grep, ask user and ToolSearch; later the subagent and skill tools.
+- **Deferred:** the task list, background command output and stop, and later web, plan-mode, worktree, LSP and notebook tools; MCP resource tools; and **every MCP tool**, regardless of how many there are. No size threshold, so behavior doesn't depend on what you happen to have installed.
+- Each built-in tool declares whether it's deferred.
+- **Overrides:** `always_load` on an MCP server loads its tools upfront (`false` defers them all), and an MCP tool's own `anthropic/alwaysLoad` metadata overrides its server. A server whose tools load upfront is waited for before the session's first request.
+
+### What the model sees
+
+- **A list of deferred tools: names, plus a one-line "when to use" for tools that declare one.** Built-in tools can declare it, so the model knows to reach for, say, the background-output tool without searching blindly. Descriptions and schemas arrive only when a tool is loaded. MCP servers' instructions are listed too; that's where a server says when its tools are useful.
+- The list is a section of the context state ([context.md](context.md)): sent in full in the first message, never in the cached prefix, and updated with a short notice when a server connects, fails or goes away.
+
+### ToolSearch
+
+The same input as Claude Code's: `query` and `max_results` (default 5).
+
+| Query | Effect |
+|---|---|
+| `select:A,B` | Loads those tools by exact name (up to 64) |
+| an exact tool name | Loads that tool, case-insensitively, even without `select:` |
+| `mcp__server` or `mcp__server__tool…` | Tools whose names start with it |
+| plain words | Keyword search, best matches first (below) |
+| `+word rest` | Only tools with `word` in the name, server, description or search hint, ranked by all the words |
+
+**Ranking** is simple keyword scoring, like Claude Code's, not BM25 or embeddings. Names are split into words (`NotebookEdit` → notebook, edit; an MCP tool into its server's and tool's words). For each query word:
+
+| Match | Points (MCP tools in brackets) |
+|---|---|
+| Equals a word of the name | 10 (12) |
+| Part of a word of the name | 5 (6) |
+| Equals the whole server or tool name | 10 (12) |
+| Part of the server or tool name | 3 (4) |
+| Somewhere in the full name, if nothing above matched | 3 |
+| A whole word of the tool's **search hint** | 4 |
+| A whole word of its description | 2 |
+
+Tools with no points are dropped. The search hint is a short list of keywords a tool declares for search only; it isn't shown to the model. Queries are capped at 32 words.
+
+- Searching while a server is still connecting waits for it inside the call. A search with no match says which servers failed to connect and why.
+- A loaded tool stays loaded for the rest of the session. Loading is part of the history: what's loaded follows from ToolSearch results in the event log, so a resumed session sends exactly the same requests.
+
+### Keeping the prompt cache
+
+- **The tools sent with a session's first request stay as they are.** Tools that appear later (an MCP server connecting) are added with a mid-conversation system message, and tools that go away are removed the same way (Anthropic's `tool_addition` and `tool_removal` blocks); neither touches the cached prefix. If an endpoint rejects those blocks, late tools are instead declared as deferred definitions and loaded by reference, for the rest of that session.
+- **After compaction** the model searches again for tools it needs, since the results that loaded them were summarized away.
+
+### How it reaches the model
+
+The `llm` crate ([models.md](models.md)) gives a tool definition a `deferred` flag, lets a tool result hold **tool references**, and lets a mid-conversation system message add or remove tools.
+
+- **Anthropic:** every definition goes in `tools`, deferred ones with `defer_loading`; ToolSearch's result is `tool_reference` blocks, which the API expands into full definitions after the cached prefix. Tools added or removed mid-session are `tool_addition` (with the full definition) and `tool_removal` blocks in a system message, under the `inline-tools-2026-09-15` beta. At least one tool must be loaded upfront, which ToolSearch itself guarantees.
+- **OpenAI (phase 2):** the Responses API's client-executed `tool_search`, which Codex uses.
+- **Models and endpoints without support** get every tool upfront and no ToolSearch. A gateway that rejects deferred tools gets one retry without them, and the rest of that session loads everything upfront.
+
+### Code mode (later)
+
+pi and opencode default to a different approach for MCP tools, "code mode": tools are functions inside a script runtime, and the model writes a short script that finds and calls them, so only the script's output reaches the context. It can be added later as a per-server choice alongside deferral. If it is, the runtime is Luau, the same embedding plugins use ([plugins.md](plugins.md)).
+
 ### Edit
 
 **Decided:**
@@ -106,3 +168,4 @@ What this means in practice: in Allow all mode, and for anything a rule or the r
 - The exact rule pattern syntax.
 - Which shell parser to use for splitting commands.
 - Default timeout and truncation limits.
+- Whether code mode is worth adding, and for which servers.

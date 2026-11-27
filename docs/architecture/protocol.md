@@ -83,8 +83,10 @@ Who's connecting:
 
 | Area | Calls |
 |---|---|
-| Sessions | create, list, archive, subscribe (from a cursor), set model, reasoning level and mode |
+| Sessions | create (in a trusted project), list, rename, archive, subscribe (from a cursor), set model, reasoning level and mode |
+| Config | resolve or subscribe to a folder's effective settings; add, remove or list projects (trust) and workspaces |
 | Input | send (queue, steer or send now), edit, cancel or switch an inbox item, interrupt |
+| Live output | deltas and a partial-response snapshot on the session subscription, without sequence numbers ([agent-loop.md](agent-loop.md)) |
 | Prompts | answer a permission prompt, answer a question |
 | Daemon | status, shutdown, upgrade |
 | Credentials | add or list API keys (local clients only) |

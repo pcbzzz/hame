@@ -26,7 +26,7 @@ One machine, one user, terminal only.
 - Agent loop through the `llm` crate, with the Anthropic adapter
 - Anthropic credentials: API key
 - Agent loop: parallel tool calls, queue and steer, interrupting, stop reasons ([agent-loop.md](architecture/agent-loop.md))
-- Phase 1 tools: Bash, Read, Write, Edit, Glob, Grep, task list, ask user ([tools.md](architecture/tools.md))
+- Phase 1 tools: Bash, Read, Write, Edit, Glob, Grep, task list, ask user, and ToolSearch for loading deferred tools on demand ([tools.md](architecture/tools.md))
 - Permissions: built-in protections, rules, and the ask, accept-edits, read-only and allow-all modes (auto mode right after, once the reviewer is designed)
 - TUI: list sessions, chat, watch streaming output, approve tool calls
 
