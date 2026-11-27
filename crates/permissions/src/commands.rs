@@ -65,8 +65,7 @@ impl<'a> Vouched<'a> {
             .iter()
             .all(|(name, _)| SAFE_ENV.contains(&name.as_str()));
 
-        (safe_env && command.complete && !command.runs_another_command())
-            .then_some(Vouched(command))
+        (safe_env && command.complete && !command.is_launcher()).then_some(Vouched(command))
     }
 
     pub(crate) fn words(&self) -> &'a [String] {

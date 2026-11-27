@@ -169,7 +169,7 @@ fn timeout_durations_are_read_the_way_gnu_timeout_reads_them() {
 fn launchers_are_flagged_not_unwrapped() {
     let sudo = first("sudo make install");
 
-    assert!(sudo.runs_another_command());
+    assert!(sudo.is_launcher());
     assert_eq!(sudo.words, ["sudo", "make", "install"]);
 }
 

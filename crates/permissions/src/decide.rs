@@ -402,7 +402,7 @@ impl Context<'_> {
     fn rule_forms(words: &[String]) -> Vec<String> {
         let command = Command::read(Vec::new(), words.to_vec());
         let mut forms = vec![words.join(" ")];
-        if command.complete && !command.runs_another_command() {
+        if command.complete && !command.is_launcher() {
             forms.push(command.text());
         } else {
             forms.extend((1..command.words.len()).map(|at| command.words[at..].join(" ")));
