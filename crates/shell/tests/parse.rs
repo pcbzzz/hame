@@ -1,9 +1,9 @@
-//! Reading commands: which are plain, their words and wrappers, every nested command, and
+//! Reading commands: which are plain, the commands their wrappers run, every nested command, and
 //! redirects. Through `Shell::parse`.
 
 use std::time::Duration;
 
-use harness_shell::{Command, Redirect, Shell, Wrapper};
+use harness_shell::{Command, Redirect, Shell, Timeout};
 
 const SHELLS: [Shell; 2] = [Shell::Bash, Shell::Zsh];
 
@@ -116,51 +116,49 @@ fn expansions_globs_and_control_flow_are_never_plain() {
 #[test]
 fn wrappers_and_assignments_are_kept_apart_from_the_command_they_run() {
     let nested = first("RUST_LOG=debug nohup nice -n 5 time -p make test");
+    let lookup = first("command -v rg");
 
     assert_eq!(nested.env, [("RUST_LOG".to_string(), "debug".to_string())]);
-    assert_eq!(
-        nested.wrappers,
-        [
-            Wrapper::Nohup,
-            Wrapper::Nice { adjustment: 5 },
-            Wrapper::Time
-        ]
-    );
     assert_eq!(nested.words, ["make", "test"]);
-    assert_eq!(
-        first("nice cargo build").wrappers,
-        [Wrapper::Nice { adjustment: 10 }]
-    );
-    assert!(first("command -v rg").wrappers.is_empty());
+    assert!(nested.complete && nested.timeout.is_none());
+    assert_eq!(first("nice cargo build").words, ["cargo", "build"]);
+    // `command -v` describes a command instead of running it.
+    assert!(!lookup.complete);
+    assert_eq!(lookup.words, ["command", "-v", "rg"]);
 }
 
 /// A misread duration would show the wrong countdown.
 #[test]
 fn timeout_durations_are_read_the_way_gnu_timeout_reads_them() {
-    let timeout = |src: &str| match &first(src).wrappers[..] {
-        [Wrapper::Timeout { duration, .. }] => *duration,
-        other => panic!("{src}: {other:?}"),
-    };
+    let duration = |src: &str| first(src).timeout.unwrap().duration;
 
     assert_eq!(
-        timeout("timeout 60 cargo test"),
+        duration("timeout 60 cargo test"),
         Some(Duration::from_secs(60))
     );
-    assert_eq!(timeout("timeout 1.5m make"), Some(Duration::from_secs(90)));
-    assert_eq!(timeout("gtimeout 2h make"), Some(Duration::from_secs(7200)));
+    assert_eq!(duration("timeout 1.5m make"), Some(Duration::from_secs(90)));
     assert_eq!(
-        timeout("timeout 1d make"),
+        duration("gtimeout 2h make"),
+        Some(Duration::from_secs(7200))
+    );
+    assert_eq!(
+        duration("timeout 1d make"),
         Some(Duration::from_secs(86_400))
     );
-    assert_eq!(timeout("timeout 0 make"), Some(Duration::ZERO));
-    assert_eq!(timeout("timeout soon make"), None);
+    assert_eq!(duration("timeout 0 make"), Some(Duration::ZERO));
+    assert_eq!(duration("timeout soon make"), None);
+    // Nested, the shorter limit is the one that applies.
     assert_eq!(
-        first("timeout -k 5s --signal=INT 30 make").wrappers,
-        [Wrapper::Timeout {
+        duration("timeout 60 timeout 10 make"),
+        Some(Duration::from_secs(10))
+    );
+    assert_eq!(
+        first("timeout -k 5s --signal=INT 30 make").timeout,
+        Some(Timeout {
             duration: Some(Duration::from_secs(30)),
             kill_after: Some(Duration::from_secs(5)),
             signal: Some("INT".into()),
-        }]
+        })
     );
 }
 
@@ -176,36 +174,36 @@ fn launchers_are_flagged_not_unwrapped() {
 /// A misread wrapper hides the command it runs from rules and from the UI.
 #[test]
 fn wrapper_options_are_read_in_every_spelling_getopt_accepts() {
-    let timeout = |kill_after: u64, signal: Option<&str>| Wrapper::Timeout {
-        duration: Some(Duration::from_secs(10)),
-        kill_after: Some(Duration::from_secs(kill_after)),
-        signal: signal.map(String::from),
+    let timeout = |kill_after: u64, signal: Option<&str>| {
+        Some(Timeout {
+            duration: Some(Duration::from_secs(10)),
+            kill_after: Some(Duration::from_secs(kill_after)),
+            signal: signal.map(String::from),
+        })
     };
-    let cases: &[(&str, Wrapper)] = &[
+    let cases: &[(&str, Option<Timeout>)] = &[
         ("timeout -k 5 10 rm -rf x", timeout(5, None)),
         ("timeout -k5 10 rm -rf x", timeout(5, None)),
         ("timeout --kill-after=5 10 rm -rf x", timeout(5, None)),
         ("timeout --kill-after 5 10 rm -rf x", timeout(5, None)),
         ("timeout -vk5 -sKILL 10 rm -rf x", timeout(5, Some("KILL"))),
         ("timeout -k5 -- 10 rm -rf x", timeout(5, None)),
-        ("nice -n 5 rm -rf x", Wrapper::Nice { adjustment: 5 }),
-        ("nice -n5 rm -rf x", Wrapper::Nice { adjustment: 5 }),
-        (
-            "nice --adjustment=-5 rm -rf x",
-            Wrapper::Nice { adjustment: -5 },
-        ),
-        ("nice -10 rm -rf x", Wrapper::Nice { adjustment: 10 }),
-        ("nice --10 rm -rf x", Wrapper::Nice { adjustment: -10 }),
-        ("stdbuf --output=L -eL rm -rf x", Wrapper::Stdbuf),
-        ("time -p rm -rf x", Wrapper::Time),
-        ("command -p rm -rf x", Wrapper::Command),
+        ("nice -n 5 rm -rf x", None),
+        ("nice -n5 rm -rf x", None),
+        ("nice --adjustment=-5 rm -rf x", None),
+        ("nice -10 rm -rf x", None),
+        ("nice --10 rm -rf x", None),
+        ("stdbuf --output=L -eL rm -rf x", None),
+        ("time -p rm -rf x", None),
+        ("command -p rm -rf x", None),
     ];
 
-    for (src, wrapper) in cases {
+    for (src, expected) in cases {
         let command = first(src);
+
         assert!(command.complete, "{src}");
-        assert_eq!(command.wrappers, std::slice::from_ref(wrapper), "{src}");
         assert_eq!(command.words, ["rm", "-rf", "x"], "{src}");
+        assert_eq!(&command.timeout, expected, "{src}");
     }
 }
 
@@ -217,13 +215,13 @@ fn unknown_wrapper_options_leave_the_reading_incomplete() {
         "timeout --weird 5 ls",
         "timeout --kill=5 10 ls",
         "nice -x ls",
+        "nice -n abc ls",
         "time -o out ls",
         "stdbuf --bogus ls",
     ] {
         let command = first(src);
 
         assert!(!command.complete, "{src}");
-        assert!(command.wrappers.is_empty(), "{src}");
         assert_eq!(command.words.last().unwrap(), "ls", "{src}");
     }
 }

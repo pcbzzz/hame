@@ -1,5 +1,5 @@
 //! Reading shell commands with the tree-sitter grammar of the shell that will run them:
-//! what the parts are, their words and wrappers, and where they redirect. It describes and
+//! what the parts are, the commands their wrappers run, and where they redirect. It describes and
 //! decides nothing; `harness-permissions` and the daemon build on it
 //! (docs/architecture/tools.md).
 //!
@@ -14,7 +14,7 @@
 mod command;
 mod options;
 
-pub use command::{Command, Wrapper};
+pub use command::{Command, Timeout};
 
 use std::path::Path;
 
