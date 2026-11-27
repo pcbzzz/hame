@@ -25,6 +25,7 @@ harness-llm = { path = "crates/llm" }
 harness-platform = { path = "crates/platform" }
 harness-supervisor = { path = "crates/supervisor" }
 harness-permissions = { path = "crates/permissions" }
+harness-shell = { path = "crates/shell" }
 
 anyhow = "1"
 base64 = "0.23"

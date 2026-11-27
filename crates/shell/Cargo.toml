@@ -1,0 +1,15 @@
+[package]
+name = "harness-shell"
+description = "Reading shell commands for harness: plain parts, words, wrappers and redirects"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tree-sitter.workspace = true
+tree-sitter-bash.workspace = true
+tree-sitter-zsh.workspace = true
+
+[lints]
+workspace = true

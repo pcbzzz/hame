@@ -1,22 +1,30 @@
-//! How commands are read: which ones are plain enough to vouch for, their words, and the
-//! wrappers in front. Through `Shell::commands`.
+//! Reading commands: which are plain, their words and wrappers, every nested command, and
+//! redirects. Through `Shell::parse`.
 
 use std::time::Duration;
 
-use harness_permissions::{Shell, Wrapper};
+use harness_shell::{Command, Redirect, Shell, Wrapper};
 
 const SHELLS: [Shell; 2] = [Shell::Bash, Shell::Zsh];
 
-fn words(shell: Shell, src: &str) -> Option<Vec<Vec<String>>> {
-    let commands = shell.commands(src)?;
-
-    Some(commands.iter().map(|c| c.words().to_vec()).collect())
+fn commands(shell: Shell, src: &str) -> Option<Vec<Command>> {
+    Some(shell.parse(src).plain?.commands)
 }
 
-fn wrappers(src: &str) -> Vec<Wrapper> {
-    let commands = Shell::Bash.commands(src).unwrap();
+fn words(shell: Shell, src: &str) -> Option<Vec<Vec<String>>> {
+    let commands = commands(shell, src)?;
 
-    commands[0].wrappers().to_vec()
+    Some(commands.into_iter().map(|c| c.words).collect())
+}
+
+fn first(src: &str) -> Command {
+    commands(Shell::Bash, src).unwrap().remove(0)
+}
+
+fn owned(list: &[&[&str]]) -> Vec<Vec<String>> {
+    list.iter()
+        .map(|w| w.iter().map(|s| s.to_string()).collect())
+        .collect()
 }
 
 /// Cases from Codex's shell parsing tests, plus a few of our own.
@@ -53,18 +61,18 @@ fn literal_commands_split_into_the_same_words_in_bash_and_zsh() {
 
     for shell in SHELLS {
         for (src, expected) in accepted {
-            let expected: Vec<Vec<String>> = expected
-                .iter()
-                .map(|w| w.iter().map(|s| s.to_string()).collect())
-                .collect();
-            assert_eq!(words(shell, src), Some(expected), "{shell:?} {src:?}");
+            assert_eq!(
+                words(shell, src),
+                Some(owned(expected)),
+                "{shell:?} {src:?}"
+            );
         }
     }
 }
 
 /// Anything a shell could expand, run or glob differently from how it's spelled.
 #[test]
-fn expansions_globs_and_control_flow_are_never_vouched_for() {
+fn expansions_globs_and_control_flow_are_never_plain() {
     let long = format!("echo {}", "a".repeat(10_000));
     let rejected = [
         "echo \"hi ${USER}\"",
@@ -95,10 +103,6 @@ fn expansions_globs_and_control_flow_are_never_vouched_for() {
         "for f in a b; do echo $f; done",
         "ls *(e:'rm -rf x':)",
         "print ${(e)cmd}",
-        "LD_PRELOAD=x.so ls",
-        "sudo ls",
-        "watch ls",
-        "timeout --weird 5 ls",
         long.as_str(),
     ];
 
@@ -110,31 +114,30 @@ fn expansions_globs_and_control_flow_are_never_vouched_for() {
 }
 
 #[test]
-fn wrappers_are_kept_apart_from_the_command_they_run() {
-    let nested = Shell::Bash
-        .commands("RUST_LOG=debug nohup nice -n 5 time -p make test")
-        .unwrap();
+fn wrappers_and_assignments_are_kept_apart_from_the_command_they_run() {
+    let nested = first("RUST_LOG=debug nohup nice -n 5 time -p make test");
 
-    assert_eq!(nested[0].words(), ["make", "test"]);
+    assert_eq!(nested.env, [("RUST_LOG".to_string(), "debug".to_string())]);
     assert_eq!(
-        nested[0].wrappers(),
+        nested.wrappers,
         [
             Wrapper::Nohup,
             Wrapper::Nice { adjustment: 5 },
             Wrapper::Time
         ]
     );
+    assert_eq!(nested.words, ["make", "test"]);
     assert_eq!(
-        wrappers("nice cargo build"),
+        first("nice cargo build").wrappers,
         [Wrapper::Nice { adjustment: 10 }]
     );
-    assert!(wrappers("command -v rg").is_empty());
+    assert!(first("command -v rg").wrappers.is_empty());
 }
 
 /// A misread duration would show the wrong countdown.
 #[test]
 fn timeout_durations_are_read_the_way_gnu_timeout_reads_them() {
-    let timeout = |src: &str| match &wrappers(src)[..] {
+    let timeout = |src: &str| match &first(src).wrappers[..] {
         [Wrapper::Timeout { duration, .. }] => *duration,
         other => panic!("{src}: {other:?}"),
     };
@@ -152,11 +155,76 @@ fn timeout_durations_are_read_the_way_gnu_timeout_reads_them() {
     assert_eq!(timeout("timeout 0 make"), Some(Duration::ZERO));
     assert_eq!(timeout("timeout soon make"), None);
     assert_eq!(
-        wrappers("timeout -k 5s --signal=INT 30 make"),
+        first("timeout -k 5s --signal=INT 30 make").wrappers,
         [Wrapper::Timeout {
             duration: Some(Duration::from_secs(30)),
             kill_after: Some(Duration::from_secs(5)),
             signal: Some("INT".into()),
+        }]
+    );
+}
+
+/// `sudo make` must never read as plain `make`.
+#[test]
+fn launchers_and_unread_wrapper_options_are_flagged_not_unwrapped() {
+    let sudo = first("sudo make install");
+    let unread = first("timeout --weird 5 ls");
+
+    assert!(sudo.runs_another_command());
+    assert_eq!(sudo.words, ["sudo", "make", "install"]);
+    assert!(!unread.complete);
+    assert_eq!(unread.words, ["timeout", "--weird", "5", "ls"]);
+}
+
+#[test]
+fn every_command_is_found_however_nested() {
+    let cases: &[(&str, &[&[&str]])] = &[
+        (
+            "echo $(rm -rf /tmp/x)",
+            &[&["echo", "$(rm -rf /tmp/x)"], &["rm", "-rf", "/tmp/x"]],
+        ),
+        ("(cd x && rm -rf y)", &[&["cd", "x"], &["rm", "-rf", "y"]]),
+        ("for f in *; do rm \"$f\"; done", &[&["rm", "\"$f\""]]),
+        (
+            "cat <(curl x) > out",
+            &[&["cat", "<(curl x)"], &["curl", "x"]],
+        ),
+        ("f() { rm -rf /; }; f", &[&["rm", "-rf", "/"], &["f"]]),
+    ];
+
+    for shell in SHELLS {
+        for (src, expected) in cases {
+            assert_eq!(shell.parse(src).all, owned(expected), "{shell:?} {src:?}");
+        }
+    }
+}
+
+#[test]
+fn redirect_targets_are_found_in_plain_and_other_commands() {
+    let plain = Shell::Bash
+        .parse("cargo test > out.txt 2>&1 && cat < in.txt 2>/dev/null")
+        .plain
+        .unwrap();
+    let nested = Shell::Bash.parse("echo $(date) > ~/log");
+
+    assert_eq!(
+        plain.redirects,
+        [
+            Redirect {
+                target: "out.txt".into(),
+                write: true
+            },
+            Redirect {
+                target: "in.txt".into(),
+                write: false
+            },
+        ]
+    );
+    assert_eq!(
+        nested.all_redirects,
+        [Redirect {
+            target: "~/log".into(),
+            write: true
         }]
     );
 }

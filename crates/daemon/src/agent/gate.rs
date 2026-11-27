@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use harness_permissions::{Anchors, Context, Decision, Request, Rule, RuleSet, Shell};
+use harness_permissions::{Anchors, Context, Decision, Request, Rule, RuleSet};
 use harness_proto::config::{Level, Sourced};
 use harness_proto::paths::Paths;
 use harness_proto::session::{GrantScope, Remember, SessionId};
+use harness_shell::Shell;
 use harness_store::{Grant, Store};
 use tracing::warn;
 

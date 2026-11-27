@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 
 use harness_proto::config::PermissionMode;
 
-use crate::commands::Command;
+use harness_shell::{Command, Shell};
+
+use crate::commands::Vouched;
 use crate::paths;
 use crate::rules::RuleSet;
-use crate::shell::Shell;
 
 /// Approval offers at most this many rules for one command.
 const MAX_SUGGESTIONS: usize = 5;
@@ -214,7 +215,7 @@ impl Context<'_> {
 
         // Deny and ask rules match any command anywhere in it, however nested.
         let mut asked_by = None;
-        for form in parsed.all.iter().flat_map(|words| Command::forms(words)) {
+        for form in parsed.all.iter().flat_map(|words| Self::rule_forms(words)) {
             if let Some(rule) = self.rules.deny.iter().find(|r| r.matches_command(&form)) {
                 return Decision::deny(format!("`{form}` is denied by `{}`", rule.text));
             }
@@ -247,13 +248,13 @@ impl Context<'_> {
             };
         };
 
-        let mut unapproved: Vec<Command> = Vec::new();
+        let mut unapproved: Vec<Vouched> = Vec::new();
         let mut unvouched: Vec<String> = Vec::new();
         let mut read_only = true;
-        for part in &plain.parts {
-            let Some(command) = part.command() else {
+        for command in &plain.commands {
+            let Some(command) = Vouched::new(command) else {
                 read_only = false;
-                unvouched.push(part.words.join(" "));
+                unvouched.push(command.text());
                 continue;
             };
             let only_reads = command.is_read_only() && self.reads_stay_inside(&command);
@@ -306,7 +307,7 @@ impl Context<'_> {
         suggestions.truncate(MAX_SUGGESTIONS);
         let pending: Vec<String> = unapproved
             .iter()
-            .map(Command::text)
+            .map(Vouched::text)
             .chain(unvouched)
             .collect();
         let reason = redirect_reason.unwrap_or_else(|| match pending.as_slice() {
@@ -351,7 +352,7 @@ impl Context<'_> {
 
     /// Read-only commands still ask when an argument is a path leading out of the project
     /// (absolute, `~` or `..`), and `cd` asks when it leaves it.
-    fn reads_stay_inside(&self, command: &Command) -> bool {
+    fn reads_stay_inside(&self, command: &Vouched) -> bool {
         let words = command.words();
         let paths_inside = words[1..].iter().all(|arg| {
             let looks_like_path =
@@ -374,7 +375,7 @@ impl Context<'_> {
 
     /// Accept-edits commands are allowed on paths inside the project, none protected, and
     /// never removing a project folder itself.
-    fn may_edit(&self, command: &Command) -> bool {
+    fn may_edit(&self, command: &Vouched) -> bool {
         let Some(targets) = command.edit_targets() else {
             return false;
         };
@@ -392,6 +393,16 @@ impl Context<'_> {
                     && !self.forbidden(&path)
                     && !(removing && self.roots.iter().any(|root| root.starts_with(&path)))
             })
+    }
+
+    /// The forms deny and ask rules match a command's words in: as written, and without
+    /// plain wrappers (`timeout 5 git push` is still `git push`).
+    fn rule_forms(words: &[String]) -> Vec<String> {
+        let written = words.join(" ");
+        let command = Command::read(Vec::new(), words.to_vec());
+        let unwrapped = (command.complete && !command.wrappers.is_empty()).then(|| command.text());
+
+        std::iter::once(written).chain(unwrapped).collect()
     }
 
     /// `path` made absolute against the working directory (`~` against home).

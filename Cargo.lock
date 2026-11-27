@@ -1042,6 +1042,7 @@ dependencies = [
  "harness-permissions",
  "harness-platform",
  "harness-proto",
+ "harness-shell",
  "harness-store",
  "ignore",
  "image",
@@ -1078,12 +1079,10 @@ name = "harness-permissions"
 version = "0.1.0"
 dependencies = [
  "harness-proto",
+ "harness-shell",
  "ignore",
  "regex",
  "thiserror",
- "tree-sitter",
- "tree-sitter-bash",
- "tree-sitter-zsh",
 ]
 
 [[package]]
@@ -1107,6 +1106,15 @@ dependencies = [
  "thiserror",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "harness-shell"
+version = "0.1.0"
+dependencies = [
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-zsh",
 ]
 
 [[package]]

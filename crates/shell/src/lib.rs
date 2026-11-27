@@ -1,21 +1,25 @@
-//! Parsing shell commands for permission checks, with the tree-sitter grammar of the
-//! shell that will run them (docs/architecture/tools.md).
+//! Reading shell commands with the tree-sitter grammar of the shell that will run them:
+//! what the parts are, their words and wrappers, and where they redirect. It describes and
+//! decides nothing; `harness-permissions` and the daemon build on it
+//! (docs/architecture/tools.md).
 //!
 //! Two views of a command:
 //! - **plain**: every part as literal words, only when the whole command is plain commands
 //!   joined by `&&`, `||`, `;` and `|`, with literal redirects and literal variable
 //!   assignments in front. Anything else (substitutions, expansions, globs, control flow,
-//!   backgrounding) can't be vouched for, so allow rules never apply. This follows Codex's
-//!   approach.
+//!   backgrounding) runs differently from how it's spelled. This follows Codex's approach.
 //! - **all**: the words of every command anywhere in it, however nested, with words that
-//!   aren't literal kept as written, so deny and ask rules still see an `rm` inside
-//!   `$(...)` or a loop.
+//!   aren't literal kept as written, so an `rm` inside `$(...)` or a loop is still seen.
+
+mod command;
+
+pub use command::{Command, Wrapper};
 
 use std::path::Path;
 
 use tree_sitter::{Node, Parser};
 
-/// Longer commands always ask: too much to show in a prompt or to reason about.
+/// Longer commands are never plain: too much to show in a prompt or to reason about.
 pub const MAX_COMMAND_LEN: usize = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,15 +28,8 @@ pub enum Shell {
     Zsh,
 }
 
-/// One plain command: variable assignments in front, then its words.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct PlainPart {
-    pub env: Vec<(String, String)>,
-    pub words: Vec<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Redirect {
+pub struct Redirect {
     pub target: String,
     /// True for `>`, `>>` and friends; false for `<`.
     pub write: bool,
@@ -40,15 +37,15 @@ pub(crate) struct Redirect {
 
 /// A command whose every word is literal.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct Plain {
-    pub parts: Vec<PlainPart>,
+pub struct Plain {
+    pub commands: Vec<Command>,
     /// Redirect targets, without `/dev/null` and descriptor copies like `2>&1`.
     pub redirects: Vec<Redirect>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Parsed {
-    /// `None` when the command can't be vouched for.
+pub struct Parsed {
+    /// `None` when the command isn't plain.
     pub plain: Option<Plain>,
     /// The words of every command anywhere in the source, in order.
     pub all: Vec<Vec<String>>,
@@ -67,18 +64,7 @@ impl Shell {
         }
     }
 
-    /// The parts of a plain command as rules see them, wrappers included; `None` when the
-    /// command, or any part of it, can't be vouched for.
-    pub fn commands(self, src: &str) -> Option<Vec<crate::commands::Command>> {
-        self.parse(src)
-            .plain?
-            .parts
-            .iter()
-            .map(PlainPart::command)
-            .collect()
-    }
-
-    pub(crate) fn parse(self, src: &str) -> Parsed {
+    pub fn parse(self, src: &str) -> Parsed {
         let language: tree_sitter::Language = match self {
             Shell::Bash => tree_sitter_bash::LANGUAGE.into(),
             Shell::Zsh => tree_sitter_zsh::LANGUAGE.into(),
@@ -240,7 +226,7 @@ impl<'a> Walk<'a> {
         };
         walk.statements(root)?;
 
-        (!walk.plain.parts.is_empty()).then_some(walk.plain)
+        (!walk.plain.commands.is_empty()).then_some(walk.plain)
     }
 
     /// `program` and `list`: statements joined by `;`, `&&`, `||` or newlines.
@@ -300,27 +286,26 @@ impl<'a> Walk<'a> {
     }
 
     fn command(&mut self, node: Node) -> Option<()> {
-        let mut part = PlainPart::default();
+        let mut env = Vec::new();
+        let mut words = Vec::new();
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             if !child.is_named() {
                 return None;
             }
             match child.kind() {
-                "variable_assignment" if part.words.is_empty() => {
-                    part.env.push(self.assignment(child)?);
-                }
-                "command_name" => part.words.push(self.source.literal(child.named_child(0)?)?),
+                "variable_assignment" if words.is_empty() => env.push(self.assignment(child)?),
+                "command_name" => words.push(self.source.literal(child.named_child(0)?)?),
                 "file_redirect" => self.redirect(child)?,
-                _ if !part.words.is_empty() => part.words.push(self.source.literal(child)?),
+                _ if !words.is_empty() => words.push(self.source.literal(child)?),
                 _ => return None,
             }
         }
-        if part.words.is_empty() {
+        if words.is_empty() {
             return None;
         }
 
-        self.plain.parts.push(part);
+        self.plain.commands.push(Command::read(env, words));
         Some(())
     }
 

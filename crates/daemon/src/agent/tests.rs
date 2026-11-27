@@ -19,9 +19,10 @@ use harness_store::Store;
 use serde_json::{Value, json};
 use tokio::sync::{Barrier, Notify};
 
-use harness_permissions::{Anchors, Context, Decision, Rule, RuleSet, Shell};
+use harness_permissions::{Anchors, Context, Decision, Rule, RuleSet};
 use harness_proto::config::PermissionMode;
 use harness_proto::session::{GrantScope, PermissionAnswer, Remember};
+use harness_shell::Shell;
 
 use super::gate::{Gate, GateFuture, decide_access};
 use super::models::{ChoiceFuture, ModelChoice, ModelSource};

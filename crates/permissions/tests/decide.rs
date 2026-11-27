@@ -2,8 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use harness_permissions::{Anchors, Context, Decision, Request, Rule, RuleSet, Shell};
+use harness_permissions::{Anchors, Context, Decision, Request, Rule, RuleSet};
 use harness_proto::config::PermissionMode::{self, AcceptEdits, AllowAll, Ask, ReadOnly};
+use harness_shell::Shell;
 
 const HARNESS_DATA: &str = "/home/me/.local/share/harness";
 const SESSION: &str = "/home/me/.local/share/harness/sessions/s1";
@@ -216,6 +217,9 @@ fn commands_that_cant_be_vouched_for_ask_even_with_an_allow_rule() {
 
     assert!(asks(&s.run(Ask, "cargo test $(echo -p x)")));
     assert!(asks(&s.run(Ask, "ls *.rs")));
+    assert!(asks(&s.run(Ask, "sudo ls")));
+    assert!(asks(&s.run(Ask, "watch ls")));
+    assert!(asks(&s.run(Ask, "timeout --weird 5 ls")));
 }
 
 #[test]

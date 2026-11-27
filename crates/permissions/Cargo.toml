@@ -8,12 +8,10 @@ publish.workspace = true
 
 [dependencies]
 harness-proto.workspace = true
+harness-shell.workspace = true
 ignore.workspace = true
 regex.workspace = true
 thiserror.workspace = true
-tree-sitter.workspace = true
-tree-sitter-bash.workspace = true
-tree-sitter-zsh.workspace = true
 
 [lints]
 workspace = true

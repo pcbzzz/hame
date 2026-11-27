@@ -118,7 +118,7 @@ pub async fn run(paths: Paths, stop: impl Future<Output = ()>) -> Result<(), Run
             home: std::env::var_os("HOME").map_or_else(|| "/".into(), Into::into),
             shell: std::env::var("SHELL")
                 .ok()
-                .and_then(|shell| harness_permissions::Shell::from_path(&shell)),
+                .and_then(|shell| harness_shell::Shell::from_path(&shell)),
         }),
         agent::LoopOptions::default(),
         paths.results(),
