@@ -4,6 +4,8 @@
 //! (docs/architecture/tools.md), deliberately narrower where flags would need a full
 //! per-flag table: anything not recognized asks.
 
+use std::time::Duration;
+
 use crate::shell::PlainPart;
 
 /// Environment variables that don't change what a command does in a way that matters for
@@ -82,9 +84,33 @@ const SHELLS: &[&str] = &[
     "sh", "bash", "zsh", "fish", "csh", "tcsh", "ksh", "mksh", "dash", "ash", "busybox",
 ];
 
-/// A command as rules see it: harmless variables and plain wrappers removed. Never empty.
+/// A plain wrapper in front of a command. Rules look past it to the command it runs;
+/// clients can show it (a countdown for a timeout).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Command {
+pub enum Wrapper {
+    /// `timeout` or Homebrew's `gtimeout`. `duration` is `None` when it can't be read, and
+    /// zero means no limit.
+    Timeout {
+        duration: Option<Duration>,
+        kill_after: Option<Duration>,
+        signal: Option<String>,
+    },
+    Nice {
+        adjustment: i32,
+    },
+    Nohup,
+    Time,
+    Stdbuf,
+    /// The `command` builtin, which skips shell functions and aliases.
+    Command,
+    Noglob,
+}
+
+/// A command as rules see it: the wrappers in front, then the command they run (never
+/// empty).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Command {
+    wrappers: Vec<Wrapper>,
     words: Vec<String>,
 }
 
@@ -100,7 +126,9 @@ impl PlainPart {
             return None;
         }
 
-        Command::unwrap(&self.words).map(|words| Command {
+        let (wrappers, words) = Command::unwrap(&self.words)?;
+        Some(Command {
+            wrappers,
             words: words.to_vec(),
         })
     }
@@ -112,55 +140,111 @@ impl Command {
     pub(crate) fn forms(words: &[String]) -> Vec<String> {
         let written = words.join(" ");
         let unwrapped = Command::unwrap(words)
-            .map(|w| w.join(" "))
+            .map(|(_, w)| w.join(" "))
             .filter(|u| *u != written);
 
         std::iter::once(written).chain(unwrapped).collect()
     }
 
-    /// `words` without leading plain wrappers. `None` for exec wrappers, unknown wrapper
-    /// flags, or a wrapper with nothing after it.
-    fn unwrap(mut words: &[String]) -> Option<&[String]> {
+    /// The leading plain wrappers and the words after them. `None` for exec wrappers,
+    /// unknown wrapper flags, or a wrapper with nothing after it.
+    fn unwrap(mut words: &[String]) -> Option<(Vec<Wrapper>, &[String])> {
+        let mut wrappers = Vec::new();
         loop {
             let first = words.first()?.as_str();
             if EXEC_WRAPPERS.contains(&first) {
                 return None;
             }
 
-            let skip = match first {
-                "nohup" | "noglob" => 1,
-                "time" => 1 + usize::from(words.get(1).is_some_and(|w| w == "-p")),
+            let (wrapper, skip) = match first {
+                "nohup" => (Wrapper::Nohup, 1),
+                "noglob" => (Wrapper::Noglob, 1),
+                "time" => (
+                    Wrapper::Time,
+                    1 + usize::from(words.get(1).is_some_and(|w| w == "-p")),
+                ),
                 // `command -v x` asks about x; it doesn't run it.
                 "command" if words.get(1).is_some_and(|w| w.starts_with('-')) => {
-                    return Some(words);
+                    return Some((wrappers, words));
                 }
-                "command" => 1,
-                "nice" => match words.get(1).map(String::as_str) {
-                    Some("-n") => 3,
-                    Some(w) if w.starts_with('-') && w[1..].parse::<i32>().is_ok() => 2,
-                    Some(w) if w.starts_with('-') => return None,
-                    _ => 1,
-                },
-                "timeout" => Self::timeout_skip(words)?,
-                "stdbuf" => Self::stdbuf_skip(words)?,
-                _ => return Some(words),
+                "command" => (Wrapper::Command, 1),
+                "nice" => Self::nice(words)?,
+                "timeout" | "gtimeout" => Self::timeout(words)?,
+                "stdbuf" => (Wrapper::Stdbuf, Self::stdbuf_skip(words)?),
+                _ => return Some((wrappers, words)),
             };
+            wrappers.push(wrapper);
             words = words.get(skip..)?;
         }
     }
 
-    /// How many words `timeout`, its options and its duration take.
-    fn timeout_skip(words: &[String]) -> Option<usize> {
+    /// `nice` and how many words it takes. Without `-n` it lowers priority by 10.
+    fn nice(words: &[String]) -> Option<(Wrapper, usize)> {
+        match words.get(1).map(String::as_str) {
+            Some("-n") => {
+                let adjustment = words.get(2)?.parse().ok()?;
+                Some((Wrapper::Nice { adjustment }, 3))
+            }
+            Some(w) if w.starts_with('-') => {
+                let adjustment = w[1..].parse().ok()?;
+                Some((Wrapper::Nice { adjustment }, 2))
+            }
+            _ => Some((Wrapper::Nice { adjustment: 10 }, 1)),
+        }
+    }
+
+    /// `timeout`, its options and its duration, and how many words they take.
+    fn timeout(words: &[String]) -> Option<(Wrapper, usize)> {
+        let mut kill_after = None;
+        let mut signal = None;
         let mut i = 1;
         loop {
-            match words.get(i)?.as_str() {
+            let word = words.get(i)?.as_str();
+            match word {
                 "--foreground" | "--preserve-status" | "-v" | "--verbose" => i += 1,
-                "-k" | "-s" | "--kill-after" | "--signal" => i += 2,
-                w if w.starts_with("--kill-after=") || w.starts_with("--signal=") => i += 1,
-                w if w.starts_with('-') => return None,
-                _ => return Some(i + 1),
+                "-k" | "--kill-after" => {
+                    kill_after = Self::duration(words.get(i + 1)?);
+                    i += 2;
+                }
+                "-s" | "--signal" => {
+                    signal = Some(words.get(i + 1)?.clone());
+                    i += 2;
+                }
+                _ if word.starts_with("--kill-after=") => {
+                    kill_after = Self::duration(&word["--kill-after=".len()..]);
+                    i += 1;
+                }
+                _ if word.starts_with("--signal=") => {
+                    signal = Some(word["--signal=".len()..].to_string());
+                    i += 1;
+                }
+                _ if word.starts_with('-') => return None,
+                _ => {
+                    let timeout = Wrapper::Timeout {
+                        duration: Self::duration(word),
+                        kill_after,
+                        signal,
+                    };
+
+                    return Some((timeout, i + 1));
+                }
             }
         }
+    }
+
+    /// A duration as GNU `timeout` reads it: a number of seconds, or with an `s`, `m`, `h`
+    /// or `d` suffix; fractions allowed.
+    fn duration(text: &str) -> Option<Duration> {
+        let (number, unit) = match text.char_indices().last()? {
+            (at, 's') => (&text[..at], 1.0),
+            (at, 'm') => (&text[..at], 60.0),
+            (at, 'h') => (&text[..at], 3600.0),
+            (at, 'd') => (&text[..at], 86_400.0),
+            _ => (text, 1.0),
+        };
+        let seconds: f64 = number.parse().ok()?;
+
+        Duration::try_from_secs_f64(seconds * unit).ok()
     }
 
     /// How many words `stdbuf` and its options take.
@@ -181,7 +265,13 @@ impl Command {
         Some(i)
     }
 
-    pub(crate) fn words(&self) -> &[String] {
+    /// The wrappers in front of the command, outermost first.
+    pub fn wrappers(&self) -> &[Wrapper] {
+        &self.wrappers
+    }
+
+    /// The command the wrappers run.
+    pub fn words(&self) -> &[String] {
         &self.words
     }
 
@@ -366,132 +456,5 @@ impl Command {
                         .chars()
                         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
             })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn w(s: &str) -> Vec<String> {
-        s.split_whitespace().map(String::from).collect()
-    }
-
-    fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-        pairs
-            .iter()
-            .map(|(a, b)| (a.to_string(), b.to_string()))
-            .collect()
-    }
-
-    fn effective(env: &[(String, String)], words: &[String]) -> Option<Vec<String>> {
-        let part = PlainPart {
-            env: env.to_vec(),
-            words: words.to_vec(),
-        };
-        part.command().map(|c| c.words)
-    }
-
-    fn cmd(s: &str) -> Command {
-        Command { words: w(s) }
-    }
-
-    fn read_only(words: &[String]) -> bool {
-        !words.is_empty()
-            && Command {
-                words: words.to_vec(),
-            }
-            .is_read_only()
-    }
-
-    #[test]
-    fn effective_commands() {
-        assert_eq!(effective(&[], &w("cargo test")), Some(w("cargo test")));
-        assert_eq!(
-            effective(&env(&[("RUST_LOG", "debug")]), &w("cargo test")),
-            Some(w("cargo test"))
-        );
-        assert_eq!(effective(&env(&[("LD_PRELOAD", "x.so")]), &w("ls")), None);
-        assert_eq!(
-            effective(&[], &w("timeout --foreground 5 nice -n 10 git status")),
-            Some(w("git status"))
-        );
-        assert_eq!(effective(&[], &w("nohup time -p make")), Some(w("make")));
-        assert_eq!(
-            effective(&[], &w("stdbuf -oL tail -f log")),
-            Some(w("tail -f log"))
-        );
-        assert_eq!(
-            effective(&[], &w("command -v rg")),
-            Some(w("command -v rg"))
-        );
-        assert_eq!(effective(&[], &w("timeout --weird 5 ls")), None);
-        assert_eq!(effective(&[], &w("watch ls")), None);
-        assert_eq!(effective(&[], &w("sudo ls")), None);
-        assert_eq!(effective(&[], &w("xargs rm")), None);
-        assert_eq!(effective(&[], &w("timeout")), None);
-    }
-
-    #[test]
-    fn read_only_commands() {
-        for yes in [
-            "ls -la",
-            "cat Cargo.toml",
-            "git status",
-            "git log --oneline -5",
-            "git diff HEAD~1",
-            "git branch -a",
-            "git config --get user.name",
-            "find . -name *.rs",
-            "rg foo src",
-            "sort -u names",
-            "cargo --version",
-            "uniq a",
-        ] {
-            assert!(read_only(&w(yes)), "{yes}");
-        }
-        for no in [
-            "rm x",
-            "git push",
-            "git branch -D old",
-            "git diff --output=x",
-            "git log --ext-diff",
-            "git tag v1",
-            "git stash",
-            "find . -delete",
-            "find . -exec rm {} ;",
-            "rg --pre=sh x",
-            "sort -o out in",
-            "date -s 2020",
-            "uniq in out",
-            "cargo build",
-            "curl example.com",
-            "tree -o out",
-            "",
-        ] {
-            assert!(!read_only(&w(no)), "{no}");
-        }
-    }
-
-    #[test]
-    fn accept_edits_commands() {
-        assert_eq!(cmd("mkdir -p a/b").edit_targets(), Some(vec!["a/b"]));
-        assert_eq!(cmd("mv a b").edit_targets(), Some(vec!["a", "b"]));
-        assert_eq!(cmd("rm -rf -- -weird").edit_targets(), Some(vec!["-weird"]));
-        assert_eq!(
-            cmd("sed -i s/a/b/ f.txt").edit_targets(),
-            Some(vec!["f.txt"])
-        );
-        assert_eq!(cmd("touch -t 2020 f").edit_targets(), None);
-        assert_eq!(cmd("chmod +x f").edit_targets(), None);
-    }
-
-    #[test]
-    fn suggested_rules() {
-        assert_eq!(cmd("npm test -- --watch").suggested_rule(), "npm test *");
-        assert_eq!(cmd("cargo run-dev x").suggested_rule(), "cargo run-dev *");
-        assert_eq!(cmd("make").suggested_rule(), "make");
-        assert_eq!(cmd("python script.py").suggested_rule(), "python script.py");
-        assert_eq!(cmd("bash -c ls").suggested_rule(), "bash -c ls");
     }
 }

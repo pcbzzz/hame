@@ -4,6 +4,8 @@
 //! I/O: the daemon gathers rules and grants, and asks a person on [`Decision::Ask`].
 
 mod commands;
+
+pub use commands::{Command, Wrapper};
 mod decide;
 pub mod paths;
 mod rules;
