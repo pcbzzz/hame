@@ -172,11 +172,22 @@ fn timeout_durations_are_read_the_way_gnu_timeout_reads_them() {
 /// `xargs rm` must never read as plain `rm`, nor `/usr/bin/xargs` as an ordinary command.
 #[test]
 fn launchers_are_flagged_not_unwrapped() {
-    for src in ["xargs rm -rf", "/usr/bin/xargs rm -rf", "nice watch rm -rf"] {
+    for src in [
+        "xargs rm -rf",
+        "/usr/bin/xargs rm -rf",
+        "nice watch rm -rf",
+        "chroot /mnt rm -rf",
+        "parallel rm -rf",
+        "toybox rm -rf",
+        "at now rm -rf",
+    ] {
         let command = first(src);
 
         assert!(command.is_launcher(), "{src}");
-        assert_eq!(command.args(), ["rm", "-rf"], "{src}");
+        assert!(
+            command.words.ends_with(&["rm".into(), "-rf".into()]),
+            "{src}"
+        );
     }
 }
 
@@ -266,6 +277,13 @@ fn commands_inside_strings_are_found() {
         "script -q -c 'ls; rm -rf x' /dev/null",
         "xargs -0 sh -c 'ls; rm -rf x'",
         "env -C / sh -c 'ls; rm -rf x'",
+        "hush -c 'ls; rm -rf x'",
+        "toybox sh -c 'ls; rm -rf x'",
+        "trap 'ls; rm -rf x' EXIT",
+        "trap -- 'rm -rf x' INT",
+        r"find . -name y -exec rm -rf x \;",
+        "find . -execdir rm -rf x ';'",
+        r"find . -exec ls {} + -ok rm -rf x \;",
     ] {
         for shell in SHELLS {
             assert!(parse(shell, src).all.contains(&rm), "{shell:?} {src}");

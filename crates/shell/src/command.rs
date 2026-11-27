@@ -12,7 +12,7 @@ use crate::options::{Opt, Spec};
 
 /// Shells: they run whatever script they're given or read.
 const SHELLS: &[&str] = &[
-    "sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "fish", "csh", "tcsh",
+    "sh", "bash", "zsh", "dash", "ash", "hush", "ksh", "mksh", "rbash", "fish", "csh", "tcsh",
 ];
 
 /// Commands that run another command in a way we don't read through, like `xargs`,
@@ -35,6 +35,12 @@ const LAUNCHERS: &[&str] = &[
     "screen",
     "tmux",
     "busybox",
+    "toybox",
+    "wsl",
+    "chroot",
+    "parallel",
+    "at",
+    "batch",
 ];
 
 /// A time limit a `timeout` wrapper puts on its command.

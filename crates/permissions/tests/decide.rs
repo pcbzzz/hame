@@ -414,6 +414,8 @@ fn deny_rules_see_past_paths_and_every_wrapper() {
         "caffeinate -i rm -rf x",
         "exec rm -rf x",
         "setsid -f rm -rf x",
+        "chroot / rm -rf x",
+        "parallel rm -rf x",
     ] {
         assert!(denies(&s.run(AllowAll, command)), "{command}");
     }
@@ -431,6 +433,9 @@ fn deny_rules_see_commands_inside_strings() {
         "watch 'ls; rm -rf x'",
         "ssh host 'ls; rm -rf x'",
         "xargs sh -c 'ls; rm -rf x'",
+        "trap 'rm -rf x' EXIT",
+        "find . -exec rm -rf {} +",
+        r"find . -name y -exec rm -rf x \;",
     ] {
         assert!(denies(&s.run(AllowAll, command)), "{command}");
     }

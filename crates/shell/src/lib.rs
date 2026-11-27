@@ -114,23 +114,24 @@ impl Parsed {
         let mut at = 0;
         while at < self.all.len() {
             let command = Command::read(Vec::new(), self.all[at].clone(), path);
-            match command.script(path) {
-                Some(Script::Words(words)) => self.all.push(words),
-                Some(Script::Text(text)) => {
-                    // A script that isn't literal is kept as written; inside its quotes are
-                    // still the commands it runs.
-                    let text = text
-                        .strip_prefix('"')
-                        .and_then(|t| t.strip_suffix('"'))
-                        .unwrap_or(&text);
-                    let tree = shell.tree(text);
-                    let source = Source(text);
+            for script in command.scripts(path) {
+                match script {
+                    Script::Words(words) => self.all.push(words),
+                    Script::Text(text) => {
+                        // A script that isn't literal is kept as written; inside its quotes
+                        // are still the commands it runs.
+                        let text = text
+                            .strip_prefix('"')
+                            .and_then(|t| t.strip_suffix('"'))
+                            .unwrap_or(&text);
+                        let tree = shell.tree(text);
+                        let source = Source(text);
 
-                    self.all.extend(source.commands(tree.root_node()));
-                    self.all_redirects
-                        .extend(source.redirects(tree.root_node()));
+                        self.all.extend(source.commands(tree.root_node()));
+                        self.all_redirects
+                            .extend(source.redirects(tree.root_node()));
+                    }
                 }
-                None => {}
             }
             at += 1;
         }

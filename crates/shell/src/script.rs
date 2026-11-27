@@ -1,5 +1,5 @@
 //! Scripts a command runs that are given as a string or as words: `sh -c`, `su -c`, `eval`,
-//! `watch`, `ssh`, `flock` and `script -c`.
+//! `trap`, `watch`, `ssh`, `flock`, `script -c` and `find -exec`.
 
 use crate::SearchPath;
 use crate::command::Command;
@@ -14,18 +14,26 @@ pub(crate) enum Script {
 }
 
 impl Command {
-    /// The script it runs. When it couldn't be read or launches another command, the first
-    /// script found in any of its tails, so `xargs sh -c '...'` is still seen.
-    pub(crate) fn script(&self, path: &SearchPath) -> Option<Script> {
-        if let Some(script) = self.own_script() {
-            return Some(script);
-        }
-        if self.complete && !self.is_launcher() {
-            return None;
+    /// The scripts it runs. When it couldn't be read or launches another command, those of
+    /// the first of its tails that runs any, so `xargs sh -c '...'` is still seen.
+    pub(crate) fn scripts(&self, path: &SearchPath) -> Vec<Script> {
+        let own = self.own_scripts();
+        if !own.is_empty() || (self.complete && !self.is_launcher()) {
+            return own;
         }
 
         (1..self.words.len())
-            .find_map(|at| Command::read(Vec::new(), self.words[at..].to_vec(), path).own_script())
+            .map(|at| Command::read(Vec::new(), self.words[at..].to_vec(), path).own_scripts())
+            .find(|scripts| !scripts.is_empty())
+            .unwrap_or_default()
+    }
+
+    fn own_scripts(&self) -> Vec<Script> {
+        if self.program() == "find" {
+            return Self::find_commands(self.args());
+        }
+
+        self.own_script().into_iter().collect()
     }
 
     fn own_script(&self) -> Option<Script> {
@@ -39,6 +47,15 @@ impl Command {
             "su" | "runuser" => Self::option_value(args, "sgGw", "command").map(Script::Text),
             "script" => Self::option_value(args, "EBIOTmo", "command").map(Script::Text),
             "eval" => (!args.is_empty()).then(|| Script::Text(args.join(" "))),
+            // `trap -l`, `trap -p` and `trap - SIGNAL` run nothing.
+            "trap" => {
+                let args = args
+                    .strip_prefix(["--".to_string()].as_slice())
+                    .unwrap_or(args);
+                let action = args.first().filter(|action| !action.starts_with('-'))?;
+
+                Some(Script::Text(action.clone()))
+            }
             "watch" => {
                 let matches = WATCH.parse(args)?;
                 if matches.free.is_empty() {
@@ -67,6 +84,31 @@ impl Command {
             },
             _ => None,
         }
+    }
+
+    /// The commands `find` runs: the words after each `-exec`, `-execdir`, `-ok` or `-okdir`,
+    /// up to its `;`, or its `+` right after `{}`.
+    fn find_commands(args: &[String]) -> Vec<Script> {
+        let mut found = Vec::new();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            if !matches!(arg.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
+                continue;
+            }
+            let mut command: Vec<String> = Vec::new();
+            for word in args.by_ref() {
+                let after_braces = command.last().is_some_and(|last| last == "{}");
+                if matches!(word.as_str(), ";" | "\\;") || (word == "+" && after_braces) {
+                    break;
+                }
+                command.push(word.clone());
+            }
+            if !command.is_empty() {
+                found.push(Script::Words(command));
+            }
+        }
+
+        found
     }
 
     /// A shell's script: with `-c` among its options, the first operand. fish also takes
