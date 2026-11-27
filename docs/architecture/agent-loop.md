@@ -103,7 +103,7 @@ The loop that runs a session's turns: call the model, run the tools it asks for,
 | paused | Every credential is at its limit; resumes at the earliest reset |
 | error | Needs the user to fix something; can be retried |
 
-Idle, running and error are stored as events, so a client that connects later sees them. Retrying (and its countdown) is live only: it's gone the moment the retry starts or gives up.
+Idle, running, waiting for approval and error are stored as events, so a client that connects later sees them. Retrying (and its countdown) is live only: it's gone the moment the retry starts or gives up.
 
 ## What the model sees
 
@@ -117,7 +117,8 @@ Idle, running and error are stored as events, so a client that connects later se
 
 - **One runner per active session** in the daemon. It owns the session's conversation events; clients only add to and change the inbox.
 - **Turns start** when a message is sent to an idle session. After an interrupt, a failure or a restart, waiting items stay in the inbox until the next message is sent (or one is sent "now").
-- **Providers and tools are interfaces,** so tests drive the loop with a scripted model and fake tools. The real tools come with [tools.md](tools.md); a session has none until then.
+- **Before a tool call runs** it's checked ([tools.md](tools.md)): the calls of a response are checked in order, one prompt at a time, then the allowed ones run in parallel. A call declined without a message stops the turn; nothing else in that batch runs.
+- **Providers, tools and the permission check are interfaces,** so tests drive the loop with a scripted model, fake tools and fixed rules.
 - **Calls:** `input.send` (queue, steer or now; returns the item id), `input.edit`, `input.set_mode`, `input.cancel`, `session.interrupt` ([protocol.md](protocol.md)).
 
 ## Open

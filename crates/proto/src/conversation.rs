@@ -89,7 +89,7 @@ pub enum Block {
     ToolReference {
         name: String,
     },
-    /// A block type this crate doesn't model yet, kept so it can be replayed.
+    /// A block type this crate doesn't model, kept so it can be replayed.
     Other {
         raw: Raw,
     },

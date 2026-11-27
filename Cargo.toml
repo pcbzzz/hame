@@ -24,14 +24,17 @@ harness-store = { path = "crates/store" }
 harness-llm = { path = "crates/llm" }
 harness-platform = { path = "crates/platform" }
 harness-supervisor = { path = "crates/supervisor" }
+harness-permissions = { path = "crates/permissions" }
 
 anyhow = "1"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
+ignore = "0.4"
 interprocess = { version = "2", features = ["tokio"] }
 keyring = "4"
 notify = { version = "9", features = ["tokio"] }
 rpassword = "7"
+regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
@@ -40,6 +43,9 @@ serde_json = { version = "1", features = ["preserve_order"] }
 tempfile = "3"
 thiserror = "2"
 toml = "1"
+tree-sitter = "0.27"
+tree-sitter-bash = "0.25"
+tree-sitter-zsh = "0.64"
 toml_edit = "0.25"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "sync", "time", "signal", "process"] }
 tracing = "0.1"

@@ -8,13 +8,14 @@ use std::path::{Path, PathBuf};
 
 const APP: &str = "harness";
 
-/// Variables naming every folder explicitly; all five must be set to take effect.
-const EXPLICIT_VARS: [&str; 5] = [
+/// Variables naming every folder explicitly; all six must be set to take effect.
+const EXPLICIT_VARS: [&str; 6] = [
     "HARNESS_CONFIG_DIR",
     "HARNESS_DATA_DIR",
     "HARNESS_STATE_DIR",
     "HARNESS_CACHE_DIR",
     "HARNESS_RUNTIME_DIR",
+    "HARNESS_TEMP_DIR",
 ];
 
 /// Folders harness uses.
@@ -29,6 +30,8 @@ pub struct Paths {
     pub cache: PathBuf,
     /// The daemon socket and lock. Must be private to the user.
     pub runtime: PathBuf,
+    /// Per-session temporary folders: scratchpads and background command output.
+    pub temp: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -55,6 +58,7 @@ impl Paths {
             Some(state),
             Some(cache),
             Some(runtime),
+            Some(temp),
         ] = &explicit[..]
         {
             return Ok(Self {
@@ -63,6 +67,7 @@ impl Paths {
                 state: state.clone(),
                 cache: cache.clone(),
                 runtime: runtime.clone(),
+                temp: temp.clone(),
             });
         }
 
@@ -73,6 +78,7 @@ impl Paths {
                 state: root.join("state"),
                 cache: root.join("cache"),
                 runtime: root.join("run"),
+                temp: root.join("tmp"),
             });
         }
 
@@ -93,12 +99,23 @@ impl Paths {
         } else {
             state.join("run")
         };
+        // Like Claude Code's `/tmp/claude-<user>`: one folder per user in the system's temp
+        // folder.
+        let user = non_empty("USER")
+            .or_else(|| non_empty("LOGNAME"))
+            .map(|u| u.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "user".into());
+        let temp = non_empty("TMPDIR")
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+            .join(format!("{APP}-{user}"));
         Ok(Self {
             config: xdg("XDG_CONFIG_HOME", ".config"),
             data: xdg("XDG_DATA_HOME", ".local/share"),
             state,
             cache: xdg("XDG_CACHE_HOME", ".cache"),
             runtime,
+            temp,
         })
     }
 
@@ -111,12 +128,23 @@ impl Paths {
             &self.state,
             &self.cache,
             &self.runtime,
+            &self.temp,
         ];
         EXPLICIT_VARS
             .iter()
             .zip(dirs)
             .map(|(k, v)| (*k, v.clone()))
             .collect()
+    }
+
+    /// A session's temporary folder (its scratchpad and command output live inside).
+    pub fn session_temp(&self, session: &str) -> PathBuf {
+        self.temp.join(session)
+    }
+
+    /// Where a session's large tool results are kept.
+    pub fn session_results(&self, session: &str) -> PathBuf {
+        self.data.join("sessions").join(session)
     }
 
     pub fn socket(&self) -> PathBuf {
@@ -201,6 +229,7 @@ mod tests {
         assert_eq!(p.data, PathBuf::from("/home/u/.local/share/harness"));
         assert_eq!(p.state, PathBuf::from("/home/u/.local/state/harness"));
         assert_eq!(p.cache, PathBuf::from("/home/u/.cache/harness"));
+        assert_eq!(p.temp, PathBuf::from("/tmp/harness-user"));
         assert_eq!(
             p.daemon_log(),
             PathBuf::from("/home/u/.local/state/harness/daemon.log")
@@ -231,6 +260,17 @@ mod tests {
         assert_eq!(p.socket(), PathBuf::from("/h/run/daemon.sock"));
         assert_eq!(p.lock(), PathBuf::from("/h/run/daemon.lock"));
         assert_eq!(p.config, PathBuf::from("/h/config"));
+        assert_eq!(p.temp, PathBuf::from("/h/tmp"));
+    }
+
+    #[test]
+    fn temp_is_per_user_in_the_system_temp_folder() {
+        let p = resolve(&[("HOME", "/home/u"), ("USER", "u"), ("TMPDIR", "/var/tmp/x")]).unwrap();
+        assert_eq!(p.temp, PathBuf::from("/var/tmp/x/harness-u"));
+        assert_eq!(
+            p.session_temp("s1"),
+            PathBuf::from("/var/tmp/x/harness-u/s1")
+        );
     }
 
     #[test]

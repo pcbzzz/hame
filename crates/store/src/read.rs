@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use harness_proto::session::{
-    EventRecord, InboxItem, InputMode, Seq, SessionEvent, SessionId, SessionInfo, SessionState,
+    EventRecord, GrantScope, InboxItem, InputMode, Seq, SessionEvent, SessionId, SessionInfo,
+    SessionState,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use uuid::Uuid;
@@ -76,6 +77,7 @@ pub(crate) fn state_str(state: SessionState) -> &'static str {
     match state {
         SessionState::Idle => "idle",
         SessionState::Running => "running",
+        SessionState::WaitingForApproval => "waiting_for_approval",
         SessionState::Error => "error",
     }
 }
@@ -84,6 +86,7 @@ fn state_from_str(s: &str) -> Option<SessionState> {
     Some(match s {
         "idle" => SessionState::Idle,
         "running" => SessionState::Running,
+        "waiting_for_approval" => SessionState::WaitingForApproval,
         "error" => SessionState::Error,
         _ => return None,
     })
@@ -120,6 +123,62 @@ pub(crate) fn inbox_item_from_row(row: &Row<'_>) -> rusqlite::Result<InboxItem> 
         text: row.get(1)?,
         mode: mode_from_str(&mode).ok_or_else(|| text_error(2, "input mode", &mode))?,
     })
+}
+
+/// Grants that apply: those for this session, and for any of `folders` (the project and
+/// workspace), as `(scope, key, rule)`.
+pub(crate) fn grants(
+    conn: &Connection,
+    session: SessionId,
+    folders: &[String],
+) -> Result<Vec<Grant>, StoreError> {
+    let mut stmt = conn.prepare_cached("SELECT scope, key, rule FROM grants ORDER BY id")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    let session = session.to_string();
+    let mut out = Vec::new();
+    for row in rows {
+        let (scope, key, rule) = row?;
+        let applies = match scope.as_str() {
+            "session" => key == session,
+            "project" | "workspace" => folders.contains(&key),
+            _ => false,
+        };
+        if applies {
+            out.push(Grant {
+                scope: match scope.as_str() {
+                    "session" => GrantScope::Session,
+                    "project" => GrantScope::Project,
+                    _ => GrantScope::Workspace,
+                },
+                key,
+                rule,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// A stored "don't ask again" grant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grant {
+    pub scope: GrantScope,
+    /// The session id, or the project or workspace folder.
+    pub key: String,
+    pub rule: String,
+}
+
+pub(crate) fn scope_str(scope: GrantScope) -> &'static str {
+    match scope {
+        GrantScope::Session => "session",
+        GrantScope::Project => "project",
+        GrantScope::Workspace => "workspace",
+    }
 }
 
 /// The messages waiting in a session's inbox, oldest first.

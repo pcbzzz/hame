@@ -61,8 +61,10 @@ events(
 | `response.aborted` | reason: interrupted, restart or error | interrupted and restart keep the completed blocks; an errored response is left out of later requests |
 | `tool.result` | tool use id, content, error flag | |
 | `turn.ended` | outcome: done, interrupted or failed (with the reason) | failed puts the session in the error state |
+| `permission.requested` | prompt id, tool call, what it would do, why it asks, suggested rules | the session waits for approval |
+| `permission.answered` | prompt id, the answer (allow, maybe remembering rules in a scope, or decline with an optional message) | |
 
-- The `sessions` table gains the session's **state** (idle, running, error), and an `inbox` table holds the items waiting, both updated in the same transaction as their events. The store refuses edits, mode changes, cancellations and deliveries of items no longer in the inbox.
+- The `sessions` table gains the session's **state** (idle, running, waiting for approval, error), and an `inbox` table holds the items waiting, both updated in the same transaction as their events. The store refuses edits, mode changes, cancellations and deliveries of items no longer in the inbox.
 - What the model sees is rendered from these events when each request is built (steers wrapped as messages sent while the agent was working, interrupted tool calls answered, the continue note after a cut-off; [agent-loop.md](agent-loop.md)), so events hold facts, not prompt text.
 
 ## Live subscriptions and reconnecting

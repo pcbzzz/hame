@@ -48,7 +48,7 @@ It helps to think in three layers:
 
 ## Crate layout
 
-**Decided:** a crate is created only when there is code to put in it, never scaffolded empty ahead of time. Phase 1 needs `proto`, `platform`, `store`, `supervisor`, `config`, `llm`, `daemon`, `client` and `harness`; the others appear in later phases. Folders are unprefixed; Cargo package names carry the project prefix (`harness-proto`). **Proposed:** the split into crates below.
+**Decided:** a crate is created only when there is code to put in it, never scaffolded empty ahead of time. Phase 1 needs `proto`, `platform`, `store`, `supervisor`, `config`, `permissions`, `llm`, `daemon`, `client` and `harness`; the others appear in later phases. Folders are unprefixed; Cargo package names carry the project prefix (`harness-proto`). **Proposed:** the split into crates below.
 
 There is one `harness` binary (D42, D52), built by the `harness` crate: no arguments opens the TUI, subcommands are the CLI, and `harness daemon` and `harness supervisor` run the daemon library and the process supervisor. The TUI is part of that crate, not a crate of its own.
 
@@ -61,6 +61,7 @@ crates/
   daemon            # the daemon library: sessions, agent loop, tools, credentials
   store             # SQLite event store: sessions, events, subscriptions, credential metadata, projects
   config            # config files: parsing, layering with sources, finding the workspace and project. No I/O
+  permissions       # permission decisions: rules, shell commands parsed with tree-sitter, modes, protected paths. No I/O
   supervisor        # the process supervisor and the client the daemon uses
   platform          # OS plumbing: singleton lock, private files, local sockets, detached processes
   client            # client library: connect (local or iroh), auth, subscribe, reconnect

@@ -1,5 +1,4 @@
-//! Known models and their limits. Minimal for now; phase 2 replaces this with the full
-//! catalog (user overrides, live discovery, pricing).
+//! Known models and their limits.
 
 use crate::types::ProviderId;
 

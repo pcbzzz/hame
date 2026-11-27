@@ -92,7 +92,7 @@ pub async fn run(paths: Paths) -> Result<(), RunError> {
     if !paths::socket_path_fits(&socket_path) {
         return Err(RunError::SocketPathTooLong(socket_path));
     }
-    let lock = SingletonLock::acquire(&paths.lock())?;
+    let _lock = SingletonLock::acquire(&paths.lock())?;
     // Session history and logs are private: whole conversations end up in them.
     for dir in [&paths.data, &paths.state] {
         fs::create_private_dir(dir).map_err(io_err(format!("creating {}", dir.display())))?;
@@ -110,6 +110,15 @@ pub async fn run(paths: Paths) -> Result<(), RunError> {
             credentials: Arc::clone(&credentials),
         }),
         agent::tools::Tools::default(),
+        Arc::new(agent::gate::ConfiguredGate {
+            config: Arc::clone(&config),
+            store: store.clone(),
+            paths: paths.clone(),
+            home: std::env::var_os("HOME").map_or_else(|| "/".into(), Into::into),
+            shell: std::env::var("SHELL")
+                .ok()
+                .and_then(|shell| harness_permissions::Shell::from_path(&shell)),
+        }),
         agent::LoopOptions::default(),
     );
     // Turns the last daemon was in the middle of end as interrupted (D73).
@@ -149,10 +158,7 @@ pub async fn run(paths: Paths) -> Result<(), RunError> {
         }
     }
 
-    // Dropping the listener removes the socket file; then the lock is released.
-    drop(listener);
-    drop(lock);
-    info!("daemon stopped");
+    info!("daemon stopping");
     Ok(())
 }
 

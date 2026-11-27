@@ -38,6 +38,7 @@ How the code is built and tested. Crates are created when they have code (D28).
 | Data: session databases, blobs, installed versions | `$XDG_DATA_HOME/harness`, default `~/.local/share/harness` |
 | State: logs | `$XDG_STATE_HOME/harness`, default `~/.local/state/harness` |
 | Cache | `$XDG_CACHE_HOME/harness`, default `~/.cache/harness` |
+| Temp: session scratchpads and command output | `$TMPDIR/harness-<user>`, default `/tmp/harness-<user>` |
 | Daemon socket | `$XDG_RUNTIME_DIR/harness` on Linux; the state folder on macOS |
 | Windows | `%APPDATA%\harness` for config, `%LOCALAPPDATA%\harness` for everything else |
 
@@ -50,7 +51,7 @@ Other environment variables:
 | `HARNESS_SECRET_STORE` | `keychain`, `file` or `auto` (default). Tests always use `file`, so they never touch the real keychain. |
 | `HARNESS_ANTHROPIC_BASE_URL` | Where the daemon checks Anthropic keys (tests point it at a fake server). |
 | `HARNESS_SUPERVISOR_IDLE_SECS` | How long the supervisor stays up with nothing to do (default 30; tests shorten it). |
-| `HARNESS_CONFIG_DIR`, `HARNESS_DATA_DIR`, `HARNESS_STATE_DIR`, `HARNESS_CACHE_DIR`, `HARNESS_RUNTIME_DIR` | All five together name every folder explicitly. Set by the daemon and clients when they start another `harness` process, so it uses exactly their folders. |
+| `HARNESS_CONFIG_DIR`, `HARNESS_DATA_DIR`, `HARNESS_STATE_DIR`, `HARNESS_CACHE_DIR`, `HARNESS_RUNTIME_DIR`, `HARNESS_TEMP_DIR` | All six together name every folder explicitly. Set by the daemon and clients when they start another `harness` process, so it uses exactly their folders. |
 
 Tests that touch the outside world are skipped unless asked for:
 

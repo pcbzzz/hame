@@ -62,7 +62,7 @@ fn io_err(context: impl Into<String>) -> impl FnOnce(std::io::Error) -> Supervis
 /// receives SIGINT/SIGTERM.
 pub async fn run(paths: Paths, options: Options) -> Result<(), SupervisorError> {
     fs::create_private_dir(&paths.runtime).map_err(io_err("creating the runtime folder"))?;
-    let lock = SingletonLock::acquire(&paths.supervisor_lock()).map_err(|e| match e {
+    let _lock = SingletonLock::acquire(&paths.supervisor_lock()).map_err(|e| match e {
         LockError::Held { pid } => SupervisorError::AlreadyRunning { pid },
         LockError::Io { path, source } => SupervisorError::Io {
             context: format!("locking {path}"),
@@ -111,8 +111,6 @@ pub async fn run(paths: Paths, options: Options) -> Result<(), SupervisorError> 
             }
         }
     }
-    drop(listener);
-    drop(lock);
     Ok(())
 }
 

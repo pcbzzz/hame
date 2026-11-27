@@ -112,31 +112,32 @@ impl ConfigService {
         working_dir: &str,
     ) -> Result<(Resolution, Vec<PathBuf>), ErrorBody> {
         let (location, wd) = self.locate(working_dir).await?;
-        let mut cache = self.cache.lock().expect("config cache poisoned");
         let mut problems = Vec::new();
-        let states: Vec<_> = files(&self.global, &location)
-            .into_iter()
-            .map(|(level, path)| {
-                let state = cache.load(&path);
-                let file = path.display().to_string();
-                if let Some(error) = &state.error {
-                    problems.push(ConfigProblem {
-                        kind: ProblemKind::Error,
-                        file: file.clone(),
-                        message: error.clone(),
-                    });
-                }
-                for key in &state.unknown_keys {
-                    problems.push(ConfigProblem {
-                        kind: ProblemKind::Warning,
-                        file: file.clone(),
-                        message: format!("unknown setting `{key}` ignored"),
-                    });
-                }
-                (level, path, state)
-            })
-            .collect();
-        drop(cache);
+        let states: Vec<_> = {
+            let mut cache = self.cache.lock().expect("config cache poisoned");
+            files(&self.global, &location)
+                .into_iter()
+                .map(|(level, path)| {
+                    let state = cache.load(&path);
+                    let file = path.display().to_string();
+                    if let Some(error) = &state.error {
+                        problems.push(ConfigProblem {
+                            kind: ProblemKind::Error,
+                            file: file.clone(),
+                            message: error.clone(),
+                        });
+                    }
+                    for key in &state.unknown_keys {
+                        problems.push(ConfigProblem {
+                            kind: ProblemKind::Warning,
+                            file: file.clone(),
+                            message: format!("unknown setting `{key}` ignored"),
+                        });
+                    }
+                    (level, path, state)
+                })
+                .collect()
+        };
         let layers: Vec<Layer<'_>> = states
             .iter()
             .filter_map(|(level, path, state)| {
@@ -279,6 +280,11 @@ impl ConfigService {
 
     pub(crate) async fn list_projects(&self) -> Result<Vec<ProjectInfo>, ErrorBody> {
         self.store.list_projects().await.map_err(store_error)
+    }
+
+    /// The folder holding the global config, which `/path` in its rules is relative to.
+    pub(crate) fn global_dir(&self) -> &Path {
+        &self.global_dir
     }
 
     pub(crate) fn list_workspaces(&self) -> Vec<WorkspaceInfo> {

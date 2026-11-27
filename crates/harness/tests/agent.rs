@@ -194,6 +194,17 @@ async fn interrupt_and_inbox_calls_reach_the_daemon() {
         assert!(error.to_string().contains("no longer waiting"), "{error}");
     }
 
+    // So can't prompts that aren't waiting.
+    let error = client
+        .answer_permission(
+            session,
+            missing,
+            harness_proto::session::PermissionAnswer::Allow { remember: None },
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("no longer waiting"), "{error}");
+
     // Unknown sessions are reported as such.
     let error = client
         .send_input(uuid::Uuid::now_v7(), "hi", SendMode::Queue)

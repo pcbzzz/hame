@@ -19,8 +19,13 @@ use harness_store::Store;
 use serde_json::{Value, json};
 use tokio::sync::{Barrier, Notify};
 
+use harness_permissions::{Anchors, Context, Decision, Rule, RuleSet, Shell};
+use harness_proto::config::PermissionMode;
+use harness_proto::session::{GrantScope, PermissionAnswer, Remember};
+
+use super::gate::{Gate, GateFuture, decide_access};
 use super::models::{ChoiceFuture, ModelChoice, ModelSource};
-use super::tools::{Tool, ToolContext, ToolFuture, ToolOutput, Tools};
+use super::tools::{Access, Tool, ToolContext, ToolFuture, ToolOutput, Tools};
 use super::{Agents, LoopOptions, runner};
 
 // ---- the scripted model ----
@@ -267,6 +272,125 @@ impl Tool for Wait {
     }
 }
 
+/// Pretends to run the shell command in its input.
+struct Shell_;
+
+impl Tool for Shell_ {
+    fn def(&self) -> ToolDef {
+        def("Shell")
+    }
+    fn access(&self, input: &Value, _ctx: &ToolContext) -> Access {
+        Access::Command(input["command"].as_str().unwrap_or_default().to_string())
+    }
+    fn run(&self, input: Value, _ctx: ToolContext) -> ToolFuture<'_> {
+        Box::pin(async move { ToolOutput::text(format!("ran {}", input["command"])) })
+    }
+}
+
+/// Pretends to write the file in its input.
+struct Writer;
+
+impl Tool for Writer {
+    fn def(&self) -> ToolDef {
+        def("Writer")
+    }
+    fn access(&self, input: &Value, ctx: &ToolContext) -> Access {
+        Access::Write(
+            ctx.working_dir
+                .join(input["path"].as_str().unwrap_or_default()),
+        )
+    }
+    fn run(&self, _input: Value, _ctx: ToolContext) -> ToolFuture<'_> {
+        Box::pin(async move { ToolOutput::text("written") })
+    }
+}
+
+/// Pretends to read the file in its input (absolute, or relative to the session folder).
+struct Reader;
+
+impl Tool for Reader {
+    fn def(&self) -> ToolDef {
+        def("Reader")
+    }
+    fn access(&self, input: &Value, ctx: &ToolContext) -> Access {
+        Access::Read(
+            ctx.working_dir
+                .join(input["path"].as_str().unwrap_or_default()),
+        )
+    }
+    fn run(&self, _input: Value, _ctx: ToolContext) -> ToolFuture<'_> {
+        Box::pin(async move { ToolOutput::text("contents") })
+    }
+}
+
+/// Real decisions from the permissions crate, with fixed rules and mode. Grants the user
+/// chooses are added to the allow rules.
+struct FixedGate {
+    mode: PermissionMode,
+    allow: Mutex<Vec<String>>,
+    ask: Vec<String>,
+    deny: Vec<String>,
+    remembered: Mutex<Vec<Remember>>,
+}
+
+impl Gate for FixedGate {
+    fn check<'a>(
+        &'a self,
+        _session: SessionId,
+        working_dir: &'a str,
+        tool: &'a str,
+        access: &'a Access,
+    ) -> GateFuture<'a, Decision> {
+        Box::pin(async move {
+            let cwd = std::path::PathBuf::from(working_dir);
+            let home = std::path::PathBuf::from("/home/test");
+            let anchors = Anchors {
+                root: &cwd,
+                cwd: &cwd,
+                home: &home,
+            };
+            let parse = |list: &[String]| -> Vec<Rule> {
+                list.iter()
+                    .map(|r| Rule::parse(r, &anchors).unwrap())
+                    .collect()
+            };
+            let rules = RuleSet {
+                allow: parse(&self.allow.lock().unwrap()),
+                ask: parse(&self.ask),
+                deny: parse(&self.deny),
+            };
+            let roots = vec![cwd.clone()];
+            let ctx = Context {
+                mode: self.mode,
+                cwd: &cwd,
+                roots: &roots,
+                home: &home,
+                shell: Some(Shell::Bash),
+                rules: &rules,
+                forbidden: &[],
+                session_dirs: &[],
+            };
+            decide_access(tool, access, &ctx)
+        })
+    }
+
+    fn remember<'a>(
+        &'a self,
+        _session: SessionId,
+        _working_dir: &'a str,
+        remember: &'a Remember,
+    ) -> GateFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.allow
+                .lock()
+                .unwrap()
+                .extend(remember.rules.iter().cloned());
+            self.remembered.lock().unwrap().push(remember.clone());
+            Ok(())
+        })
+    }
+}
+
 fn def(name: &str) -> ToolDef {
     ToolDef {
         name: name.into(),
@@ -286,13 +410,34 @@ struct Fixture {
     session: SessionId,
     started: Arc<Notify>,
     release: Arc<Notify>,
+    gate: Arc<FixedGate>,
 }
 
+/// A session where every call is allowed, for testing the loop itself.
 async fn fixture() -> Fixture {
-    fixture_with(None).await
+    fixture_with(None, PermissionMode::AllowAll, &[], &[], &[]).await
 }
 
-async fn fixture_with(fail: Option<&str>) -> Fixture {
+/// A session with real permission decisions.
+async fn gated(mode: PermissionMode, allow: &[&str], ask: &[&str], deny: &[&str]) -> Fixture {
+    fixture_with(None, mode, allow, ask, deny).await
+}
+
+async fn fixture_with(
+    fail: Option<&str>,
+    mode: PermissionMode,
+    allow: &[&str],
+    ask: &[&str],
+    deny: &[&str],
+) -> Fixture {
+    let strings = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let gate = Arc::new(FixedGate {
+        mode,
+        allow: Mutex::new(strings(allow)),
+        ask: strings(ask),
+        deny: strings(deny),
+        remembered: Mutex::new(Vec::new()),
+    });
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("harness.db")).unwrap();
     let model = Arc::new(Scripted::default());
@@ -301,6 +446,9 @@ async fn fixture_with(fail: Option<&str>) -> Fixture {
     let tools = Tools::with(vec![
         Arc::new(Echo),
         Arc::new(Where),
+        Arc::new(Shell_),
+        Arc::new(Writer),
+        Arc::new(Reader),
         Arc::new(Together(Arc::new(Barrier::new(2)))),
         Arc::new(Wait {
             started: Arc::clone(&started),
@@ -314,6 +462,7 @@ async fn fixture_with(fail: Option<&str>) -> Fixture {
             fail: fail.map(Into::into),
         }),
         tools,
+        Arc::clone(&gate) as Arc<dyn Gate>,
         LoopOptions {
             max_retries: 3,
             retry_base: Duration::from_millis(5),
@@ -334,6 +483,7 @@ async fn fixture_with(fail: Option<&str>) -> Fixture {
         session,
         started,
         release,
+        gate,
     }
 }
 
@@ -458,7 +608,7 @@ async fn a_message_runs_one_turn() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].model, "test-model");
     assert_eq!(requests[0].messages, vec![Message::user_text("hi")]);
-    assert_eq!(requests[0].tools.len(), 4);
+    assert_eq!(requests[0].tools.len(), 7);
     assert_eq!(f.state().await, SessionState::Idle);
     assert!(f.store.inbox(f.session).await.unwrap().is_empty());
 }
@@ -816,7 +966,14 @@ async fn a_cut_off_response_continues() {
 
 #[tokio::test]
 async fn no_model_available_fails_the_turn() {
-    let f = fixture_with(Some("there's no anthropic credential")).await;
+    let f = fixture_with(
+        Some("there's no anthropic credential"),
+        PermissionMode::AllowAll,
+        &[],
+        &[],
+        &[],
+    )
+    .await;
     f.send("hi", SendMode::Queue).await;
     let events = f.turns_ended(1).await;
     assert_eq!(
@@ -864,4 +1021,342 @@ async fn a_turn_left_running_by_a_stopped_daemon_is_ended_on_start() {
     );
     assert_eq!(outcomes(&events), [TurnOutcome::Interrupted]);
     assert_eq!(f.state().await, SessionState::Idle);
+}
+
+// ---- permissions ----
+
+fn shell_call(id: &str, command: &str) -> Vec<Item> {
+    tool_items(0, id, "Shell", json!({"command": command}))
+}
+
+fn shell_calls(calls: &[(&str, &str)]) -> Step {
+    let mut items = Vec::new();
+    for (index, (id, command)) in calls.iter().enumerate() {
+        items.extend(tool_items(index, id, "Shell", json!({"command": command})));
+    }
+    items.push(done(StopReason::ToolUse));
+    Step::Stream(items)
+}
+
+impl Fixture {
+    /// Waits for the `n`th permission prompt and returns its id and detail.
+    async fn prompt(&self, n: usize) -> (uuid::Uuid, String, Vec<String>) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let prompts: Vec<_> = self
+                .events()
+                .await
+                .into_iter()
+                .filter_map(|e| match e {
+                    SessionEvent::PermissionRequested {
+                        id,
+                        detail,
+                        suggestions,
+                        ..
+                    } => Some((id, detail, suggestions)),
+                    _ => None,
+                })
+                .collect();
+            if let Some(prompt) = prompts.into_iter().nth(n) {
+                return prompt;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "no prompt came");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    fn results(events: &[SessionEvent]) -> Vec<(String, bool, String)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                } => Some((
+                    tool_use_id.clone(),
+                    *is_error,
+                    match &content[0] {
+                        Block::Text { text, .. } => text.clone(),
+                        _ => String::new(),
+                    },
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn calls_that_need_approval_wait_for_an_answer() {
+    let f = gated(PermissionMode::Ask, &[], &[], &[]).await;
+    let mut items = shell_call("a", "cargo build");
+    items.push(done(StopReason::ToolUse));
+    f.model.push(Step::Stream(items));
+    f.model.push(answer("Built."));
+    f.send("build it", SendMode::Queue).await;
+
+    let (id, detail, suggestions) = f.prompt(0).await;
+    assert_eq!(detail, "cargo build");
+    assert_eq!(suggestions, ["Bash(cargo build *)"]);
+    assert_eq!(f.state().await, SessionState::WaitingForApproval);
+
+    f.agents
+        .answer(f.session, id, PermissionAnswer::Allow { remember: None })
+        .unwrap();
+    let events = f.turns_ended(1).await;
+    assert_eq!(
+        Fixture::results(&events),
+        [("a".into(), false, "ran \"cargo build\"".into())]
+    );
+    assert!(events.contains(&SessionEvent::PermissionAnswered {
+        id,
+        answer: PermissionAnswer::Allow { remember: None }
+    }));
+    // The first answer won; another is refused.
+    assert!(
+        f.agents
+            .answer(f.session, id, PermissionAnswer::Deny { message: None })
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn allowed_and_read_only_calls_run_without_asking() {
+    let f = gated(PermissionMode::Ask, &["Bash(cargo test *)"], &[], &[]).await;
+    f.model.push(shell_calls(&[
+        ("a", "cargo test -p x"),
+        ("b", "git status && ls -la"),
+    ]));
+    f.model.push(answer("ok"));
+    f.send("check", SendMode::Queue).await;
+    let events = f.turns_ended(1).await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, SessionEvent::PermissionRequested { .. }))
+    );
+    assert!(Fixture::results(&events).iter().all(|(_, error, _)| !error));
+}
+
+#[tokio::test]
+async fn deny_rules_refuse_without_asking() {
+    let f = gated(PermissionMode::AllowAll, &[], &[], &["Bash(rm -rf *)"]).await;
+    f.model.push(shell_calls(&[("a", "echo $(rm -rf /)")]));
+    f.model.push(answer("I won't."));
+    f.send("clean up", SendMode::Queue).await;
+    let events = f.turns_ended(1).await;
+    let results = Fixture::results(&events);
+    assert!(results[0].1);
+    assert!(
+        results[0].2.starts_with("Permission denied:"),
+        "{results:?}"
+    );
+    assert_eq!(f.model.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn always_allow_remembers_the_rule() {
+    let f = gated(PermissionMode::Ask, &[], &[], &[]).await;
+    f.model.push(shell_calls(&[("a", "npm test")]));
+    f.model
+        .push(shell_calls(&[("b", "npm test -- --watch=false")]));
+    f.model.push(answer("Passing."));
+    f.send("test", SendMode::Queue).await;
+    let (id, _, suggestions) = f.prompt(0).await;
+    assert_eq!(suggestions, ["Bash(npm test *)"]);
+    let remember = Remember {
+        rules: vec!["Bash(npm test *)".into()],
+        scope: GrantScope::Project,
+    };
+    f.agents
+        .answer(
+            f.session,
+            id,
+            PermissionAnswer::Allow {
+                remember: Some(remember.clone()),
+            },
+        )
+        .unwrap();
+    let events = f.turns_ended(1).await;
+    // The second call matched the new rule, so only one prompt was shown.
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, SessionEvent::PermissionRequested { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(*f.gate.remembered.lock().unwrap(), vec![remember]);
+}
+
+#[tokio::test]
+async fn declining_with_a_message_lets_the_agent_continue() {
+    let f = gated(PermissionMode::Ask, &[], &[], &[]).await;
+    f.model.push(shell_calls(&[("a", "rm build.log")]));
+    f.model.push(answer("Keeping it."));
+    f.send("tidy", SendMode::Queue).await;
+    let (id, ..) = f.prompt(0).await;
+    f.agents
+        .answer(
+            f.session,
+            id,
+            PermissionAnswer::Deny {
+                message: Some("keep the log".into()),
+            },
+        )
+        .unwrap();
+    let events = f.turns_ended(1).await;
+    let results = Fixture::results(&events);
+    assert!(results[0].1);
+    assert!(
+        results[0].2.ends_with("They said: keep the log"),
+        "{results:?}"
+    );
+    assert_eq!(f.model.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn declining_without_a_message_stops_the_turn() {
+    let f = gated(PermissionMode::Ask, &[], &[], &[]).await;
+    f.model.push(shell_calls(&[
+        ("a", "git status"),
+        ("b", "make deploy"),
+        ("c", "make clean"),
+    ]));
+    f.send("ship it", SendMode::Queue).await;
+    let (id, detail, _) = f.prompt(0).await;
+    assert_eq!(detail, "make deploy");
+    f.agents
+        .answer(f.session, id, PermissionAnswer::Deny { message: None })
+        .unwrap();
+
+    let events = f.turns_ended(1).await;
+    assert_eq!(outcomes(&events), [TurnOutcome::Done]);
+    let results = Fixture::results(&events);
+    // The declined call says to stop; the rest of the batch didn't run, including the
+    // already-allowed one.
+    let by_id = |id: &str| results.iter().find(|r| r.0 == id).unwrap().clone();
+    assert!(by_id("b").2.contains("Stop here"));
+    assert!(by_id("a").2.starts_with("Not run"));
+    assert!(by_id("c").2.starts_with("Not run"));
+    assert_eq!(f.model.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn interrupting_while_waiting_answers_the_calls_and_drops_the_prompt() {
+    let f = gated(PermissionMode::Ask, &[], &[], &[]).await;
+    f.model
+        .push(shell_calls(&[("a", "make"), ("b", "make install")]));
+    f.send("go", SendMode::Queue).await;
+    let (id, ..) = f.prompt(0).await;
+    f.agents.interrupt(f.session);
+    let events = f.turns_ended(1).await;
+    assert_eq!(outcomes(&events), [TurnOutcome::Interrupted]);
+    let results = Fixture::results(&events);
+    assert_eq!(results.len(), 2);
+    assert!(
+        results
+            .iter()
+            .all(|(_, error, text)| *error && text.contains("interrupted"))
+    );
+    assert_eq!(f.state().await, SessionState::Idle);
+    assert!(
+        f.agents
+            .answer(f.session, id, PermissionAnswer::Allow { remember: None })
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn read_only_mode_refuses_writes() {
+    let f = gated(PermissionMode::ReadOnly, &[], &[], &[]).await;
+    let mut items = tool_items(0, "w", "Writer", json!({"path": "notes.md"}));
+    items.extend(tool_items(
+        1,
+        "s",
+        "Shell",
+        json!({"command": "git log -3"}),
+    ));
+    items.push(done(StopReason::ToolUse));
+    f.model.push(Step::Stream(items));
+    f.model.push(answer("Read only."));
+    f.send("write notes", SendMode::Queue).await;
+    let events = f.turns_ended(1).await;
+    let results = Fixture::results(&events);
+    let by_id = |id: &str| results.iter().find(|r| r.0 == id).unwrap().clone();
+    assert!(by_id("w").1 && by_id("w").2.contains("read-only"));
+    assert!(!by_id("s").1);
+}
+
+#[tokio::test]
+async fn a_turn_waiting_for_approval_when_the_daemon_stopped_is_ended() {
+    let f = gated(PermissionMode::Ask, &[], &[], &[]).await;
+    for event in [
+        SessionEvent::TurnStarted {
+            model: "m".into(),
+            reasoning: None,
+        },
+        SessionEvent::ResponseStarted { model: "m".into() },
+        SessionEvent::BlockCompleted {
+            index: 0,
+            block: Block::ToolUse {
+                id: "t".into(),
+                name: "Shell".into(),
+                input: json!({"command": "make"}),
+                complete: true,
+                raw: None,
+            },
+        },
+        SessionEvent::ResponseCompleted {
+            stop: StopReason::ToolUse,
+            usage: Usage::default(),
+        },
+        SessionEvent::PermissionRequested {
+            id: uuid::Uuid::now_v7(),
+            tool_use_id: "t".into(),
+            tool: "Shell".into(),
+            detail: "make".into(),
+            reason: "run `make`".into(),
+            suggestions: vec![],
+        },
+    ] {
+        f.store.append(f.session, event).await.unwrap();
+    }
+    assert_eq!(f.state().await, SessionState::WaitingForApproval);
+    f.agents.recover().await.unwrap();
+    assert_eq!(f.state().await, SessionState::Idle);
+    let events = f.events().await;
+    assert_eq!(Fixture::results(&events)[0].0, "t");
+}
+
+#[tokio::test]
+async fn reads_outside_the_project_ask() {
+    let f = gated(PermissionMode::Ask, &[], &[], &[]).await;
+    let mut items = tool_items(0, "in", "Reader", json!({"path": "src/main.rs"}));
+    items.extend(tool_items(
+        1,
+        "out",
+        "Reader",
+        json!({"path": "/etc/hosts"}),
+    ));
+    items.push(done(StopReason::ToolUse));
+    f.model.push(Step::Stream(items));
+    f.model.push(answer("Read both."));
+    f.send("read", SendMode::Queue).await;
+    // Only the read outside the project asks.
+    let (id, detail, _) = f.prompt(0).await;
+    assert_eq!(detail, "/etc/hosts");
+    f.agents
+        .answer(f.session, id, PermissionAnswer::Allow { remember: None })
+        .unwrap();
+    let events = f.turns_ended(1).await;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, SessionEvent::PermissionRequested { .. }))
+            .count(),
+        1
+    );
+    assert!(Fixture::results(&events).iter().all(|(_, error, _)| !error));
 }

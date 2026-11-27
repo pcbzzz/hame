@@ -27,6 +27,7 @@ use harness_proto::session::{
 use rusqlite::Connection;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
+pub use read::Grant;
 pub use schema::SCHEMA_VERSION;
 pub use subscription::{Item, Subscription};
 pub use writer::Written;
@@ -174,6 +175,27 @@ impl Store {
     /// cancelled or delivered meanwhile.
     pub async fn deliver(&self, session: SessionId, id: InputId) -> Result<Written, StoreError> {
         self.write(|reply| writer::Command::Deliver { session, id, reply })
+            .await
+    }
+
+    /// Stores "don't ask again" grants (duplicates are ignored).
+    pub async fn add_grants(&self, grants: Vec<Grant>) -> Result<(), StoreError> {
+        let (reply, result) = oneshot::channel();
+        self.inner
+            .commands
+            .send(writer::Command::Grant { grants, reply })
+            .await
+            .map_err(|_| StoreError::Closed)?;
+        result.await.map_err(|_| StoreError::Closed)?
+    }
+
+    /// The grants for a session and its project and workspace folders.
+    pub async fn grants(
+        &self,
+        session: SessionId,
+        folders: Vec<String>,
+    ) -> Result<Vec<Grant>, StoreError> {
+        self.read(move |conn| read::grants(conn, session, &folders))
             .await
     }
 

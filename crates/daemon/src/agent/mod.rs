@@ -1,6 +1,7 @@
 //! The agent loop: one runner per active session, started when a message arrives and
 //! stopped once there's nothing left to do (docs/architecture/agent-loop.md).
 
+pub(crate) mod gate;
 mod history;
 mod live;
 pub(crate) mod models;
@@ -15,12 +16,14 @@ use std::sync::{Arc, Mutex};
 
 use harness_proto::message::{ErrorBody, ErrorCode, SendMode};
 use harness_proto::session::{
-    AbortReason, InboxItem, InputId, InputMode, SessionEvent, SessionId, SessionState, TurnOutcome,
+    AbortReason, InboxItem, InputId, InputMode, PermissionAnswer, PromptId, SessionEvent,
+    SessionId, SessionState, TurnOutcome,
 };
 use harness_store::{Store, StoreError};
 use tracing::{info, warn};
 use uuid::Uuid;
 
+use gate::Gate;
 pub(crate) use live::Live;
 use models::ModelSource;
 pub(crate) use runner::LoopOptions;
@@ -32,6 +35,7 @@ pub(crate) struct Agents {
     store: Store,
     models: Arc<dyn ModelSource>,
     tools: Tools,
+    gate: Arc<dyn Gate>,
     options: LoopOptions,
     sessions: Mutex<HashMap<SessionId, Slot>>,
 }
@@ -66,12 +70,14 @@ impl Agents {
         store: Store,
         models: Arc<dyn ModelSource>,
         tools: Tools,
+        gate: Arc<dyn Gate>,
         options: LoopOptions,
     ) -> Arc<Self> {
         Arc::new(Self {
             store,
             models,
             tools,
+            gate,
             options,
             sessions: Mutex::new(HashMap::new()),
         })
@@ -123,6 +129,24 @@ impl Agents {
         self.control(session).interrupt();
     }
 
+    /// Answers a permission prompt. The first answer wins; later ones, and answers to
+    /// prompts that are gone (the turn was interrupted), are refused.
+    pub(crate) fn answer(
+        &self,
+        session: SessionId,
+        id: PromptId,
+        answer: PermissionAnswer,
+    ) -> Result<(), ErrorBody> {
+        if self.control(session).answer(id, answer) {
+            Ok(())
+        } else {
+            Err(ErrorBody::new(
+                ErrorCode::InvalidParams,
+                format!("prompt {id} is no longer waiting for an answer"),
+            ))
+        }
+    }
+
     /// The session's live output.
     pub(crate) fn live(&self, session: SessionId) -> Arc<Live> {
         Arc::clone(&self.slots().entry(session).or_insert_with(Slot::new).live)
@@ -154,6 +178,7 @@ impl Agents {
             tools: self.tools.clone(),
             live: Arc::clone(&slot.live),
             control: Arc::clone(&slot.control),
+            gate: Arc::clone(&self.gate),
             options: self.options,
             seen_wakes: 0,
         };
@@ -185,7 +210,10 @@ impl Agents {
     /// interrupted. Waiting messages stay in the inbox.
     pub(crate) async fn recover(&self) -> Result<(), StoreError> {
         for info in self.store.list_sessions(true).await? {
-            if info.state != SessionState::Running {
+            if !matches!(
+                info.state,
+                SessionState::Running | SessionState::WaitingForApproval
+            ) {
                 continue;
             }
             let events = runner::all_events(&self.store, info.id).await?;

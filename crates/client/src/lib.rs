@@ -19,13 +19,15 @@ use harness_proto::handshake::{Hello, HelloReply, Rejected, Welcome};
 use harness_proto::message::{
     Call, ClientMessage, ConfigResult, CredentialAddParams, CredentialListResult, CredentialRef,
     CredentialResult, Done, ErrorBody, FolderRef, InputEditParams, InputRef, InputSendParams,
-    InputSendResult, InputSetModeParams, Outcome, ProjectListResult, ProjectResult, RequestId,
-    SendMode, ServerMessage, SessionCreateParams, SessionListParams, SessionListResult, SessionRef,
-    SessionRenameParams, SessionResult, SessionSubscribeParams, ShutdownResult, StatusResult,
-    WorkspaceListResult, decode_result,
+    InputSendResult, InputSetModeParams, Outcome, PermissionAnswerParams, ProjectListResult,
+    ProjectResult, RequestId, SendMode, ServerMessage, SessionCreateParams, SessionListParams,
+    SessionListResult, SessionRef, SessionRenameParams, SessionResult, SessionSubscribeParams,
+    ShutdownResult, StatusResult, WorkspaceListResult, decode_result,
 };
 use harness_proto::paths::Paths;
-use harness_proto::session::{InputId, InputMode, Seq, SessionId, SessionInfo, SubscriptionItem};
+use harness_proto::session::{
+    InputId, InputMode, PermissionAnswer, PromptId, Seq, SessionId, SessionInfo, SubscriptionItem,
+};
 use interprocess::local_socket::tokio::Stream;
 use serde::de::DeserializeOwned;
 use tokio::io::WriteHalf;
@@ -355,6 +357,24 @@ impl Client {
     pub async fn cancel_input(&self, session: SessionId, id: InputId) -> Result<(), ClientError> {
         let _: Done = self
             .call(Call::InputCancel(InputRef { session, id }))
+            .await?;
+        Ok(())
+    }
+
+    /// Answers a permission prompt. Fails if another client answered first or the turn
+    /// moved on.
+    pub async fn answer_permission(
+        &self,
+        session: SessionId,
+        id: PromptId,
+        answer: PermissionAnswer,
+    ) -> Result<(), ClientError> {
+        let _: Done = self
+            .call(Call::PermissionAnswer(PermissionAnswerParams {
+                session,
+                id,
+                answer,
+            }))
             .await?;
         Ok(())
     }

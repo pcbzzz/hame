@@ -1,0 +1,18 @@
+[package]
+name = "harness-permissions"
+description = "Permission decisions for harness tool calls: rules, shell command parsing, modes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+harness-proto.workspace = true
+ignore.workspace = true
+regex.workspace = true
+tree-sitter.workspace = true
+tree-sitter-bash.workspace = true
+tree-sitter-zsh.workspace = true
+
+[lints]
+workspace = true

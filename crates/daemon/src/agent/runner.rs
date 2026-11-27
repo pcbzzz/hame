@@ -5,29 +5,32 @@
 //! the response, run the tools it asks for, deliver steers) until the model ends its
 //! turn. The runner owns the conversation events; clients only change the inbox.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use harness_llm::{BlockKind, Event, LlmError, Request};
+use harness_llm::{BlockKind, Event, EventStream, LlmError, Request};
+use harness_permissions::Decision;
 use harness_proto::conversation::{Block, StopReason};
 use harness_proto::session::{
-    AbortReason, EventRecord, InputId, InputMode, LiveKind, LiveTool, SessionEvent, SessionId,
-    TurnOutcome,
+    AbortReason, EventRecord, InputId, InputMode, LiveKind, LiveTool, PermissionAnswer, PromptId,
+    SessionEvent, SessionId, TurnOutcome,
 };
 use harness_store::{Store, StoreError};
 use serde_json::Value;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
 use tracing::{debug, warn};
+use uuid::Uuid;
 
+use super::gate::Gate;
 use super::history::{self, INTERRUPTED_TOOL};
 use super::live::Live;
 use super::models::{ModelChoice, ModelSource};
-use super::tools::{ToolContext, ToolOutput, Tools};
+use super::tools::{Tool, ToolContext, ToolOutput, Tools};
 
 /// Limits for retries and continuations.
 #[derive(Debug, Clone, Copy)]
@@ -61,6 +64,9 @@ pub(crate) struct Control {
     wakes: AtomicU64,
     /// A message sent "now": delivered next, ahead of anything waiting.
     now: Mutex<Option<InputId>>,
+    /// Prompts waiting for an answer. The first answer takes the entry, so later ones
+    /// find nothing.
+    prompts: Mutex<HashMap<PromptId, oneshot::Sender<PermissionAnswer>>>,
 }
 
 impl Control {
@@ -69,7 +75,14 @@ impl Control {
             interrupt: watch::channel(0).0,
             wakes: AtomicU64::new(0),
             now: Mutex::new(None),
+            prompts: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Delivers an answer to a waiting prompt. False if nothing is waiting for it.
+    pub(crate) fn answer(&self, id: PromptId, answer: PermissionAnswer) -> bool {
+        let waiting = self.prompts.lock().expect("control poisoned").remove(&id);
+        waiting.is_some_and(|tx| tx.send(answer).is_ok())
     }
 
     pub(crate) fn interrupt(&self) {
@@ -98,12 +111,49 @@ impl Control {
     }
 }
 
+/// What the agent is told when a person declines a call.
+const DECLINED: &str =
+    "The user declined this tool call, so it wasn't run and nothing was changed.";
+const STOP: &str = "Stop here and wait for the user to say how to proceed.";
+const NOT_RUN: &str = "Not run: the user declined another tool call in this batch.";
+
+/// A permission prompt about to be shown.
+struct Prompt {
+    tool_use_id: String,
+    tool: String,
+    detail: String,
+    reason: String,
+    suggestions: Vec<String>,
+}
+
 /// How a turn ended, for deciding what to do next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum End {
     Done,
     Interrupted,
     Failed,
+}
+
+/// How reading one stream ended.
+enum Streamed {
+    Done {
+        stop: StopReason,
+        blocks: Vec<Block>,
+    },
+    Interrupted {
+        blocks: Vec<Block>,
+    },
+    Failed(LlmError),
+}
+
+/// How a batch of tool calls ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolsEnd {
+    /// Results recorded; the turn continues.
+    Continue,
+    Interrupted,
+    /// The user declined a call without saying what to do instead: the agent stops.
+    Stopped,
 }
 
 /// How one model response went.
@@ -127,6 +177,7 @@ pub(crate) struct Runner {
     pub tools: Tools,
     pub live: Arc<Live>,
     pub control: Arc<Control>,
+    pub gate: Arc<dyn Gate>,
     pub options: LoopOptions,
     /// The wake count when the runner last decided what to do.
     pub seen_wakes: u64,
@@ -222,12 +273,13 @@ impl Runner {
                 }
                 Responded::Failed(message) => return self.end(End::Failed, Some(message)).await,
                 Responded::Completed { stop, blocks } => match stop {
-                    StopReason::ToolUse => {
-                        if !self.run_tools(&blocks, &ctx, since).await? {
-                            return self.end(End::Interrupted, None).await;
+                    StopReason::ToolUse => match self.run_tools(&blocks, &ctx, since).await? {
+                        ToolsEnd::Continue => {
+                            self.deliver_steers().await?;
                         }
-                        self.deliver_steers().await?;
-                    }
+                        ToolsEnd::Interrupted => return self.end(End::Interrupted, None).await,
+                        ToolsEnd::Stopped => return self.end(End::Done, None).await,
+                    },
                     StopReason::EndTurn | StopReason::StopSequence | StopReason::Other { .. } => {
                         // A steer that arrived as the model finished continues the turn.
                         if self.deliver_steers().await? == 0 {
@@ -268,14 +320,14 @@ impl Runner {
     ) -> Result<Responded, StoreError> {
         let mut interrupt = self.control.interrupt.subscribe();
         let mut attempt = 0;
-        'attempts: loop {
+        loop {
             let started = tokio::select! {
                 started = choice.provider.stream(request) => started,
                 () = interrupted(&mut interrupt, since) => {
                     return Ok(Responded::Interrupted { calls: Vec::new() });
                 }
             };
-            let mut stream = match started {
+            let stream = match started {
                 Ok(stream) => stream,
                 Err(e) => {
                     if e.retryable() && attempt < self.options.max_retries {
@@ -295,83 +347,93 @@ impl Runner {
                 })
                 .await?;
             self.live.response_started(started);
-            let mut blocks = Vec::new();
-            loop {
-                let event = tokio::select! {
-                    event = stream.recv() => event,
-                    () = interrupted(&mut interrupt, since) => {
-                        // Dropping the stream cancels the request.
-                        drop(stream);
-                        return self.abort_interrupted(blocks).await;
-                    }
-                };
-                let error = match event {
-                    Some(Ok(Event::BlockStart { index, kind })) => {
-                        let (kind, tool) = match kind {
-                            BlockKind::Text => (LiveKind::Text, None),
-                            BlockKind::Reasoning => (LiveKind::Reasoning, None),
-                            BlockKind::ToolUse { id, name } => {
-                                (LiveKind::ToolInput, Some(LiveTool { id, name }))
-                            }
-                            BlockKind::Other(_) => continue,
-                        };
-                        self.live.block_started(index, kind, tool);
-                        continue;
-                    }
-                    Some(Ok(
-                        Event::TextDelta { index, text }
-                        | Event::ReasoningDelta { index, text }
-                        | Event::ToolInputDelta {
-                            index,
-                            partial_json: text,
-                        },
-                    )) => {
-                        self.live.delta(index, &text);
-                        continue;
-                    }
-                    Some(Ok(Event::BlockStop { index, block })) => {
-                        self.append(SessionEvent::BlockCompleted {
-                            index,
-                            block: block.clone(),
-                        })
-                        .await?;
-                        self.live.block_done(index);
-                        blocks.push(block);
-                        continue;
-                    }
-                    Some(Ok(Event::Done(completion))) => {
-                        self.append(SessionEvent::ResponseCompleted {
-                            stop: completion.stop.clone(),
-                            usage: completion.usage,
-                        })
-                        .await?;
-                        self.live.response_ended();
-                        return Ok(Responded::Completed {
-                            stop: completion.stop,
-                            blocks,
-                        });
-                    }
-                    Some(Ok(Event::MessageStart { .. } | Event::Usage(_))) => continue,
-                    Some(Err(e)) => e,
-                    None => LlmError::new(
+            let error = match self.stream_response(stream, &mut interrupt, since).await? {
+                Streamed::Done { stop, blocks } => {
+                    return Ok(Responded::Completed { stop, blocks });
+                }
+                Streamed::Interrupted { blocks } => return self.abort_interrupted(blocks).await,
+                Streamed::Failed(error) => error,
+            };
+            // Failed mid-response: drop it from the conversation and maybe retry.
+            self.append(SessionEvent::ResponseAborted {
+                reason: AbortReason::Error,
+            })
+            .await?;
+            self.live.response_ended();
+            if error.retryable() && attempt < self.options.max_retries {
+                attempt += 1;
+                if !self.back_off(attempt, &error, since).await {
+                    return Ok(Responded::Interrupted { calls: Vec::new() });
+                }
+                continue;
+            }
+            return Ok(Responded::Failed(error.message));
+        }
+    }
+
+    /// Reads one response's stream to its end, storing blocks as they complete and sending
+    /// deltas live.
+    async fn stream_response(
+        &self,
+        mut stream: EventStream,
+        interrupt: &mut watch::Receiver<u64>,
+        since: u64,
+    ) -> Result<Streamed, StoreError> {
+        let mut blocks = Vec::new();
+        loop {
+            let event = tokio::select! {
+                event = stream.recv() => event,
+                () = interrupted(interrupt, since) => return Ok(Streamed::Interrupted { blocks }),
+            };
+            match event {
+                Some(Ok(Event::BlockStart { index, kind })) => {
+                    let (kind, tool) = match kind {
+                        BlockKind::Text => (LiveKind::Text, None),
+                        BlockKind::Reasoning => (LiveKind::Reasoning, None),
+                        BlockKind::ToolUse { id, name } => {
+                            (LiveKind::ToolInput, Some(LiveTool { id, name }))
+                        }
+                        BlockKind::Other(_) => continue,
+                    };
+                    self.live.block_started(index, kind, tool);
+                }
+                Some(Ok(
+                    Event::TextDelta { index, text }
+                    | Event::ReasoningDelta { index, text }
+                    | Event::ToolInputDelta {
+                        index,
+                        partial_json: text,
+                    },
+                )) => self.live.delta(index, &text),
+                Some(Ok(Event::BlockStop { index, block })) => {
+                    self.append(SessionEvent::BlockCompleted {
+                        index,
+                        block: block.clone(),
+                    })
+                    .await?;
+                    self.live.block_done(index);
+                    blocks.push(block);
+                }
+                Some(Ok(Event::Done(completion))) => {
+                    self.append(SessionEvent::ResponseCompleted {
+                        stop: completion.stop.clone(),
+                        usage: completion.usage,
+                    })
+                    .await?;
+                    self.live.response_ended();
+                    return Ok(Streamed::Done {
+                        stop: completion.stop,
+                        blocks,
+                    });
+                }
+                Some(Ok(Event::MessageStart { .. } | Event::Usage(_))) => {}
+                Some(Err(e)) => return Ok(Streamed::Failed(e)),
+                None => {
+                    return Ok(Streamed::Failed(LlmError::new(
                         harness_llm::ErrorKind::Network,
                         "the response stream ended early",
-                    ),
-                };
-                // Failed mid-response: drop it from the conversation and maybe retry.
-                self.append(SessionEvent::ResponseAborted {
-                    reason: AbortReason::Error,
-                })
-                .await?;
-                self.live.response_ended();
-                if error.retryable() && attempt < self.options.max_retries {
-                    attempt += 1;
-                    if !self.back_off(attempt, &error, since).await {
-                        return Ok(Responded::Interrupted { calls: Vec::new() });
-                    }
-                    continue 'attempts;
+                    )));
                 }
-                return Ok(Responded::Failed(error.message));
             }
         }
     }
@@ -418,56 +480,149 @@ impl Runner {
         }
     }
 
-    /// Runs a response's tool calls in parallel and records each result. Returns false if
-    /// interrupted, after recording an "interrupted" result for each call still running.
+    /// Checks each of a response's tool calls (asking a person when needed, one prompt at
+    /// a time, in order), then runs the allowed ones in parallel and records every result.
     async fn run_tools(
         &self,
         blocks: &[Block],
         ctx: &ToolContext,
         since: u64,
-    ) -> Result<bool, StoreError> {
-        let mut running = JoinSet::new();
-        let mut calls = HashMap::new();
-        for block in blocks {
-            let Block::ToolUse {
+    ) -> Result<ToolsEnd, StoreError> {
+        let working_dir = ctx.working_dir.display().to_string();
+        let mut approved = Vec::new();
+        let mut stopped = false;
+        let calls = blocks.iter().filter_map(|b| match b {
+            Block::ToolUse {
                 id,
                 name,
                 input,
                 complete,
                 ..
-            } = block
-            else {
+            } => Some((id, name, input, *complete)),
+            _ => None,
+        });
+        let mut unchecked: Vec<String> = calls.clone().map(|(id, ..)| id.clone()).collect();
+        for (id, name, input, complete) in calls {
+            unchecked.retain(|other| other != id);
+            if stopped {
+                self.tool_result(id.clone(), ToolOutput::error(NOT_RUN))
+                    .await?;
                 continue;
-            };
-            let output = match (self.tools.get(name), complete) {
-                (_, false) => ToolOutput::error("The tool input was incomplete, so it wasn't run."),
-                (None, true) => ToolOutput::error(format!("There's no tool named `{name}`.")),
-                (Some(tool), true) => {
-                    let (input, ctx): (Value, _) = (input.clone(), ctx.clone());
-                    let handle = running.spawn(async move { tool.run(input, ctx).await });
-                    calls.insert(handle.id(), id.clone());
+            }
+            let tool = match (self.tools.get(name), complete) {
+                (_, false) => {
+                    let output =
+                        ToolOutput::error("The tool input was incomplete, so it wasn't run.");
+                    self.tool_result(id.clone(), output).await?;
                     continue;
                 }
+                (None, true) => {
+                    let output = ToolOutput::error(format!("There's no tool named `{name}`."));
+                    self.tool_result(id.clone(), output).await?;
+                    continue;
+                }
+                (Some(tool), true) => tool,
             };
-            self.tool_result(id.clone(), output).await?;
+            let access = tool.access(input, ctx);
+            match self
+                .gate
+                .check(self.session, &working_dir, name, &access)
+                .await
+            {
+                Decision::Allow => approved.push((id.clone(), tool, input.clone())),
+                Decision::Deny { reason } => {
+                    let output = ToolOutput::error(format!("Permission denied: {reason}."));
+                    self.tool_result(id.clone(), output).await?;
+                }
+                Decision::Ask {
+                    reason,
+                    suggestions,
+                } => {
+                    let prompt = Prompt {
+                        tool_use_id: id.clone(),
+                        tool: name.clone(),
+                        detail: access.detail(input),
+                        reason,
+                        suggestions,
+                    };
+                    match self.ask(prompt, since).await? {
+                        None => {
+                            // Interrupted while waiting: nothing in this batch runs.
+                            let pending = std::iter::once(id.clone())
+                                .chain(unchecked)
+                                .chain(approved.into_iter().map(|(id, ..)| id));
+                            for id in pending {
+                                self.interrupted_result(id).await?;
+                            }
+                            return Ok(ToolsEnd::Interrupted);
+                        }
+                        Some(PermissionAnswer::Allow { remember }) => {
+                            if let Some(remember) = &remember
+                                && let Err(e) = self
+                                    .gate
+                                    .remember(self.session, &working_dir, remember)
+                                    .await
+                            {
+                                warn!(session = %self.session, error = %e, "couldn't store a grant");
+                            }
+                            approved.push((id.clone(), tool, input.clone()));
+                        }
+                        Some(PermissionAnswer::Deny {
+                            message: Some(message),
+                        }) => {
+                            let output =
+                                ToolOutput::error(format!("{DECLINED} They said: {message}"));
+                            self.tool_result(id.clone(), output).await?;
+                        }
+                        Some(PermissionAnswer::Deny { message: None }) => {
+                            let output = ToolOutput::error(format!("{DECLINED} {STOP}"));
+                            self.tool_result(id.clone(), output).await?;
+                            stopped = true;
+                        }
+                    }
+                }
+            }
         }
+        if stopped {
+            // Nothing runs after the user said no without saying what to do instead.
+            for (id, ..) in approved {
+                self.tool_result(id, ToolOutput::error(NOT_RUN)).await?;
+            }
+            return Ok(ToolsEnd::Stopped);
+        }
+        self.run_approved(approved, ctx, since).await
+    }
 
+    /// Runs approved calls in parallel and records each result. On an interrupt, the
+    /// calls still running are stopped and get an "interrupted" result.
+    async fn run_approved(
+        &self,
+        approved: Vec<(String, Arc<dyn Tool>, Value)>,
+        ctx: &ToolContext,
+        since: u64,
+    ) -> Result<ToolsEnd, StoreError> {
+        let mut running = JoinSet::new();
+        let mut calls = HashMap::new();
+        for (id, tool, input) in approved {
+            let ctx = ctx.clone();
+            let handle = running.spawn(async move { tool.run(input, ctx).await });
+            calls.insert(handle.id(), id);
+        }
         let mut interrupt = self.control.interrupt.subscribe();
-        let mut pending: HashSet<String> = calls.values().cloned().collect();
         loop {
             let joined = tokio::select! {
                 joined = running.join_next_with_id() => joined,
                 () = interrupted(&mut interrupt, since) => {
                     // Dropping the futures stops the tools.
                     running.abort_all();
-                    for id in pending {
+                    for id in calls.into_values() {
                         self.interrupted_result(id).await?;
                     }
-                    return Ok(false);
+                    return Ok(ToolsEnd::Interrupted);
                 }
             };
             let (task, output) = match joined {
-                None => return Ok(true),
+                None => return Ok(ToolsEnd::Continue),
                 Some(Ok((task, output))) => (task, output),
                 Some(Err(e)) => (
                     e.id(),
@@ -475,10 +630,54 @@ impl Runner {
                 ),
             };
             if let Some(id) = calls.remove(&task) {
-                pending.remove(&id);
                 self.tool_result(id, output).await?;
             }
         }
+    }
+
+    /// Asks a person about a call and waits for the answer. `None` if the turn is
+    /// interrupted first.
+    async fn ask(
+        &self,
+        prompt: Prompt,
+        since: u64,
+    ) -> Result<Option<PermissionAnswer>, StoreError> {
+        let id = Uuid::now_v7();
+        let (tx, rx) = oneshot::channel();
+        // Registered before the request is visible, so no answer can arrive unheard.
+        self.control
+            .prompts
+            .lock()
+            .expect("control poisoned")
+            .insert(id, tx);
+        self.append(SessionEvent::PermissionRequested {
+            id,
+            tool_use_id: prompt.tool_use_id,
+            tool: prompt.tool,
+            detail: prompt.detail,
+            reason: prompt.reason,
+            suggestions: prompt.suggestions,
+        })
+        .await?;
+        let mut interrupt = self.control.interrupt.subscribe();
+        let answer = tokio::select! {
+            answer = rx => answer.ok(),
+            () = interrupted(&mut interrupt, since) => None,
+        };
+        let Some(answer) = answer else {
+            self.control
+                .prompts
+                .lock()
+                .expect("control poisoned")
+                .remove(&id);
+            return Ok(None);
+        };
+        self.append(SessionEvent::PermissionAnswered {
+            id,
+            answer: answer.clone(),
+        })
+        .await?;
+        Ok(Some(answer))
     }
 
     /// Delivers every waiting steer, in order. Returns how many were delivered.

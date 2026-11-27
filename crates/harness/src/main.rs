@@ -1,5 +1,5 @@
-//! The `harness` command. With no arguments it will open the TUI (not built yet);
-//! subcommands are the CLI, and `harness daemon` runs the daemon itself.
+//! The `harness` command: subcommands are the CLI, and `harness daemon` runs the daemon
+//! itself.
 
 mod credential;
 

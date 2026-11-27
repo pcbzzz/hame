@@ -92,8 +92,19 @@ pub(crate) async fn serve(
         }
     });
 
+    serve_requests(&mut reader, &registry, out).await;
+    exit_task.abort();
+    let _ = writer_task.await;
+}
+
+/// Answers requests until the client goes away.
+async fn serve_requests(
+    reader: &mut tokio::io::ReadHalf<Stream>,
+    registry: &Arc<Registry>,
+    out: mpsc::Sender<Message>,
+) {
     loop {
-        let request: Request = match frame::read(&mut reader).await {
+        let request: Request = match frame::read(reader).await {
             Ok(request) => request,
             Err(FrameError::Closed) => break,
             Err(e) => {
@@ -123,7 +134,4 @@ pub(crate) async fn serve(
             break;
         }
     }
-    exit_task.abort();
-    drop(out);
-    let _ = writer_task.await;
 }

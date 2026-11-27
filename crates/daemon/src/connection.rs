@@ -88,7 +88,7 @@ pub(crate) async fn serve(stream: Stream, shared: Arc<Shared>) {
         }
     });
 
-    let (in_tx, mut in_rx) = mpsc::channel::<ClientMessage>(64);
+    let (in_tx, in_rx) = mpsc::channel::<ClientMessage>(64);
     let reader_task = tokio::spawn(async move {
         loop {
             match frame::read::<_, ClientMessage>(&mut reader).await {
@@ -113,6 +113,14 @@ pub(crate) async fn serve(stream: Stream, shared: Arc<Shared>) {
         // This handler serves the local socket; remote transports will pass false.
         local: true,
     });
+    serve_requests(ctx, in_rx).await;
+    reader_task.abort();
+    let _ = writer_task.await;
+}
+
+/// Runs requests until the client goes away, then stops the ones still running (dropping
+/// their streams).
+async fn serve_requests(ctx: Arc<RequestContext>, mut in_rx: mpsc::Receiver<ClientMessage>) {
     let mut running: HashMap<RequestId, oneshot::Sender<()>> = HashMap::new();
     let mut tasks: JoinSet<RequestId> = JoinSet::new();
     loop {
@@ -150,11 +158,7 @@ pub(crate) async fn serve(stream: Stream, shared: Arc<Shared>) {
         }
     }
 
-    // The client is gone: stop its requests (dropping streams), then let the writer finish.
     tasks.shutdown().await;
-    reader_task.abort();
-    drop(ctx);
-    let _ = writer_task.await;
 }
 
 struct RequestContext {
@@ -371,6 +375,11 @@ async fn handle(
             .await
             .map(|_| to_result(&Done {}))
             .map_err(store_error),
+        Call::PermissionAnswer(params) => ctx
+            .shared
+            .agents
+            .answer(params.session, params.id, params.answer)
+            .map(|()| to_result(&Done {})),
         Call::InputCancel(params) => store
             .append(
                 params.session,

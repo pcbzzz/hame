@@ -68,6 +68,18 @@ const MIGRATIONS: &[&str] = &[
 
     CREATE INDEX inbox_by_session ON inbox (session, position);
     ",
+    // 5: "don't ask again" grants from permission prompts: allow rules for a session,
+    // project or workspace (the key is the session id or the folder).
+    r"
+    CREATE TABLE grants (
+        id         INTEGER PRIMARY KEY,
+        scope      TEXT    NOT NULL,
+        key        TEXT    NOT NULL,
+        rule       TEXT    NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE (scope, key, rule)
+    ) STRICT;
+    ",
 ];
 
 /// The schema version this build writes.

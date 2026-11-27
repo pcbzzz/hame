@@ -224,7 +224,7 @@ Permission requests and answers are session events. They go to every connected c
 **Answers**, like Claude Code's prompt:
 
 - **Yes**, once.
-- **Yes, and don't ask again** for a suggested rule, with a scope: this session, this project or this workspace (stored in the daemon). For a command the rule is its first two words plus ` *` (`npm test *`), or the exact command when that doesn't fit (a shell or wrapper first, an odd second word); one rule per part that needed approval, at most five. Offered only when the prompt can show everything the rule would allow.
+- **Yes, and don't ask again** for a suggested rule, with a scope: this session, this project or this workspace (stored in the daemon's `grants` table and added to the allow rules where they apply). For a command the rule is its first two words plus ` *` (`npm test *`), or the exact command when that doesn't fit (a shell or wrapper first, an odd second word); one rule per part that needed approval, at most five. Offered only when the prompt can show everything the rule would allow.
 - **No**, optionally with a message. Without one, the agent is told the user declined and to stop and wait, and the turn ends; with one, the message goes back as the reason and the agent continues.
 
 **What the agent gets back** when a call isn't run: which rule denied it, or that the user declined (and that nothing was written), in our own wording.

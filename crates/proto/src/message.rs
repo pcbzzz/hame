@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::config::{ProjectInfo, Resolution, WorkspaceInfo};
 use crate::credential::{CredentialId, CredentialInfo, Secret};
-use crate::session::{InputId, InputMode, Seq, SessionId, SessionInfo};
+use crate::session::{InputId, InputMode, PermissionAnswer, PromptId, Seq, SessionId, SessionInfo};
 
 /// A message from client to daemon.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -158,6 +158,15 @@ pub enum Call {
     InputSetMode(InputSetModeParams),
     /// `input.cancel`: remove a waiting message.
     InputCancel(InputRef),
+    /// `permission.answer`: allow or decline a tool call waiting for approval.
+    PermissionAnswer(PermissionAnswerParams),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionAnswerParams {
+    pub session: SessionId,
+    pub id: PromptId,
+    pub answer: PermissionAnswer,
 }
 
 /// How a sent message is delivered (docs/architecture/agent-loop.md).
@@ -285,6 +294,7 @@ impl Call {
     pub const INPUT_EDIT: &str = "input.edit";
     pub const INPUT_SET_MODE: &str = "input.set_mode";
     pub const INPUT_CANCEL: &str = "input.cancel";
+    pub const PERMISSION_ANSWER: &str = "permission.answer";
 
     pub fn method(&self) -> &'static str {
         match self {
@@ -313,6 +323,7 @@ impl Call {
             Call::InputEdit(_) => Self::INPUT_EDIT,
             Call::InputSetMode(_) => Self::INPUT_SET_MODE,
             Call::InputCancel(_) => Self::INPUT_CANCEL,
+            Call::PermissionAnswer(_) => Self::PERMISSION_ANSWER,
         }
     }
 
@@ -339,6 +350,7 @@ impl Call {
             Call::InputEdit(p) => serde_json::to_value(p),
             Call::InputSetMode(p) => serde_json::to_value(p),
             Call::InputCancel(p) => serde_json::to_value(p),
+            Call::PermissionAnswer(p) => serde_json::to_value(p),
             Call::SessionSubscribe(p) => serde_json::to_value(p),
             Call::CredentialAdd(p) => serde_json::to_value(p),
             Call::CredentialRemove(p) | Call::CredentialSetDefault(p) => serde_json::to_value(p),
@@ -394,6 +406,7 @@ impl Call {
             Self::INPUT_EDIT => Call::InputEdit(params(request)?),
             Self::INPUT_SET_MODE => Call::InputSetMode(params(request)?),
             Self::INPUT_CANCEL => Call::InputCancel(params(request)?),
+            Self::PERMISSION_ANSWER => Call::PermissionAnswer(params(request)?),
             other => {
                 return Err(ErrorBody::new(
                     ErrorCode::UnknownMethod,

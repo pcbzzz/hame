@@ -46,6 +46,11 @@ pub(crate) enum Command {
         reply: Reply,
     },
     Credential(crate::credentials::Command),
+    /// Stores grants; replies when they're committed.
+    Grant {
+        grants: Vec<crate::read::Grant>,
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
     Project(crate::projects::Command),
 }
 
@@ -63,6 +68,10 @@ pub(crate) fn run(
             }
             Command::Project(command) => {
                 crate::projects::apply(&mut conn, command);
+                continue;
+            }
+            Command::Grant { grants, reply } => {
+                let _ = reply.send(add_grants(&mut conn, &grants));
                 continue;
             }
             Command::CreateSession {
@@ -216,6 +225,10 @@ fn append(
             };
             set_state(&tx, id, state)?;
         }
+        SessionEvent::PermissionRequested { .. } => {
+            set_state(&tx, id, SessionState::WaitingForApproval)?;
+        }
+        SessionEvent::PermissionAnswered { .. } => set_state(&tx, id, SessionState::Running)?,
         SessionEvent::ResponseStarted { .. }
         | SessionEvent::BlockCompleted { .. }
         | SessionEvent::ResponseCompleted { .. }
@@ -276,6 +289,23 @@ fn waiting(
     )
     .optional()?
     .ok_or(StoreError::InputNotWaiting(item))
+}
+
+fn add_grants(conn: &mut Connection, grants: &[crate::read::Grant]) -> Result<(), StoreError> {
+    let tx = conn.transaction()?;
+    for grant in grants {
+        tx.execute(
+            "INSERT OR IGNORE INTO grants (scope, key, rule, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                crate::read::scope_str(grant.scope),
+                grant.key,
+                grant.rule,
+                now_ms()
+            ],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 fn set_state(tx: &Transaction<'_>, id: SessionId, state: SessionState) -> Result<(), StoreError> {

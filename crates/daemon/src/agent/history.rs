@@ -139,6 +139,8 @@ impl Builder {
             | SessionEvent::InputEdited { .. }
             | SessionEvent::InputModeChanged { .. }
             | SessionEvent::InputCancelled { .. }
+            | SessionEvent::PermissionRequested { .. }
+            | SessionEvent::PermissionAnswered { .. }
             | SessionEvent::Unknown => {}
         }
     }

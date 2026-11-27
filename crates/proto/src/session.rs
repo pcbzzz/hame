@@ -16,6 +16,8 @@ pub type EventId = Uuid;
 pub type Seq = u64;
 /// An inbox item.
 pub type InputId = Uuid;
+/// A permission prompt.
+pub type PromptId = Uuid;
 
 /// Whether the agent is working, derived from turn events.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +28,8 @@ pub enum SessionState {
     Idle,
     /// A turn is running: the model is streaming or tools are running.
     Running,
+    /// A tool call is waiting for a person to allow or decline it.
+    WaitingForApproval,
     /// The last turn failed; sending a message tries again.
     Error,
 }
@@ -46,6 +50,38 @@ pub struct InboxItem {
     pub id: InputId,
     pub text: String,
     pub mode: InputMode,
+}
+
+/// Where a "don't ask again" grant applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrantScope {
+    Session,
+    Project,
+    Workspace,
+}
+
+/// A person's answer to a permission prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PermissionAnswer {
+    /// Run it. With `remember`, also allow these rules from now on, in that scope.
+    Allow {
+        #[serde(default)]
+        remember: Option<Remember>,
+    },
+    /// Don't run it. Without a message the agent stops and waits; with one, the message
+    /// is passed on and the agent continues.
+    Deny {
+        #[serde(default)]
+        message: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Remember {
+    pub rules: Vec<String>,
+    pub scope: GrantScope,
 }
 
 /// Why a response stopped before it finished.
@@ -151,6 +187,22 @@ pub enum SessionEvent {
     },
     #[serde(rename = "turn.ended")]
     TurnEnded { outcome: TurnOutcome },
+    /// A tool call needs a person's approval. `detail` is what it would do (the command,
+    /// the path), `reason` why it's asking, `suggestions` rules that would allow it.
+    #[serde(rename = "permission.requested")]
+    PermissionRequested {
+        id: PromptId,
+        tool_use_id: String,
+        tool: String,
+        detail: String,
+        reason: String,
+        suggestions: Vec<String>,
+    },
+    #[serde(rename = "permission.answered")]
+    PermissionAnswered {
+        id: PromptId,
+        answer: PermissionAnswer,
+    },
     /// An event type from a newer daemon that this build doesn't know.
     #[serde(other)]
     Unknown,
@@ -207,6 +259,8 @@ impl SessionEvent {
             SessionEvent::ResponseAborted { .. } => "response.aborted",
             SessionEvent::ToolResult { .. } => "tool.result",
             SessionEvent::TurnEnded { .. } => "turn.ended",
+            SessionEvent::PermissionRequested { .. } => "permission.requested",
+            SessionEvent::PermissionAnswered { .. } => "permission.answered",
             SessionEvent::Unknown => return None,
         })
     }
@@ -214,10 +268,24 @@ impl SessionEvent {
     /// The current schema version of each known type.
     pub fn current_version(kind: &str) -> Option<u32> {
         match kind {
-            "session.created" | "session.renamed" | "session.archived" | "session.unarchived"
-            | "input.added" | "input.edited" | "input.mode_changed" | "input.cancelled"
-            | "input.delivered" | "turn.started" | "response.started" | "block.completed"
-            | "response.completed" | "response.aborted" | "tool.result" | "turn.ended" => Some(1),
+            "session.created"
+            | "session.renamed"
+            | "session.archived"
+            | "session.unarchived"
+            | "input.added"
+            | "input.edited"
+            | "input.mode_changed"
+            | "input.cancelled"
+            | "input.delivered"
+            | "turn.started"
+            | "response.started"
+            | "block.completed"
+            | "response.completed"
+            | "response.aborted"
+            | "tool.result"
+            | "turn.ended"
+            | "permission.requested"
+            | "permission.answered" => Some(1),
             _ => None,
         }
     }
@@ -414,6 +482,23 @@ mod tests {
             SessionEvent::TurnEnded {
                 outcome: TurnOutcome::Failed {
                     message: "no credential".into(),
+                },
+            },
+            SessionEvent::PermissionRequested {
+                id: Uuid::nil(),
+                tool_use_id: "t".into(),
+                tool: "Bash".into(),
+                detail: "cargo build".into(),
+                reason: "run `cargo build`".into(),
+                suggestions: vec!["Bash(cargo build *)".into()],
+            },
+            SessionEvent::PermissionAnswered {
+                id: Uuid::nil(),
+                answer: PermissionAnswer::Allow {
+                    remember: Some(Remember {
+                        rules: vec!["Bash(cargo build *)".into()],
+                        scope: GrantScope::Project,
+                    }),
                 },
             },
         ] {

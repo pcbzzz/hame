@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 harness-config.workspace = true
 harness-llm.workspace = true
+harness-permissions.workspace = true
 harness-platform.workspace = true
 harness-proto.workspace = true
 harness-store.workspace = true
