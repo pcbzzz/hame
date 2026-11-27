@@ -244,3 +244,12 @@ On startup the partial response is recorded as aborted, open tool calls get an "
 ### D74. Tools load on demand, like Claude Code
 Core tools are loaded upfront; other built-ins and every MCP tool are deferred: the model sees their names and loads them with a ToolSearch tool we run ourselves, sent to Anthropic as `defer_loading` definitions and `tool_reference` results. Tools appearing or going away mid-session are added or removed with system messages, so the cached prefix never changes. See [tools.md](architecture/tools.md).
 **Why:** MCP servers can bring hundreds of tools; loading them all wastes context and makes the model choose worse. Claude Code and Codex both moved from a size threshold to always deferring, so behavior doesn't depend on how many tools are installed.
+
+### D75. Built-in tools match Claude Code's current tools
+Names, input schemas, limits and result shapes follow Claude Code (checked against its binary); descriptions and messages are our own wording. See [tools.md](architecture/tools.md).
+**Why:** models are trained on these tools, so matching them gets the best behavior for free.
+
+### D76. Permission rules use Claude Code's syntax and matching
+Bash wildcards with a word boundary, gitignore-style paths with `//`, `~/` and `/` anchors, shell commands parsed with the login shell's tree-sitter grammar (bash or zsh) and checked part by part, a fixed read-only command list and protected paths. See [tools.md](architecture/tools.md).
+**Why:** a syntax people already know, and its edge cases have been worked through in a heavily used product.
+

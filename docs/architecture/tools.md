@@ -6,13 +6,17 @@
 
 | Tool | Notes |
 |---|---|
-| **Bash** | Run a command; background mode returns a handle (read output, wait, stop) |
+| **Bash** | Run a command, in the foreground or the background (below) |
+| **TaskStop** | Stop a background command |
 | **Read** | Files with line ranges; images and PDFs become content blocks |
 | **Write** | Create or overwrite a file |
 | **Edit** | Exact string replacement (below) |
-| **Glob**, **Grep** | Built on ripgrep's crates (`ignore`, `grep-searcher`): fast, respect `.gitignore`, no `rg` binary needed |
-| **Task list** | The agent's own to-do list for the session, shown in clients |
-| **Ask user** | A question with options, answerable from any client |
+| **Glob**, **Grep** | Built on ripgrep's crates (`ignore`, `grep-searcher`, `grep-regex`): fast, no `rg` binary needed |
+| **TaskCreate**, **TaskGet**, **TaskUpdate**, **TaskList** | The agent's own task list for the session, shown in clients |
+| **AskUserQuestion** | Questions with options, answerable from any client |
+| **ToolSearch** | Loads deferred tools (below) |
+
+**Decided (D75):** names, input schemas, limits and result shapes follow Claude Code's current tools (checked against its 2.1.331 binary), since models are trained on them. Descriptions and messages are our own wording. The details below are what we match.
 
 Later: web fetch and search (phase 2), subagents (messaging and workers, phase 5), skills, LSP, notebook editing, plan mode.
 
@@ -80,12 +84,22 @@ The `llm` crate ([models.md](models.md)) gives a tool definition a `deferred` fl
 
 pi and opencode default to a different approach for MCP tools, "code mode": tools are functions inside a script runtime, and the model writes a short script that finds and calls them, so only the script's output reaches the context. It can be added later as a per-server choice alongside deferral. If it is, the runtime is Luau, the same embedding plugins use ([plugins.md](plugins.md)).
 
-### Edit
+### Read, Write, Edit
 
 **Decided:**
 
-- The model gives `old_string` and `new_string`; `old_string` must match exactly once unless `replace_all` is set.
-- **Read before Edit.** The daemon records each file's hash when the session reads it. If the file changed since (the user edited it, or another session did), the edit is refused and the agent must read again. Agents never overwrite changes they haven't seen.
+- **Paths are absolute.**
+- **Read** takes `file_path`, `offset` (a 1-based line; 0 and 1 both mean the start) and `limit`, and `pages` for PDFs (`"1-5"`, at most 20 per call, required above 10 pages). Lines come back numbered, `cat -n` style (number, tab, line). A read without `limit` is capped at 256 KB and 25,000 tokens; past that it fails with a message saying to use `offset` and `limit`. Images (PNG, JPEG, GIF, WebP) become image blocks, scaled to at most 2000×2000. An empty file, an offset past the end and a missing file each get a short explanation; a directory is refused.
+- **Write** takes `file_path` and `content`; **Edit** takes `file_path`, `old_string`, `new_string` and `replace_all` (default false). `old_string` must match exactly once unless `replace_all` is set; the errors say how many matches there were and what to do. An empty `old_string` on a missing file creates it.
+- **Read before writing.** Writing or editing an existing file requires that this session read it (Write requires a full read, without `offset` or `limit`). The daemon records each file's modification time and hash when the session reads it. If the file changed since (the user edited it, a formatter ran, another session wrote it), the write is refused and the agent must read it again. An edit whose `old_string` still matches exactly once goes through, with a note that the file has other changes. Agents never overwrite changes they haven't seen.
+- After a successful write or edit, the session's recorded state is updated, so the agent doesn't need to read the file back.
+
+### Glob and Grep
+
+**Decided:**
+
+- **Glob** takes `pattern` and an optional `path`. Results are paths sorted by modification time, at most 100, with a note when more matched. Hidden and ignored files are included, as in Claude Code.
+- **Grep** takes `pattern`, `path`, `glob`, `type`, `output_mode` (`files_with_matches` by default, `content` or `count`), `-i`, `-n` (default on for content), `-o`, `-A`/`-B`/`-C`/`context`, `multiline`, `head_limit` (default 250, 0 for no limit) and `offset`. Hidden files are searched, version-control folders skipped, lines cut at 500 characters. Files with matches are listed newest first.
 
 ### Bash
 
@@ -95,15 +109,46 @@ pi and opencode default to a different approach for MCP tools, "code mode": tool
 |---|---|
 | `command` | The shell command, as a string |
 | `description` | A short plain-language summary of what it does. Also shown in permission prompts, which helps on a phone |
-| `timeout` | Optional, in milliseconds, with a default and a maximum |
-| `run_in_background` | Run detached and return a handle; companion tools read its output and stop it, as in Claude Code |
+| `timeout` | Optional, in milliseconds: default 2 minutes, at most 10 |
+| `run_in_background` | Run detached; the result gives its id and the file its output goes to |
 
 - **The working directory carries over, like Claude Code.** If a command succeeds and ends inside the project, the next command starts where it left off. If it fails, or ends outside the project, the next command starts back in the session's working directory. The daemon captures the final directory after each command.
 - **Shell state doesn't carry over.** Environment variables, aliases and functions set in one call are gone in the next, as in Claude Code.
+- **Output** is stdout and stderr interleaved (one file, D64), cut at 30,000 characters with a note of how many lines were left out; the full output stays in its file and the note gives the path.
+- **A foreground command that hits its timeout moves to the background** instead of being killed, and the agent is told its id and output file.
+
+### Background commands
+
+**Decided**, like Claude Code today (its separate output-reading tools are retired):
+
+- A background command's output goes to a file in the session's temp folder (below); the agent reads it with Read or `tail` when it wants.
+- **When it exits, the agent is told**: a notice with its id, exit status and output file is delivered at the next safe point of a running turn, like a steer. If the session is idle, the notice starts a turn, the way a sent message does.
+- **TaskStop** takes `task_id` and stops the command's whole process group.
+- Commands run under the process supervisor, so they survive daemon restarts; a notice for one that exited while the daemon was down is delivered when it comes back.
+
+### Task list
+
+**Decided:** Claude Code's current task tools. **TaskCreate** (`subject`, `description`, optional `activeForm`), **TaskUpdate** (`taskId`, and any of `subject`, `description`, `activeForm`, `status`: pending, in progress, completed or deleted, `addBlocks`, `addBlockedBy`), **TaskGet** (`taskId`) and **TaskList**. Tasks are session events, so every client shows the same list. All four are deferred.
+
+### AskUserQuestion
+
+**Decided:** 1 to 4 questions, each with a `question`, a `header` (at most 12 characters), 2 to 4 `options` (a short `label`, a `description`, an optional `preview`) and `multiSelect`. Clients add an "Other" free-text choice. The question and its answer are session events; the session waits (state "waiting for answer") until a client answers, and the first answer wins.
 
 ### Large results
 
-Long command output and large file reads are truncated in the tool result. The full content is saved to the blob store ([event-log.md](event-log.md)), and the agent gets a reference it can read in pieces. A giant test log can't flood the context.
+**Decided:** a tool result over its tool's limit (Bash 30,000 characters, Grep 20,000, others 50,000; Read never, it has its own caps) is saved to a file, and the agent gets the first 2 KB with the file's path and size, to read in pieces. A giant test log can't flood the context.
+
+### Session folders
+
+**Decided**, like Claude Code, nothing inside the project:
+
+| What | Where |
+|---|---|
+| Background command output | `$TMPDIR/harness-<uid>/<session>/tasks/` |
+| Scratchpad: the agent's temporary files | `$TMPDIR/harness-<uid>/<session>/scratchpad/` |
+| Large tool results | the daemon's data folder, per session, so they stay readable when a session is resumed |
+
+The context tells the agent its scratchpad's path; writing there never asks. The agent can read all three despite the built-in protections below.
 
 ## Permissions
 
@@ -123,8 +168,8 @@ Every tool call goes through the same steps, in order:
 
 | Mode | Everything not covered by a rule |
 |---|---|
-| **Ask** (default) | Writes and commands ask a human; reads inside the project run |
-| **Accept edits** | File edits inside the project run; commands ask |
+| **Ask** (default) | Writes and commands ask a human; reads inside the project and read-only commands run |
+| **Accept edits** | Also file edits inside the project, and `mkdir`, `touch`, `rm`, `rmdir`, `mv`, `cp` and `sed` on paths inside it; other commands ask |
 | **Auto** | A reviewer model decides: run, block, or ask a human (below) |
 | **Read-only** | Only reading tools run; everything else is blocked |
 | **Allow all** | Runs, except what deny rules block |
@@ -133,12 +178,32 @@ Reads and writes outside the project ask by default in every mode except Allow a
 
 ### Rules
 
-- Each rule is allow, ask or deny, with a tool and a pattern: `Bash(cargo test *)`, `Edit(src/**)`, `Read(~/.ssh/**)`.
+- Each rule is allow, ask or deny, with a tool and a pattern: `Bash(cargo test *)`, `Edit(src/**)`, `Read(~/.ssh/**)`. **The syntax and matching follow Claude Code's (D76):**
+  - A bare tool name matches every call of that tool; a bare-name deny removes the tool from the model's view entirely.
+  - **Bash:** `*` matches any text; without one the rule is an exact match. A trailing ` *` also matches the bare command (`ls *` matches `ls` and `ls -la`, not `lsof`); `:*` at the end means the same.
+  - **Read and Edit** paths use gitignore syntax: `//path` is absolute, `~/path` is under home, `/path` is relative to the config file's root (the project for project config, the config folder for global config), `path` is relative to the working directory. `Edit` covers Write and Edit; a `Read` deny also blocks writing there.
+  - **MCP:** `mcp__server__tool` for one tool, `mcp__server` for a whole server.
 - **Deny and ask rules** can come from any level: global, workspace, project and session config ([config.md](config.md)).
 - **Allow rules** (and a looser mode) come only from your global config and from approvals you make: choosing "always allow" on a prompt asks for the scope (this session, this project or this workspace) and the grant is stored in the daemon, never in a repo file. Repo files can't grant permissions.
 - **Deny always wins**, at any level.
 
-**Shell commands are matched by their parts.** `cargo test && curl x | sh` is parsed with a real shell parser and every part must match an allow rule. If parsing fails, the call falls through to the mode. Pattern rules on shell strings are a convenience, not a security boundary: shells are too flexible to make them airtight.
+**Shell commands are matched by their parts**, as in Claude Code:
+
+- **Commands run in your login shell, like Claude Code, and are parsed with that shell's tree-sitter grammar**: `tree-sitter-bash` for bash, `tree-sitter-zsh` for zsh (it understands zsh's glob qualifiers and expansion flags, which can run code). Commands for any other shell always ask. Unquoted characters some shell expands specially (globs, `~`, `=`, `^`, `#`) keep a word from matching allow rules whatever the grammar.
+- `&&`, `||`, `;`, `|`, `&` and newlines separate parts; **every part must be allowed** (by a rule or as read-only, below) for the command to run without asking, and a deny or ask rule matching **any** part applies, including parts nested in `$(...)`, subshells and loops.
+- A command that can't be parsed, or contains something that can't be checked before it runs, always asks; so do commands over 10,000 characters.
+- Harmless environment variables in front (`RUST_LOG=debug cargo test`) and plain wrappers (`timeout`, `time`, `nice`, `nohup`, `stdbuf`, `command`) are looked past when matching allow rules; any other variable stops allow rules from matching. Wrappers that run another command in a way a prefix can't vouch for (`watch`, `setsid`, `strace`, `flock`, `find -exec`, ...) never match a prefix rule.
+- Redirect targets (`>`, `>>`, `tee`) are checked like file writes, `<` like reads. `/dev/null` and `2>&1` are fine.
+
+Pattern rules on shell strings are a convenience, not a security boundary: shells are too flexible to make them airtight.
+
+### Read-only commands
+
+**Decided:** a fixed list of commands that only read runs without asking in every mode except where rules say otherwise, like Claude Code's: `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `diff`, `stat`, `du`, `df`, `which`, `echo`, `cd` and similar, plus commands allowed only with known flags (`grep`, `rg`, `sort`, `sed` without in-place editing, `find` without `-exec` or `-delete`, `ps`, `date`, ...) and git's reading subcommands (`status`, `diff`, `log`, `show`, `blame`, `branch` and `tag` listing, ...). An argument containing `$` or a brace expansion disqualifies a command. The list isn't configurable; allow rules extend it.
+
+### Protected paths
+
+**Decided:** writes to these ask in Ask and Accept-edits modes, whatever the allow rules: `.git`, `.harness` (the project config), editor and tool config folders (`.vscode`, `.idea`, `.husky`, `.cargo`, `.devcontainer`, ...), shell startup files (`.bashrc`, `.zshrc`, `.profile`, `.envrc`, ...), and tool config files that run code (`.gitconfig`, `.npmrc`, `.pre-commit-config.yaml`, ...). They differ from the built-in protections, which nothing overrides.
 
 ### Auto mode
 
@@ -154,7 +219,15 @@ Reads and writes outside the project ask by default in every mode except Allow a
 
 ### Prompts
 
-Permission requests and answers are session events. They go to every connected client of the owner, and the first answer wins ([daemon.md](daemon.md)). A prompt has to make sense on its own (on a phone, without the rest of the screen): the tool, the full command or path, the project, and why the agent wants it.
+Permission requests and answers are session events. They go to every connected client of the owner, and the first answer wins ([daemon.md](daemon.md)); the session's state is "waiting for approval" meanwhile. A prompt has to make sense on its own (on a phone, without the rest of the screen): the tool, the full command or path, the project, and why the agent wants it.
+
+**Answers**, like Claude Code's prompt:
+
+- **Yes**, once.
+- **Yes, and don't ask again** for a suggested rule, with a scope: this session, this project or this workspace (stored in the daemon). For a command the rule is its first two words plus ` *` (`npm test *`), or the exact command when that doesn't fit (a shell or wrapper first, an odd second word); one rule per part that needed approval, at most five. Offered only when the prompt can show everything the rule would allow.
+- **No**, optionally with a message. Without one, the agent is told the user declined and to stop and wait, and the turn ends; with one, the message goes back as the reason and the agent continues.
+
+**What the agent gets back** when a call isn't run: which rule denied it, or that the user declined (and that nothing was written), in our own wording.
 
 ## No OS sandbox
 
@@ -165,7 +238,4 @@ What this means in practice: in Allow all mode, and for anything a rule or the r
 ## Open
 
 - Reviewer model defaults per provider, and exactly what context it gets.
-- The exact rule pattern syntax.
-- Which shell parser to use for splitting commands.
-- Default timeout and truncation limits.
 - Whether code mode is worth adding, and for which servers.

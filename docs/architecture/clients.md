@@ -37,6 +37,8 @@ The shared client library:
 
 Build it first: it's the fastest way to exercise the daemon and protocol before any GUI exists.
 
+**Decided:** the file picker for @-mentions (fuzzy, typo-tolerant, recently used files first) runs in the daemon, on [fff](https://github.com/dmtrKovalenko/fff), and clients ask it through the protocol. Files live on the daemon's machine, so remote clients and the app get the same picker. The agent's own Glob and Grep stay on ripgrep's crates ([tools.md](tools.md)).
+
 ## Desktop GUI for Linux and Windows (Open, low priority)
 
 The Swift app covers macOS, so a Rust GUI would only serve Linux and Windows. That makes it the lowest-priority client, and the decision can wait.
