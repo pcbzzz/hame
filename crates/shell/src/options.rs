@@ -1,4 +1,4 @@
-//! Reading a wrapper's options with getopts, stopping at the first operand like GNU getopt's
+//! Wrapper option tables, read with getopts stopping at the first operand like GNU getopt's
 //! `+` mode, which is how `timeout`, `nice` and `stdbuf` read theirs.
 
 use getopts::{Matches, Options, ParsingStyle};
@@ -29,40 +29,24 @@ impl Opt {
     }
 }
 
-/// The options read, and where the operands start in the words read.
-pub(crate) struct Read {
-    matches: Matches,
-    pub operands: usize,
-}
+/// The options a wrapper accepts.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Spec(pub &'static [Opt]);
 
-impl Read {
-    /// Whether the option named `name` (its short or long name) was given.
-    pub(crate) fn has(&self, name: &str) -> bool {
-        self.matches.opt_present(name)
-    }
-
-    /// The last value given for `name`: later options override earlier ones.
-    pub(crate) fn value(&self, name: &str) -> Option<String> {
-        self.matches.opt_strs(name).pop()
-    }
-}
-
-/// Reads `spec`'s options from `args` (the words after the wrapper's name). `None` for an
-/// option not in `spec` or a missing value.
-pub(crate) fn read(spec: &[Opt], args: &[String]) -> Option<Read> {
-    let mut options = Options::new();
-    options.parsing_style(ParsingStyle::StopAtFirstFree);
-    for opt in spec {
-        if opt.takes_value {
-            options.optmulti(opt.short, opt.long, "", "");
-        } else {
-            options.optflagmulti(opt.short, opt.long, "");
+impl Spec {
+    /// Reads options from `args` (the words after the wrapper's name); the operands left are
+    /// in `free`. `None` for an option not in the table or a missing value.
+    pub(crate) fn parse(&self, args: &[String]) -> Option<Matches> {
+        let mut options = Options::new();
+        options.parsing_style(ParsingStyle::StopAtFirstFree);
+        for opt in self.0 {
+            if opt.takes_value {
+                options.optmulti(opt.short, opt.long, "", "");
+            } else {
+                options.optflagmulti(opt.short, opt.long, "");
+            }
         }
-    }
-    let matches = options.parse(args).ok()?;
 
-    Some(Read {
-        operands: args.len() - matches.free.len(),
-        matches,
-    })
+        options.parse(args).ok()
+    }
 }
