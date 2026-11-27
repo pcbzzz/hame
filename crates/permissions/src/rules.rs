@@ -3,13 +3,23 @@
 
 use std::path::{Path, PathBuf};
 
-use ignore::gitignore::GitignoreBuilder;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use regex::Regex;
+
+#[derive(Debug, thiserror::Error)]
+pub enum RuleError {
+    #[error("`{0}` is missing its closing parenthesis")]
+    Unclosed(String),
+    #[error("`{0}` doesn't start with a tool name")]
+    NoTool(String),
+    #[error("`{rule}` has an invalid pattern: {message}")]
+    Pattern { rule: String, message: String },
+}
 
 /// One parsed rule.
 #[derive(Debug, Clone)]
 pub struct Rule {
-    /// As written, for showing which rule decided.
+    /// As written, for saying which rule decided.
     pub text: String,
     pub tool: String,
     /// `None` for a bare tool name, which matches every call of the tool.
@@ -18,11 +28,11 @@ pub struct Rule {
 
 #[derive(Debug, Clone)]
 enum Spec {
-    /// A Bash command pattern.
     Command(Regex),
-    /// A Read or Edit path pattern, anchored at `base`.
-    Path { base: PathBuf, pattern: String },
-    /// Anything else (like `WebFetch(domain:...)`): matches nothing.
+    /// A gitignore pattern anchored at the matcher's root.
+    Path(Gitignore),
+    /// A spec for a tool without spec matching (like `WebFetch(domain:...)`): matches
+    /// nothing.
     Other,
 }
 
@@ -37,35 +47,40 @@ pub struct Anchors<'a> {
 }
 
 impl Rule {
-    pub fn parse(text: &str, anchors: &Anchors) -> Result<Rule, String> {
+    pub fn parse(text: &str, anchors: &Anchors) -> Result<Rule, RuleError> {
         let text = text.trim();
-        let (tool, spec) = match text.find('(') {
-            Some(open) => {
-                let spec = text[open + 1..]
+        let (tool, spec) = match text.split_once('(') {
+            Some((tool, rest)) => {
+                let spec = rest
                     .strip_suffix(')')
-                    .ok_or_else(|| format!("`{text}` is missing its closing parenthesis"))?;
-                (&text[..open], Some(spec))
+                    .ok_or_else(|| RuleError::Unclosed(text.to_string()))?;
+                (tool, Some(spec))
             }
             None => (text, None),
         };
-        if tool.is_empty()
-            || !tool
+        let named = !tool.is_empty()
+            && tool
                 .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '*'))
-        {
-            return Err(format!("`{text}` doesn't start with a tool name"));
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '*'));
+        if !named {
+            return Err(RuleError::NoTool(text.to_string()));
         }
+
+        let pattern_error = |message: String| RuleError::Pattern {
+            rule: text.to_string(),
+            message,
+        };
         let spec = match spec {
-            None | Some("*") | Some("") => None,
+            None | Some("*" | "") => None,
             Some(spec) => Some(match tool {
-                "Bash" => Spec::Command(command_pattern(spec)?),
+                "Bash" => Spec::command(spec).map_err(|e| pattern_error(e.to_string()))?,
                 "Read" | "Edit" | "Write" => {
-                    let (base, pattern) = path_pattern(spec, anchors);
-                    Spec::Path { base, pattern }
+                    Spec::path(spec, anchors).map_err(|e| pattern_error(e.to_string()))?
                 }
                 _ => Spec::Other,
             }),
         };
+
         Ok(Rule {
             text: text.to_string(),
             tool: tool.to_string(),
@@ -73,13 +88,13 @@ impl Rule {
         })
     }
 
-    /// Whether this rule covers a command (its effective words, joined by spaces).
+    /// Whether this rule covers a command (its words joined by spaces).
     pub fn matches_command(&self, command: &str) -> bool {
         self.tool == "Bash"
             && match &self.spec {
                 None => true,
                 Some(Spec::Command(re)) => re.is_match(command),
-                Some(_) => false,
+                Some(Spec::Path(_) | Spec::Other) => false,
             }
     }
 
@@ -88,8 +103,8 @@ impl Rule {
         self.tool == "Read" && self.matches_path(path)
     }
 
-    /// Whether this rule covers writing `path`. `Edit` and `Write` rules both cover every
-    /// way of writing a file; a `Read` deny also blocks writing (the caller checks that).
+    /// Whether this rule covers writing `path`: `Edit` and `Write` rules both cover every
+    /// way of writing a file.
     pub fn matches_write(&self, path: &Path) -> bool {
         matches!(self.tool.as_str(), "Edit" | "Write") && self.matches_path(path)
     }
@@ -97,17 +112,22 @@ impl Rule {
     fn matches_path(&self, path: &Path) -> bool {
         match &self.spec {
             None => true,
-            Some(Spec::Path { base, pattern }) => path_matches(base, pattern, path),
-            Some(_) => false,
+            // The matcher panics on paths outside its root.
+            Some(Spec::Path(matcher)) => {
+                path.starts_with(matcher.path())
+                    && matcher.matched_path_or_any_parents(path, false).is_ignore()
+            }
+            Some(Spec::Command(_) | Spec::Other) => false,
         }
     }
 
-    /// Whether this rule names a tool: exactly, or a whole MCP server (`mcp__server` or
-    /// `mcp__server__*`), or by a trailing `*`.
+    /// Whether this rule names a tool: exactly, by a trailing `*`, or as a whole MCP server
+    /// (`mcp__server`).
     pub fn matches_tool(&self, name: &str) -> bool {
         if self.spec.is_some() {
             return false;
         }
+
         let rule = self.tool.as_str();
         if rule == name || rule == "*" {
             return true;
@@ -115,19 +135,16 @@ impl Rule {
         if let Some(prefix) = rule.strip_suffix('*') {
             return name.starts_with(prefix);
         }
-        // `mcp__server` covers all of that server's tools.
+
         rule.starts_with("mcp__")
             && rule.matches("__").count() == 1
             && name
                 .strip_prefix(rule)
                 .is_some_and(|rest| rest.starts_with("__"))
     }
-}
 
-impl Rule {
     /// Whether this rule may allow `name`: a glob allowing MCP tools must name the server
-    /// (`mcp__github__*`), so `*` or `mcp__*` never allows every MCP tool at once. Deny and
-    /// ask globs have no such limit.
+    /// (`mcp__github__*`), so `*` or `mcp__*` never allows every MCP tool at once.
     pub fn may_allow_tool(&self, name: &str) -> bool {
         match self.tool.strip_suffix('*') {
             Some(prefix) if name.starts_with("mcp__") => prefix.matches("__").count() >= 2,
@@ -136,59 +153,50 @@ impl Rule {
     }
 }
 
-/// `*` matches any text; without one the rule is exact. A trailing ` *` (or legacy `:*`)
-/// also matches the bare command: `ls *` matches `ls` and `ls -la` but not `lsof`.
-fn command_pattern(spec: &str) -> Result<Regex, String> {
-    let spec = match spec.strip_suffix(":*") {
-        Some(base) => format!("{base} *"),
-        None => spec.to_string(),
-    };
-    let to_regex = |s: &str| {
-        s.split('*')
-            .map(regex::escape)
-            .collect::<Vec<_>>()
-            .join(".*")
-    };
-    let body = match spec.strip_suffix(" *") {
-        Some(base) => format!("{}(?: .*)?", to_regex(base)),
-        None => to_regex(&spec),
-    };
-    Regex::new(&format!("(?s)^{body}$")).map_err(|e| e.to_string())
-}
+impl Spec {
+    /// `*` matches any text; without one the rule is exact. A trailing ` *` (or legacy
+    /// `:*`) also matches the bare command: `ls *` matches `ls` and `ls -la`, not `lsof`.
+    fn command(spec: &str) -> Result<Spec, regex::Error> {
+        let spec = match spec.strip_suffix(":*") {
+            Some(base) => format!("{base} *"),
+            None => spec.to_string(),
+        };
+        let to_regex = |s: &str| {
+            s.split('*')
+                .map(regex::escape)
+                .collect::<Vec<_>>()
+                .join(".*")
+        };
+        let body = match spec.strip_suffix(" *") {
+            Some(base) => format!("{}(?: .*)?", to_regex(base)),
+            None => to_regex(&spec),
+        };
 
-/// Splits a path spec into the folder it's anchored at and a gitignore pattern:
-/// `//abs` from the filesystem root, `~/x` from home, `/x` from the config's root, and
-/// `x` or `./x` from the working directory.
-fn path_pattern(spec: &str, anchors: &Anchors) -> (PathBuf, String) {
-    if let Some(rest) = spec.strip_prefix("//") {
-        (PathBuf::from("/"), format!("/{rest}"))
-    } else if let Some(rest) = spec.strip_prefix("~/") {
-        (anchors.home.to_path_buf(), format!("/{rest}"))
-    } else if spec.starts_with('/') {
-        (anchors.root.to_path_buf(), spec.to_string())
-    } else {
-        let rest = spec.strip_prefix("./").unwrap_or(spec);
-        (anchors.cwd.to_path_buf(), rest.to_string())
+        Regex::new(&format!("(?s)^{body}$")).map(Spec::Command)
+    }
+
+    /// A gitignore pattern anchored by its prefix: `//abs` at the filesystem root, `~/x` at
+    /// home, `/x` at the config's root, and `x` or `./x` at the working directory.
+    fn path(spec: &str, anchors: &Anchors) -> Result<Spec, ignore::Error> {
+        let (base, pattern) = if let Some(rest) = spec.strip_prefix("//") {
+            (PathBuf::from("/"), format!("/{rest}"))
+        } else if let Some(rest) = spec.strip_prefix("~/") {
+            (anchors.home.to_path_buf(), format!("/{rest}"))
+        } else if spec.starts_with('/') {
+            (anchors.root.to_path_buf(), spec.to_string())
+        } else {
+            let rest = spec.strip_prefix("./").unwrap_or(spec);
+            (anchors.cwd.to_path_buf(), rest.to_string())
+        };
+
+        let mut builder = GitignoreBuilder::new(base);
+        builder.add_line(None, &pattern)?;
+        builder.build().map(Spec::Path)
     }
 }
 
-fn path_matches(base: &Path, pattern: &str, path: &Path) -> bool {
-    if !path.starts_with(base) {
-        return false;
-    }
-    let mut builder = GitignoreBuilder::new(base);
-    if builder.add_line(None, pattern).is_err() {
-        return false;
-    }
-    let Ok(matcher) = builder.build() else {
-        return false;
-    };
-    // A pattern naming a folder covers everything in it.
-    matcher.matched_path_or_any_parents(path, false).is_ignore()
-}
-
-/// The rules that apply to one call, by kind. Deny is checked first, then ask, then
-/// allow; the first match decides.
+/// The rules that apply to one call. Deny is checked first, then ask, then allow; the first
+/// match decides.
 #[derive(Debug, Clone, Default)]
 pub struct RuleSet {
     pub deny: Vec<Rule>,

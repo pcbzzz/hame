@@ -58,7 +58,7 @@ const PROTECTED_FILES: &[&str] = &[
 
 /// Whether writing to `path` should always ask. Names compare case-insensitively, since
 /// macOS and Windows filesystems usually don't care.
-pub fn protected(path: &Path) -> bool {
+pub(crate) fn protected(path: &Path) -> bool {
     let name_is = |name: &std::ffi::OsStr, list: &[&str]| {
         let name = name.to_string_lossy();
         list.iter().any(|p| p.eq_ignore_ascii_case(&name))
@@ -77,7 +77,7 @@ pub fn protected(path: &Path) -> bool {
 
 /// `path` made absolute against `cwd` (`~` against `home`), with `.` and `..` removed
 /// lexically. Symlinks aren't followed; tools that touch files canonicalize first.
-pub fn resolve(path: &str, cwd: &Path, home: &Path) -> PathBuf {
+pub(crate) fn resolve(path: &str, cwd: &Path, home: &Path) -> PathBuf {
     let joined = if let Some(rest) = path.strip_prefix("~/") {
         home.join(rest)
     } else if path == "~" {
@@ -100,15 +100,6 @@ pub fn normalize(path: &Path) -> PathBuf {
         }
     }
     out
-}
-
-/// Whether `path` is `dir` or inside it.
-pub fn inside(path: &Path, dir: &Path) -> bool {
-    path.starts_with(dir)
-}
-
-pub fn inside_any(path: &Path, dirs: &[PathBuf]) -> bool {
-    dirs.iter().any(|d| inside(path, d))
 }
 
 #[cfg(test)]
@@ -149,7 +140,7 @@ mod tests {
             resolve("~/.ssh/id", cwd, home),
             PathBuf::from("/home/me/.ssh/id")
         );
-        assert!(inside(&resolve("x/y", cwd, home), cwd));
-        assert!(!inside(&resolve("../app2", cwd, home), cwd));
+        assert!(resolve("x/y", cwd, home).starts_with(cwd));
+        assert!(!resolve("../app2", cwd, home).starts_with(cwd));
     }
 }

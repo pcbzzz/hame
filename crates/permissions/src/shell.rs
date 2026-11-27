@@ -2,14 +2,16 @@
 //! shell that will run them (docs/architecture/tools.md).
 //!
 //! Two views of a command:
-//! - **plain**: every part as literal words, only when the whole command is made of plain
-//!   commands joined by `&&`, `||`, `;` and `|`, with literal redirects and literal
-//!   variable assignments in front. Anything else (substitutions, expansions, globs,
-//!   control flow, backgrounding) means the command can't be vouched for, so allow rules
-//!   never apply to it. This follows the approach of Codex's shell parsing.
+//! - **plain**: every part as literal words, only when the whole command is plain commands
+//!   joined by `&&`, `||`, `;` and `|`, with literal redirects and literal variable
+//!   assignments in front. Anything else (substitutions, expansions, globs, control flow,
+//!   backgrounding) can't be vouched for, so allow rules never apply. This follows Codex's
+//!   approach.
 //! - **all**: the words of every command anywhere in it, however nested, with words that
-//!   aren't literal kept as written. Deny and ask rules match against these, so a
-//!   `rm` inside `$(...)` or a loop still counts.
+//!   aren't literal kept as written, so deny and ask rules still see an `rm` inside
+//!   `$(...)` or a loop.
+
+use std::path::Path;
 
 use tree_sitter::{Node, Parser};
 
@@ -22,103 +24,227 @@ pub enum Shell {
     Zsh,
 }
 
+/// One plain command: variable assignments in front, then its words.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct PlainPart {
+    pub env: Vec<(String, String)>,
+    pub words: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Redirect {
+    pub target: String,
+    /// True for `>`, `>>` and friends; false for `<`.
+    pub write: bool,
+}
+
+/// A command whose every word is literal.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Plain {
+    pub parts: Vec<PlainPart>,
+    /// Redirect targets, without `/dev/null` and descriptor copies like `2>&1`.
+    pub redirects: Vec<Redirect>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Parsed {
+    /// `None` when the command can't be vouched for.
+    pub plain: Option<Plain>,
+    /// The words of every command anywhere in the source, in order.
+    pub all: Vec<Vec<String>>,
+    /// Every redirect target anywhere in the source, as written.
+    pub all_redirects: Vec<Redirect>,
+}
+
 impl Shell {
-    /// The shell for a login shell path like `/bin/zsh`, if we can parse its commands.
-    /// `sh` is parsed as bash: the grammars agree on everything plain.
+    /// The shell for a login shell path like `/bin/zsh`, if we can parse its commands. `sh`
+    /// is parsed as bash: the grammars agree on everything plain.
     pub fn from_path(path: &str) -> Option<Shell> {
-        let name = path.rsplit('/').next().unwrap_or(path);
-        match name {
+        match Path::new(path).file_name()?.to_str()? {
             "bash" | "sh" => Some(Shell::Bash),
             "zsh" => Some(Shell::Zsh),
             _ => None,
         }
     }
 
-    fn language(self) -> tree_sitter::Language {
-        match self {
+    pub(crate) fn parse(self, src: &str) -> Parsed {
+        let language: tree_sitter::Language = match self {
             Shell::Bash => tree_sitter_bash::LANGUAGE.into(),
             Shell::Zsh => tree_sitter_zsh::LANGUAGE.into(),
-        }
-    }
-}
-
-/// One plain command: variable assignments in front, then its words.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct PlainPart {
-    pub env: Vec<(String, String)>,
-    pub words: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Redirect {
-    pub target: String,
-    /// True for `>`, `>>` and friends; false for `<`.
-    pub write: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Parsed {
-    /// Every part, when the whole command is plain; `None` when it can't be vouched for.
-    pub plain: Option<Vec<PlainPart>>,
-    /// Literal redirect targets of a plain command (`/dev/null` and `2>&1` left out).
-    pub redirects: Vec<Redirect>,
-    /// The words of every command anywhere in the source, in order.
-    pub all: Vec<Vec<String>>,
-    /// Every redirect target anywhere in the source, as written (unexpanded words kept as
-    /// spelled), for refusing writes to forbidden places even in commands that aren't
-    /// plain.
-    pub all_redirects: Vec<Redirect>,
-}
-
-pub fn parse(shell: Shell, src: &str) -> Parsed {
-    let mut parser = Parser::new();
-    if parser.set_language(&shell.language()).is_err() {
-        return Parsed::default();
-    }
-    let Some(tree) = parser.parse(src, None) else {
-        return Parsed::default();
-    };
-    let root = tree.root_node();
-    let mut parsed = Parsed {
-        all: all_commands(root, src),
-        all_redirects: all_redirects(root, src),
-        ..Parsed::default()
-    };
-    if src.len() <= MAX_COMMAND_LEN && !root.has_error() {
-        let mut walk = Plain {
-            src,
-            parts: Vec::new(),
-            redirects: Vec::new(),
         };
-        if walk.statements(root).is_some() && !walk.parts.is_empty() {
-            parsed.plain = Some(walk.parts);
-            parsed.redirects = walk.redirects;
+        let mut parser = Parser::new();
+        parser
+            .set_language(&language)
+            .expect("the grammars are built for this tree-sitter version");
+        let tree = parser
+            .parse(src, None)
+            .expect("parsing only stops early with a timeout or cancellation, and none is set");
+
+        let source = Source(src);
+        let root = tree.root_node();
+        let plain = (src.len() <= MAX_COMMAND_LEN && !root.has_error())
+            .then(|| Walk::plain(source, root))
+            .flatten();
+
+        Parsed {
+            plain,
+            all: source.commands(root),
+            all_redirects: source.redirects(root),
         }
     }
-    parsed
 }
 
-struct Plain<'a> {
-    src: &'a str,
-    parts: Vec<PlainPart>,
-    redirects: Vec<Redirect>,
+/// The text a tree was parsed from.
+#[derive(Clone, Copy)]
+struct Source<'a>(&'a str);
+
+impl<'a> Source<'a> {
+    fn text(self, node: Node) -> &'a str {
+        &self.0[node.byte_range()]
+    }
+
+    /// A word's value when its spelling is its value: no expansion, escapes or globbing in
+    /// any shell we parse for.
+    fn literal(self, node: Node) -> Option<String> {
+        match node.kind() {
+            "word" | "number" => {
+                let word = self.text(node);
+                let risky = node.named_child_count() > 0
+                    || word.starts_with('=')
+                    || word.contains([
+                        '{', '}', '*', '?', '[', ']', '\\', '~', '^', '#', '$', '`', '!',
+                    ]);
+
+                (!risky).then(|| word.to_string())
+            }
+            "raw_string" => {
+                let raw = self.text(node);
+                Some(raw.strip_prefix('\'')?.strip_suffix('\'')?.to_string())
+            }
+            "string" => {
+                let mut cursor = node.walk();
+                let only_text = node
+                    .named_children(&mut cursor)
+                    .all(|c| c.kind() == "string_content");
+                let inner = self.text(node).strip_prefix('"')?.strip_suffix('"')?;
+                // Escape removal still happens inside double quotes.
+                let escaped = inner.contains(['\\', '$', '`']);
+
+                (only_text && !escaped).then(|| inner.to_string())
+            }
+            "concatenation" => {
+                let mut out = String::new();
+                let mut cursor = node.walk();
+                for part in node.named_children(&mut cursor) {
+                    out.push_str(&self.literal(part)?);
+                }
+
+                (!out.is_empty()).then_some(out)
+            }
+            _ => None,
+        }
+    }
+
+    /// A word as rules see it: its literal value, or its spelling when it has none.
+    fn word(self, node: Node) -> String {
+        self.literal(node)
+            .unwrap_or_else(|| self.text(node).to_string())
+    }
+
+    /// The words of every `command` node, in source order.
+    fn commands(self, root: Node) -> Vec<Vec<String>> {
+        let mut found = Vec::new();
+        for node in descendants(root).filter(|n| n.kind() == "command") {
+            let mut words = Vec::new();
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                match child.kind() {
+                    "command_name" => {
+                        let name = child.named_child(0).expect("a command name wraps a word");
+                        words.push(self.word(name));
+                    }
+                    "variable_assignment" | "file_redirect" | "herestring_redirect" => {}
+                    _ if !words.is_empty() => words.push(self.word(child)),
+                    _ => {}
+                }
+            }
+            if !words.is_empty() {
+                found.push(words);
+            }
+        }
+
+        found
+    }
+
+    /// Every file redirect's target, in source order.
+    fn redirects(self, root: Node) -> Vec<Redirect> {
+        let mut found = Vec::new();
+        for node in descendants(root).filter(|n| n.kind() == "file_redirect") {
+            let mut write = true;
+            let mut target = None;
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                match child.kind() {
+                    "<" | "<&" => write = false,
+                    "file_descriptor" => {}
+                    _ if child.is_named() => target = Some(child),
+                    _ => {}
+                }
+            }
+            if let Some(target) = target.filter(|t| t.kind() != "number") {
+                found.push(Redirect {
+                    target: self.word(target),
+                    write,
+                });
+            }
+        }
+
+        found
+    }
 }
 
-impl Plain<'_> {
+/// `root` and every node below it, in source order.
+fn descendants(root: Node) -> impl Iterator<Item = Node> {
+    let mut stack = vec![root];
+    std::iter::from_fn(move || {
+        let node = stack.pop()?;
+        let mut cursor = node.walk();
+        let children: Vec<Node> = node.named_children(&mut cursor).collect();
+        stack.extend(children.into_iter().rev());
+        Some(node)
+    })
+}
+
+/// Walks a tree that may be plain, collecting its parts and redirects.
+struct Walk<'a> {
+    source: Source<'a>,
+    plain: Plain,
+}
+
+impl<'a> Walk<'a> {
+    fn plain(source: Source<'a>, root: Node) -> Option<Plain> {
+        let mut walk = Walk {
+            source,
+            plain: Plain::default(),
+        };
+        walk.statements(root)?;
+
+        (!walk.plain.parts.is_empty()).then_some(walk.plain)
+    }
+
     /// `program` and `list`: statements joined by `;`, `&&`, `||` or newlines.
     fn statements(&mut self, node: Node) -> Option<()> {
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
-            if child.is_named() {
-                match child.kind() {
-                    "comment" => {}
-                    _ => self.statement(child)?,
-                }
-            } else if !matches!(child.kind(), ";" | "&&" | "||" | "\n") {
+            match (child.is_named(), child.kind()) {
+                (true, "comment") => {}
+                (true, _) => self.statement(child)?,
+                (false, ";" | "&&" | "||" | "\n") => {}
                 // `&` (background), `;;` and anything else.
-                return None;
+                (false, _) => return None,
             }
         }
+
         Some(())
     }
 
@@ -128,18 +254,19 @@ impl Plain<'_> {
             "pipeline" => {
                 let mut cursor = node.walk();
                 for child in node.children(&mut cursor) {
-                    if child.is_named() {
-                        self.statement(child)?;
-                    } else if child.kind() != "|" {
-                        return None;
+                    match (child.is_named(), child.kind()) {
+                        (true, _) => self.statement(child)?,
+                        (false, "|") => {}
+                        (false, _) => return None,
                     }
                 }
+
                 Some(())
             }
             "redirected_statement" => {
-                let mut cursor = node.walk();
                 let mut body = None;
                 let mut redirects = Vec::new();
+                let mut cursor = node.walk();
                 for child in node.named_children(&mut cursor) {
                     match child.kind() {
                         "file_redirect" => redirects.push(child),
@@ -148,11 +275,12 @@ impl Plain<'_> {
                     }
                 }
                 // tree-sitter attaches a trailing redirect to a whole `a && b` list rather
-                // than its last command; only the targets matter here, so either is fine.
+                // than its last command; only the targets matter here.
                 self.statement(body?)?;
                 for redirect in redirects {
                     self.redirect(redirect)?;
                 }
+
                 Some(())
             }
             "command" => self.command(node),
@@ -171,180 +299,64 @@ impl Plain<'_> {
                 "variable_assignment" if part.words.is_empty() => {
                     part.env.push(self.assignment(child)?);
                 }
-                "command_name" => {
-                    let word = child.named_child(0)?;
-                    part.words.push(literal(word, self.src)?);
-                }
+                "command_name" => part.words.push(self.source.literal(child.named_child(0)?)?),
                 "file_redirect" => self.redirect(child)?,
-                _ if !part.words.is_empty() => part.words.push(literal(child, self.src)?),
+                _ if !part.words.is_empty() => part.words.push(self.source.literal(child)?),
                 _ => return None,
             }
         }
         if part.words.is_empty() {
             return None;
         }
-        self.parts.push(part);
+
+        self.plain.parts.push(part);
         Some(())
     }
 
     fn assignment(&self, node: Node) -> Option<(String, String)> {
-        let mut cursor = node.walk();
         let mut name = None;
         let mut value = String::new();
+        let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             match child.kind() {
-                "variable_name" => name = Some(text(child, self.src)?.to_string()),
+                "variable_name" => name = Some(self.source.text(child).to_string()),
                 "=" => {}
-                _ => value = literal(child, self.src)?,
+                _ => value = self.source.literal(child)?,
             }
         }
+
         Some((name?, value))
     }
 
     fn redirect(&mut self, node: Node) -> Option<()> {
-        let mut cursor = node.walk();
         let mut operator = None;
         let mut target = None;
+        let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             match child.kind() {
                 "file_descriptor" => {}
-                kind if !child.is_named() => operator = Some(kind.to_string()),
+                kind if !child.is_named() => operator = Some(kind),
                 _ => target = Some(child),
             }
         }
-        let operator = operator?;
-        let target = target?;
-        // Duplicating a descriptor (`2>&1`, `>&2`) touches no file.
-        if matches!(operator.as_str(), ">&" | "<&") && target.kind() == "number" {
+        let (operator, target) = (operator?, target?);
+
+        // Copying a descriptor (`2>&1`, `>&2`) touches no file.
+        if matches!(operator, ">&" | "<&") && target.kind() == "number" {
             return Some(());
         }
-        let write = match operator.as_str() {
+        let write = match operator {
             ">" | ">>" | ">|" | "&>" | "&>>" | ">&" => true,
             "<" => false,
             _ => return None,
         };
-        let target = literal(target, self.src)?;
+        let target = self.source.literal(target)?;
         if target != "/dev/null" {
-            self.redirects.push(Redirect { target, write });
+            self.plain.redirects.push(Redirect { target, write });
         }
+
         Some(())
     }
-}
-
-/// A word's value when its spelling is its value: no expansion, escapes or globbing in
-/// any shell we parse for.
-fn literal(node: Node, src: &str) -> Option<String> {
-    match node.kind() {
-        "word" | "number" => {
-            if node.named_child_count() > 0 {
-                return None;
-            }
-            let word = text(node, src)?;
-            let risky = word.starts_with('=')
-                || word.contains([
-                    '{', '}', '*', '?', '[', ']', '\\', '~', '^', '#', '$', '`', '!',
-                ]);
-            (!risky).then(|| word.to_string())
-        }
-        "raw_string" => {
-            let raw = text(node, src)?;
-            Some(raw.strip_prefix('\'')?.strip_suffix('\'')?.to_string())
-        }
-        "string" => {
-            let mut cursor = node.walk();
-            if node
-                .named_children(&mut cursor)
-                .any(|c| c.kind() != "string_content")
-            {
-                return None;
-            }
-            let inner = text(node, src)?.strip_prefix('"')?.strip_suffix('"')?;
-            // Escape removal still happens inside double quotes.
-            (!inner.contains(['\\', '$', '`'])).then(|| inner.to_string())
-        }
-        "concatenation" => {
-            let mut out = String::new();
-            let mut cursor = node.walk();
-            for part in node.named_children(&mut cursor) {
-                out.push_str(&literal(part, src)?);
-            }
-            (!out.is_empty()).then_some(out)
-        }
-        _ => None,
-    }
-}
-
-fn text<'s>(node: Node, src: &'s str) -> Option<&'s str> {
-    node.utf8_text(src.as_bytes()).ok()
-}
-
-/// The words of every `command` node, in source order. Words that aren't literal are kept
-/// as written, so `rm "$f"` is still `rm` followed by something.
-fn all_commands(root: Node, src: &str) -> Vec<Vec<String>> {
-    let mut found = Vec::new();
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
-        if node.kind() == "command" {
-            let mut words = Vec::new();
-            let mut cursor = node.walk();
-            let mut named = false;
-            for child in node.named_children(&mut cursor) {
-                let word = match child.kind() {
-                    "command_name" => {
-                        named = true;
-                        child.named_child(0).unwrap_or(child)
-                    }
-                    "variable_assignment" | "file_redirect" | "herestring_redirect" => continue,
-                    _ if named => child,
-                    _ => continue,
-                };
-                let spelled = text(word, src).unwrap_or_default();
-                words.push(literal(word, src).unwrap_or_else(|| spelled.to_string()));
-            }
-            if !words.is_empty() {
-                found.push((node.start_byte(), words));
-            }
-        }
-        let mut cursor = node.walk();
-        for child in node.named_children(&mut cursor) {
-            stack.push(child);
-        }
-    }
-    found.sort_by_key(|(start, _)| *start);
-    found.into_iter().map(|(_, words)| words).collect()
-}
-
-fn all_redirects(root: Node, src: &str) -> Vec<Redirect> {
-    let mut found = Vec::new();
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
-        if node.kind() == "file_redirect" {
-            let mut cursor = node.walk();
-            let mut write = true;
-            let mut target = None;
-            for child in node.children(&mut cursor) {
-                match child.kind() {
-                    "file_descriptor" => {}
-                    "<" | "<&" => write = false,
-                    _ if !child.is_named() => {}
-                    _ => target = Some(child),
-                }
-            }
-            if let Some(target) = target
-                && target.kind() != "number"
-            {
-                let spelled = text(target, src).unwrap_or_default();
-                let target = literal(target, src).unwrap_or_else(|| spelled.to_string());
-                found.push((node.start_byte(), Redirect { target, write }));
-            }
-        }
-        let mut cursor = node.walk();
-        for child in node.named_children(&mut cursor) {
-            stack.push(child);
-        }
-    }
-    found.sort_by_key(|(start, _)| *start);
-    found.into_iter().map(|(_, r)| r).collect()
 }
 
 #[cfg(test)]
@@ -352,9 +364,10 @@ mod tests {
     use super::*;
 
     fn plain(shell: Shell, src: &str) -> Option<Vec<Vec<String>>> {
-        parse(shell, src)
+        shell
+            .parse(src)
             .plain
-            .map(|parts| parts.into_iter().map(|p| p.words).collect())
+            .map(|plain| plain.parts.into_iter().map(|p| p.words).collect())
     }
 
     fn words(list: &[&[&str]]) -> Vec<Vec<String>> {
@@ -457,18 +470,17 @@ mod tests {
     #[test]
     fn assignments_and_redirects() {
         for shell in [Shell::Bash, Shell::Zsh] {
-            let parsed = parse(
-                shell,
-                "RUST_LOG=debug cargo test > out.txt 2>&1 && cat < in.txt 2>/dev/null",
-            );
-            let parts = parsed.plain.unwrap();
+            let plain = shell
+                .parse("RUST_LOG=debug cargo test > out.txt 2>&1 && cat < in.txt 2>/dev/null")
+                .plain
+                .unwrap();
             assert_eq!(
-                parts[0].env,
+                plain.parts[0].env,
                 vec![("RUST_LOG".to_string(), "debug".to_string())]
             );
-            assert_eq!(parts[0].words, ["cargo", "test"]);
+            assert_eq!(plain.parts[0].words, ["cargo", "test"]);
             assert_eq!(
-                parsed.redirects,
+                plain.redirects,
                 vec![
                     Redirect {
                         target: "out.txt".into(),
@@ -505,7 +517,7 @@ mod tests {
         ];
         for shell in [Shell::Bash, Shell::Zsh] {
             for (src, expected) in cases {
-                assert_eq!(parse(shell, src).all, words(expected), "{shell:?} {src:?}");
+                assert_eq!(shell.parse(src).all, words(expected), "{shell:?} {src:?}");
             }
         }
     }

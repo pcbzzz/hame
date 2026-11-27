@@ -1,20 +1,22 @@
-//! Deciding one call (docs/architecture/tools.md, "Order of checks"):
-//! built-in protections, then deny rules, ask rules, protected paths, allow rules, and
-//! finally the session's mode.
+//! Deciding one call (docs/architecture/tools.md, "Order of checks"): built-in
+//! protections, then deny rules, ask rules, protected paths, allow rules, and finally the
+//! session's mode.
 
 use std::path::{Path, PathBuf};
 
 use harness_proto::config::PermissionMode;
 
-use crate::commands;
-use crate::paths::{self, inside_any, protected};
+use crate::commands::Command;
+use crate::paths;
 use crate::rules::RuleSet;
-use crate::shell::{self, Shell};
+use crate::shell::Shell;
+
+/// Approval offers at most this many rules for one command.
+const MAX_SUGGESTIONS: usize = 5;
 
 /// What a tool call wants to do.
 #[derive(Debug, Clone, Copy)]
 pub enum Request<'a> {
-    /// Run a shell command.
     Command(&'a str),
     /// Read a file (absolute, normalized).
     Read(&'a Path),
@@ -25,36 +27,35 @@ pub enum Request<'a> {
         name: &'a str,
         /// False for tools that never need approval (the task list, ToolSearch).
         needs_approval: bool,
-        /// Whether it only reads (allowed in Read-only mode).
+        /// Whether it only reads (allowed in read-only mode).
         read_only: bool,
     },
 }
 
-/// Where and how the call happens.
+/// Where and how a call happens.
 #[derive(Debug, Clone)]
 pub struct Context<'a> {
     pub mode: PermissionMode,
-    pub cwd: &'a Path,
-    /// The folders the agent works in: the project and any added folders. Reads inside
-    /// run; Accept-edits writes inside run.
-    pub roots: &'a [PathBuf],
-    pub home: &'a Path,
-    /// The shell commands run in; `None` when it's one we can't parse.
-    pub shell: Option<Shell>,
     pub rules: &'a RuleSet,
-    /// Built-in protections: the daemon's own data. Never read or written, whatever the
-    /// rules or mode.
+    /// The shell commands run in; `None` for one we can't parse.
+    pub shell: Option<Shell>,
+
+    pub cwd: &'a Path,
+    pub home: &'a Path,
+    /// The folders the agent works in (the project and any added folders): reads inside
+    /// run, and Accept-edits writes inside run.
+    pub roots: &'a [PathBuf],
+    /// Harness's own data: never read or written, whatever the rules or mode.
     pub forbidden: &'a [PathBuf],
-    /// The session's own folders (scratchpad, command output, saved results): readable and
-    /// writable without asking, even if inside a forbidden folder.
+    /// The session's own folders: read and written without asking, even inside
+    /// `forbidden`.
     pub session_dirs: &'a [PathBuf],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     Allow,
-    /// A human decides. `reason` says why it's asking; `suggestions` are rules the user can
-    /// choose to add ("don't ask again"), at most five.
+    /// A person decides. `suggestions` are rules they can add so it isn't asked again.
     Ask {
         reason: String,
         suggestions: Vec<String>,
@@ -64,326 +65,351 @@ pub enum Decision {
     },
 }
 
-const MAX_SUGGESTIONS: usize = 5;
-
-pub fn decide(request: Request, ctx: &Context) -> Decision {
-    match request {
-        Request::Read(path) => read(path, ctx),
-        Request::Write(path) => write(path, ctx),
-        Request::Command(command) => run(command, ctx),
-        Request::Tool {
-            name,
-            needs_approval,
-            read_only,
-        } => tool(name, needs_approval, read_only, ctx),
-    }
-}
-
-fn deny(reason: impl Into<String>) -> Decision {
-    Decision::Deny {
-        reason: reason.into(),
-    }
-}
-
-fn ask(reason: impl Into<String>, suggestions: Vec<String>) -> Decision {
-    Decision::Ask {
-        reason: reason.into(),
-        suggestions,
-    }
-}
-
-fn forbidden(path: &Path, ctx: &Context) -> bool {
-    inside_any(path, ctx.forbidden) && !inside_any(path, ctx.session_dirs)
-}
-
-fn read(path: &Path, ctx: &Context) -> Decision {
-    if forbidden(path, ctx) {
-        return deny(format!(
-            "{} belongs to harness itself; agents can't read it",
-            path.display()
-        ));
-    }
-    if let Some(rule) = ctx.rules.deny.iter().find(|r| r.matches_read(path)) {
-        return deny(format!(
-            "reading {} is denied by `{}`",
-            path.display(),
-            rule.text
-        ));
-    }
-    if let Some(rule) = ctx.rules.ask.iter().find(|r| r.matches_read(path)) {
-        return ask(
-            format!("`{}` asks before reading this", rule.text),
-            Vec::new(),
-        );
-    }
-    if ctx.rules.allow.iter().any(|r| r.matches_read(path))
-        || inside_any(path, ctx.roots)
-        || inside_any(path, ctx.session_dirs)
-        || ctx.mode == PermissionMode::AllowAll
-    {
-        return Decision::Allow;
-    }
-    ask(
-        format!("{} is outside the project", path.display()),
-        vec![format!("Read(/{}/**)", parent_of(path).display())],
-    )
-}
-
-fn write(path: &Path, ctx: &Context) -> Decision {
-    if forbidden(path, ctx) {
-        return deny(format!(
-            "{} belongs to harness itself; agents can't change it",
-            path.display()
-        ));
-    }
-    if let Some(rule) = ctx
-        .rules
-        .deny
-        .iter()
-        .find(|r| r.matches_write(path) || r.matches_read(path))
-    {
-        return deny(format!(
-            "writing {} is denied by `{}`",
-            path.display(),
-            rule.text
-        ));
-    }
-    if let Some(rule) = ctx.rules.ask.iter().find(|r| r.matches_write(path)) {
-        return ask(
-            format!("`{}` asks before changing this", rule.text),
-            Vec::new(),
-        );
-    }
-    if inside_any(path, ctx.session_dirs) {
-        return Decision::Allow;
-    }
-    match ctx.mode {
-        PermissionMode::AllowAll => return Decision::Allow,
-        PermissionMode::ReadOnly => {
-            return deny("the session is in read-only mode");
+impl Decision {
+    fn deny(reason: impl Into<String>) -> Decision {
+        Decision::Deny {
+            reason: reason.into(),
         }
-        _ => {}
     }
-    if protected(path) {
-        return ask(
-            format!("{} configures tools or runs code", path.display()),
-            Vec::new(),
-        );
+
+    fn ask(reason: impl Into<String>, suggestions: Vec<String>) -> Decision {
+        Decision::Ask {
+            reason: reason.into(),
+            suggestions,
+        }
     }
-    if ctx.rules.allow.iter().any(|r| r.matches_write(path)) {
-        return Decision::Allow;
-    }
-    let in_project = inside_any(path, ctx.roots);
-    if ctx.mode == PermissionMode::AcceptEdits && in_project {
-        return Decision::Allow;
-    }
-    let reason = if in_project {
-        format!("change {}", path.display())
-    } else {
-        format!("{} is outside the project", path.display())
-    };
-    ask(
-        reason,
-        vec![format!("Edit(/{}/**)", parent_of(path).display())],
-    )
 }
 
-fn run(command: &str, ctx: &Context) -> Decision {
-    let Some(shell) = ctx.shell else {
-        return match ctx.mode {
-            PermissionMode::AllowAll => Decision::Allow,
-            PermissionMode::ReadOnly => deny("the session is in read-only mode"),
-            _ => ask(
-                "commands for this shell can't be checked before they run",
-                Vec::new(),
-            ),
-        };
-    };
-    let parsed = shell::parse(shell, command);
+impl Context<'_> {
+    pub fn decide(&self, request: Request) -> Decision {
+        match request {
+            Request::Read(path) => self.read(path),
+            Request::Write(path) => self.write(path),
+            Request::Command(command) => self.run(command),
+            Request::Tool {
+                name,
+                needs_approval,
+                read_only,
+            } => self.tool(name, needs_approval, read_only),
+        }
+    }
 
-    // Deny and ask rules match any command anywhere in it, including nested ones.
-    let mut asked_by = None;
-    for words in &parsed.all {
-        let candidates = match_forms(words);
-        for form in &candidates {
-            if let Some(rule) = ctx.rules.deny.iter().find(|r| r.matches_command(form)) {
-                return deny(format!("`{form}` is denied by `{}`", rule.text));
+    fn read(&self, path: &Path) -> Decision {
+        let rules = self.rules;
+        if self.forbidden(path) {
+            return Decision::deny(format!(
+                "{} belongs to harness itself; agents can't read it",
+                path.display()
+            ));
+        }
+        if let Some(rule) = rules.deny.iter().find(|r| r.matches_read(path)) {
+            return Decision::deny(format!(
+                "reading {} is denied by `{}`",
+                path.display(),
+                rule.text
+            ));
+        }
+        if let Some(rule) = rules.ask.iter().find(|r| r.matches_read(path)) {
+            return Decision::ask(
+                format!("`{}` asks before reading this", rule.text),
+                Vec::new(),
+            );
+        }
+
+        let allowed = rules.allow.iter().any(|r| r.matches_read(path))
+            || self.in_project(path)
+            || self.in_session(path)
+            || self.mode == PermissionMode::AllowAll;
+        if allowed {
+            return Decision::Allow;
+        }
+
+        Decision::ask(
+            format!("{} is outside the project", path.display()),
+            vec![format!(
+                "Read(/{}/**)",
+                path.parent().unwrap_or(path).display()
+            )],
+        )
+    }
+
+    fn write(&self, path: &Path) -> Decision {
+        let rules = self.rules;
+        if self.forbidden(path) {
+            return Decision::deny(format!(
+                "{} belongs to harness itself; agents can't change it",
+                path.display()
+            ));
+        }
+        // A `Read` deny also blocks writing.
+        if let Some(rule) = rules
+            .deny
+            .iter()
+            .find(|r| r.matches_write(path) || r.matches_read(path))
+        {
+            return Decision::deny(format!(
+                "writing {} is denied by `{}`",
+                path.display(),
+                rule.text
+            ));
+        }
+        if let Some(rule) = rules.ask.iter().find(|r| r.matches_write(path)) {
+            return Decision::ask(
+                format!("`{}` asks before changing this", rule.text),
+                Vec::new(),
+            );
+        }
+
+        if self.in_session(path) {
+            return Decision::Allow;
+        }
+        match self.mode {
+            PermissionMode::AllowAll => return Decision::Allow,
+            PermissionMode::ReadOnly => return Decision::deny("the session is in read-only mode"),
+            PermissionMode::Ask | PermissionMode::AcceptEdits | PermissionMode::Auto => {}
+        }
+        if paths::protected(path) {
+            return Decision::ask(
+                format!("{} configures tools or runs code", path.display()),
+                Vec::new(),
+            );
+        }
+        if rules.allow.iter().any(|r| r.matches_write(path)) {
+            return Decision::Allow;
+        }
+
+        let in_project = self.in_project(path);
+        if in_project && self.mode == PermissionMode::AcceptEdits {
+            return Decision::Allow;
+        }
+        let reason = if in_project {
+            format!("change {}", path.display())
+        } else {
+            format!("{} is outside the project", path.display())
+        };
+
+        Decision::ask(
+            reason,
+            vec![format!(
+                "Edit(/{}/**)",
+                path.parent().unwrap_or(path).display()
+            )],
+        )
+    }
+
+    fn run(&self, command: &str) -> Decision {
+        let Some(shell) = self.shell else {
+            return match self.mode {
+                PermissionMode::AllowAll => Decision::Allow,
+                PermissionMode::ReadOnly => Decision::deny("the session is in read-only mode"),
+                PermissionMode::Ask | PermissionMode::AcceptEdits | PermissionMode::Auto => {
+                    Decision::ask(
+                        "commands for this shell can't be checked before they run",
+                        Vec::new(),
+                    )
+                }
+            };
+        };
+        let parsed = shell.parse(command);
+
+        // Deny and ask rules match any command anywhere in it, however nested.
+        let mut asked_by = None;
+        for form in parsed.all.iter().flat_map(|words| Command::forms(words)) {
+            if let Some(rule) = self.rules.deny.iter().find(|r| r.matches_command(&form)) {
+                return Decision::deny(format!("`{form}` is denied by `{}`", rule.text));
             }
             if asked_by.is_none()
-                && let Some(rule) = ctx.rules.ask.iter().find(|r| r.matches_command(form))
+                && let Some(rule) = self.rules.ask.iter().find(|r| r.matches_command(&form))
             {
                 asked_by = Some(format!("`{}` asks before running `{form}`", rule.text));
             }
         }
-    }
-    for redirect in &parsed.all_redirects {
-        let target = paths::resolve(&redirect.target, ctx.cwd, ctx.home);
-        if forbidden(&target, ctx) {
-            return deny(format!("{} belongs to harness itself", target.display()));
-        }
-    }
-    if let Some(reason) = asked_by {
-        return ask(reason, Vec::new());
-    }
-    if ctx.mode == PermissionMode::AllowAll {
-        return Decision::Allow;
-    }
-
-    let Some(parts) = &parsed.plain else {
-        return match ctx.mode {
-            PermissionMode::ReadOnly => deny("the session is in read-only mode"),
-            _ => ask(
-                "this command has parts that can't be checked before it runs",
-                Vec::new(),
-            ),
-        };
-    };
-
-    let mut needs = Vec::new();
-    let mut all_read_only = true;
-    for part in parts {
-        let effective = commands::effective(&part.env, &part.words);
-        let read_only = effective
-            .as_deref()
-            .is_some_and(|w| commands::read_only(w) && reads_stay_inside(w, ctx));
-        all_read_only &= read_only;
-        let allowed = read_only
-            || effective.as_ref().is_some_and(|words| {
-                let joined = words.join(" ");
-                ctx.rules.allow.iter().any(|r| r.matches_command(&joined))
-                    || (ctx.mode == PermissionMode::AcceptEdits && accept_edits_ok(words, ctx))
-            });
-        if !allowed {
-            needs.push(effective.unwrap_or_else(|| part.words.clone()));
-        }
-    }
-    // Redirects are file access: writes like Write, reads like Read.
-    let mut redirect_reason = None;
-    for redirect in &parsed.redirects {
-        let target = paths::resolve(&redirect.target, ctx.cwd, ctx.home);
-        let decision = if redirect.write {
-            all_read_only = false;
-            write(&target, ctx)
-        } else {
-            read(&target, ctx)
-        };
-        match decision {
-            Decision::Allow => {}
-            Decision::Deny { reason } => return deny(reason),
-            Decision::Ask { reason, .. } => redirect_reason = redirect_reason.or(Some(reason)),
-        }
-    }
-
-    if ctx.mode == PermissionMode::ReadOnly {
-        return if all_read_only {
-            Decision::Allow
-        } else {
-            deny("the session is in read-only mode")
-        };
-    }
-    if needs.is_empty() && redirect_reason.is_none() {
-        return Decision::Allow;
-    }
-    let mut suggestions: Vec<String> = needs
-        .iter()
-        .map(|words| format!("Bash({})", commands::suggested_rule(words)))
-        .collect();
-    suggestions.dedup();
-    suggestions.truncate(MAX_SUGGESTIONS);
-    let reason = redirect_reason.unwrap_or_else(|| match needs.as_slice() {
-        [one] => format!("run `{}`", one.join(" ")),
-        _ => format!("run {} commands", needs.len()),
-    });
-    ask(reason, suggestions)
-}
-
-/// The forms of a command deny and ask rules are matched against: as written, and with
-/// harmless variables and wrappers removed (`timeout 5 git push` is still `git push`).
-fn match_forms(words: &[String]) -> Vec<String> {
-    let mut forms = vec![words.join(" ")];
-    if let Some(effective) = commands::effective(&[], words) {
-        let joined = effective.join(" ");
-        if joined != forms[0] {
-            forms.push(joined);
-        }
-    }
-    forms
-}
-
-/// Read-only commands still ask when they read outside the project: an argument that's a
-/// path leading out of it (absolute, `~` or `..`).
-fn reads_stay_inside(words: &[String], ctx: &Context) -> bool {
-    words.iter().skip(1).all(|arg| {
-        let looks_like_path = arg.starts_with('/') || arg.starts_with("~") || arg.contains("..");
-        if !looks_like_path {
-            return true;
-        }
-        let path = paths::resolve(arg, ctx.cwd, ctx.home);
-        inside_any(&path, ctx.roots) || inside_any(&path, ctx.session_dirs)
-    }) && words
-        .first()
-        .is_none_or(|w| w != "cd" || cd_stays_inside(words, ctx))
-}
-
-fn cd_stays_inside(words: &[String], ctx: &Context) -> bool {
-    match words.get(1) {
-        None => false, // `cd` alone goes home.
-        Some(dir) => inside_any(&paths::resolve(dir, ctx.cwd, ctx.home), ctx.roots),
-    }
-}
-
-/// Accept-edits mode: `mkdir`, `touch`, `rm`, `rmdir`, `mv`, `cp`, `sed` on paths inside
-/// the project, none protected, and never removing a project folder itself.
-fn accept_edits_ok(words: &[String], ctx: &Context) -> bool {
-    let Some(targets) = commands::accept_edits_paths(words) else {
-        return false;
-    };
-    let removing = matches!(words[0].as_str(), "rm" | "rmdir");
-    !targets.is_empty()
-        && targets.iter().all(|target| {
-            if target.contains(['*', '?', '[', '~']) {
-                return false;
+        for redirect in &parsed.all_redirects {
+            let target = self.resolve(&redirect.target);
+            if self.forbidden(&target) {
+                return Decision::deny(format!("{} belongs to harness itself", target.display()));
             }
-            let path = paths::resolve(target, ctx.cwd, ctx.home);
-            inside_any(&path, ctx.roots)
-                && !protected(&path)
-                && !forbidden(&path, ctx)
-                && !(removing && ctx.roots.iter().any(|root| root.starts_with(&path)))
-        })
-}
+        }
+        if let Some(reason) = asked_by {
+            return Decision::ask(reason, Vec::new());
+        }
+        if self.mode == PermissionMode::AllowAll {
+            return Decision::Allow;
+        }
 
-fn tool(name: &str, needs_approval: bool, read_only: bool, ctx: &Context) -> Decision {
-    if let Some(rule) = ctx.rules.deny.iter().find(|r| r.matches_tool(name)) {
-        return deny(format!("{name} is denied by `{}`", rule.text));
-    }
-    if let Some(rule) = ctx.rules.ask.iter().find(|r| r.matches_tool(name)) {
-        return ask(
-            format!("`{}` asks before using {name}", rule.text),
-            Vec::new(),
-        );
-    }
-    if !needs_approval {
-        return Decision::Allow;
-    }
-    match ctx.mode {
-        PermissionMode::AllowAll => return Decision::Allow,
-        PermissionMode::ReadOnly if read_only => return Decision::Allow,
-        PermissionMode::ReadOnly => return deny("the session is in read-only mode"),
-        _ => {}
-    }
-    if ctx
-        .rules
-        .allow
-        .iter()
-        .any(|r| r.matches_tool(name) && r.may_allow_tool(name))
-    {
-        return Decision::Allow;
-    }
-    ask(format!("use {name}"), vec![name.to_string()])
-}
+        let Some(plain) = &parsed.plain else {
+            return match self.mode {
+                PermissionMode::ReadOnly => Decision::deny("the session is in read-only mode"),
+                _ => Decision::ask(
+                    "this command has parts that can't be checked before it runs",
+                    Vec::new(),
+                ),
+            };
+        };
 
-fn parent_of(path: &Path) -> &Path {
-    path.parent().unwrap_or(path)
+        let mut unapproved: Vec<Command> = Vec::new();
+        let mut unvouched: Vec<String> = Vec::new();
+        let mut read_only = true;
+        for part in &plain.parts {
+            let Some(command) = part.command() else {
+                read_only = false;
+                unvouched.push(part.words.join(" "));
+                continue;
+            };
+            let only_reads = command.is_read_only() && self.reads_stay_inside(&command);
+            let allowed = only_reads
+                || self
+                    .rules
+                    .allow
+                    .iter()
+                    .any(|r| r.matches_command(&command.text()))
+                || (self.mode == PermissionMode::AcceptEdits && self.may_edit(&command));
+            read_only &= only_reads;
+            if !allowed {
+                unapproved.push(command);
+            }
+        }
+
+        // Redirects are file access: writes like Write, reads like Read.
+        let mut redirect_reason = None;
+        for redirect in &plain.redirects {
+            let target = self.resolve(&redirect.target);
+            let decision = if redirect.write {
+                read_only = false;
+                self.write(&target)
+            } else {
+                self.read(&target)
+            };
+            match decision {
+                Decision::Allow => {}
+                Decision::Deny { reason } => return Decision::deny(reason),
+                Decision::Ask { reason, .. } => redirect_reason = redirect_reason.or(Some(reason)),
+            }
+        }
+
+        if self.mode == PermissionMode::ReadOnly {
+            return if read_only {
+                Decision::Allow
+            } else {
+                Decision::deny("the session is in read-only mode")
+            };
+        }
+        if unapproved.is_empty() && unvouched.is_empty() && redirect_reason.is_none() {
+            return Decision::Allow;
+        }
+
+        let mut suggestions: Vec<String> = unapproved
+            .iter()
+            .map(|c| format!("Bash({})", c.suggested_rule()))
+            .collect();
+        suggestions.dedup();
+        suggestions.truncate(MAX_SUGGESTIONS);
+        let pending: Vec<String> = unapproved
+            .iter()
+            .map(Command::text)
+            .chain(unvouched)
+            .collect();
+        let reason = redirect_reason.unwrap_or_else(|| match pending.as_slice() {
+            [one] => format!("run `{one}`"),
+            _ => format!("run {} commands", pending.len()),
+        });
+
+        Decision::ask(reason, suggestions)
+    }
+
+    fn tool(&self, name: &str, needs_approval: bool, read_only: bool) -> Decision {
+        let rules = self.rules;
+        if let Some(rule) = rules.deny.iter().find(|r| r.matches_tool(name)) {
+            return Decision::deny(format!("{name} is denied by `{}`", rule.text));
+        }
+        if let Some(rule) = rules.ask.iter().find(|r| r.matches_tool(name)) {
+            return Decision::ask(
+                format!("`{}` asks before using {name}", rule.text),
+                Vec::new(),
+            );
+        }
+        if !needs_approval {
+            return Decision::Allow;
+        }
+
+        match self.mode {
+            PermissionMode::AllowAll => return Decision::Allow,
+            PermissionMode::ReadOnly if read_only => return Decision::Allow,
+            PermissionMode::ReadOnly => return Decision::deny("the session is in read-only mode"),
+            PermissionMode::Ask | PermissionMode::AcceptEdits | PermissionMode::Auto => {}
+        }
+        if rules
+            .allow
+            .iter()
+            .any(|r| r.matches_tool(name) && r.may_allow_tool(name))
+        {
+            return Decision::Allow;
+        }
+
+        Decision::ask(format!("use {name}"), vec![name.to_string()])
+    }
+
+    /// Read-only commands still ask when an argument is a path leading out of the project
+    /// (absolute, `~` or `..`), and `cd` asks when it leaves it.
+    fn reads_stay_inside(&self, command: &Command) -> bool {
+        let words = command.words();
+        let paths_inside = words[1..].iter().all(|arg| {
+            let looks_like_path =
+                arg.starts_with('/') || arg.starts_with('~') || arg.contains("..");
+            if !looks_like_path {
+                return true;
+            }
+
+            let path = self.resolve(arg);
+            self.in_project(&path) || self.in_session(&path)
+        });
+        // `cd` alone goes home.
+        let cd_inside = words[0] != "cd"
+            || words
+                .get(1)
+                .is_some_and(|dir| self.in_project(&self.resolve(dir)));
+
+        paths_inside && cd_inside
+    }
+
+    /// Accept-edits commands are allowed on paths inside the project, none protected, and
+    /// never removing a project folder itself.
+    fn may_edit(&self, command: &Command) -> bool {
+        let Some(targets) = command.edit_targets() else {
+            return false;
+        };
+        let removing = matches!(command.words()[0].as_str(), "rm" | "rmdir");
+
+        !targets.is_empty()
+            && targets.iter().all(|target| {
+                if target.contains(['*', '?', '[', '~']) {
+                    return false;
+                }
+
+                let path = self.resolve(target);
+                self.in_project(&path)
+                    && !paths::protected(&path)
+                    && !self.forbidden(&path)
+                    && !(removing && self.roots.iter().any(|root| root.starts_with(&path)))
+            })
+    }
+
+    /// `path` made absolute against the working directory (`~` against home).
+    fn resolve(&self, path: &str) -> PathBuf {
+        paths::resolve(path, self.cwd, self.home)
+    }
+
+    fn in_project(&self, path: &Path) -> bool {
+        self.roots.iter().any(|root| path.starts_with(root))
+    }
+
+    fn in_session(&self, path: &Path) -> bool {
+        self.session_dirs.iter().any(|dir| path.starts_with(dir))
+    }
+
+    fn forbidden(&self, path: &Path) -> bool {
+        self.forbidden.iter().any(|dir| path.starts_with(dir)) && !self.in_session(path)
+    }
 }
 
 #[cfg(test)]
@@ -435,7 +461,7 @@ mod tests {
             }
         }
         fn cmd(&self, mode: PermissionMode, command: &str) -> Decision {
-            decide(Request::Command(command), &self.ctx(mode))
+            self.ctx(mode).decide(Request::Command(command))
         }
     }
 
@@ -451,7 +477,7 @@ mod tests {
     #[test]
     fn reads() {
         let s = setup(&["Read(//etc/hosts)"], &[], &["Read(.env)"]);
-        let read = |mode, p: &str| decide(Request::Read(Path::new(p)), &s.ctx(mode));
+        let read = |mode, p: &str| s.ctx(mode).decide(Request::Read(Path::new(p)));
         assert_eq!(read(Ask, "/w/app/src/main.rs"), Decision::Allow);
         assert!(is_ask(&read(Ask, "/etc/passwd")));
         assert_eq!(read(Ask, "/etc/hosts"), Decision::Allow);
@@ -471,7 +497,7 @@ mod tests {
     #[test]
     fn writes_by_mode() {
         let s = setup(&["Edit(/docs/**)"], &[], &[]);
-        let write = |mode, p: &str| decide(Request::Write(Path::new(p)), &s.ctx(mode));
+        let write = |mode, p: &str| s.ctx(mode).decide(Request::Write(Path::new(p)));
         assert!(is_ask(&write(Ask, "/w/app/src/main.rs")));
         assert_eq!(write(Ask, "/w/app/docs/x.md"), Decision::Allow);
         assert_eq!(write(AcceptEdits, "/w/app/src/main.rs"), Decision::Allow);
@@ -575,14 +601,11 @@ mod tests {
             &["mcp__slack"],
         );
         let tool = |mode, name, needs_approval, read_only| {
-            decide(
-                Request::Tool {
-                    name,
-                    needs_approval,
-                    read_only,
-                },
-                &s.ctx(mode),
-            )
+            s.ctx(mode).decide(Request::Tool {
+                name,
+                needs_approval,
+                read_only,
+            })
         };
         assert_eq!(tool(Ask, "TaskCreate", false, false), Decision::Allow);
         assert_eq!(tool(Ask, "mcp__github__list", true, true), Decision::Allow);
@@ -601,8 +624,8 @@ mod tests {
         let s = setup(&[], &[], &[]);
         let mut ctx = s.ctx(Ask);
         ctx.shell = None;
-        assert!(is_ask(&decide(Request::Command("ls"), &ctx)));
+        assert!(is_ask(&ctx.decide(Request::Command("ls"))));
         ctx.mode = AllowAll;
-        assert_eq!(decide(Request::Command("ls"), &ctx), Decision::Allow);
+        assert_eq!(ctx.decide(Request::Command("ls")), Decision::Allow);
     }
 }

@@ -1080,6 +1080,7 @@ dependencies = [
  "harness-proto",
  "ignore",
  "regex",
+ "thiserror",
  "tree-sitter",
  "tree-sitter-bash",
  "tree-sitter-zsh",

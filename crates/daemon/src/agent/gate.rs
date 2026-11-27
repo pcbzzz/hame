@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use harness_permissions::{Anchors, Context, Decision, Request, Rule, RuleSet, Shell, decide};
+use harness_permissions::{Anchors, Context, Decision, Request, Rule, RuleSet, Shell};
 use harness_proto::config::{Level, Sourced};
 use harness_proto::paths::Paths;
 use harness_proto::session::{GrantScope, Remember, SessionId};
@@ -52,7 +52,7 @@ pub(crate) fn decide_access(tool: &str, access: &Access, ctx: &Context) -> Decis
             read_only: *read_only,
         },
     };
-    decide(request, ctx)
+    ctx.decide(request)
 }
 
 /// The real gate: rules and mode from config, grants from the store.
