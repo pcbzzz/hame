@@ -1,5 +1,5 @@
 //! Scripts a command runs that are given as a string or as words: `sh -c`, `su -c`, `eval`,
-//! `trap`, `watch`, `ssh`, `flock`, `script -c` and `find -exec`.
+//! `trap`, `alias`, `watch`, `ssh`, `flock`, `script -c` and `find -exec`.
 
 use crate::SearchPath;
 use crate::command::Command;
@@ -29,11 +29,17 @@ impl Command {
     }
 
     fn own_scripts(&self) -> Vec<Script> {
-        if self.program() == "find" {
-            return Self::find_commands(self.args());
+        match self.program() {
+            "find" => Self::find_commands(self.args()),
+            // A later line runs an alias's value in place of its name.
+            "alias" => self
+                .args()
+                .iter()
+                .filter_map(|arg| arg.split_once('='))
+                .map(|(_, value)| Script::Text(value.to_string()))
+                .collect(),
+            _ => self.own_script().into_iter().collect(),
         }
-
-        self.own_script().into_iter().collect()
     }
 
     fn own_script(&self) -> Option<Script> {

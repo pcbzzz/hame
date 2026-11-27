@@ -20,7 +20,9 @@ mod search_path;
 pub use command::{Command, Timeout};
 pub use search_path::SearchPath;
 
+use std::iter::Peekable;
 use std::path::Path;
+use std::str::Chars;
 
 use tree_sitter::{Node, Parser, Tree};
 
@@ -86,6 +88,9 @@ impl Shell {
             all: source.commands(root),
             all_redirects: source.redirects(root),
         };
+        for script in source.stdin_scripts(root, path) {
+            parsed.add_text(self, &script);
+        }
         parsed.add_scripts(self, path);
 
         parsed
@@ -117,24 +122,26 @@ impl Parsed {
             for script in command.scripts(path) {
                 match script {
                     Script::Words(words) => self.all.push(words),
-                    Script::Text(text) => {
-                        // A script that isn't literal is kept as written; inside its quotes
-                        // are still the commands it runs.
-                        let text = text
-                            .strip_prefix('"')
-                            .and_then(|t| t.strip_suffix('"'))
-                            .unwrap_or(&text);
-                        let tree = shell.tree(text);
-                        let source = Source(text);
-
-                        self.all.extend(source.commands(tree.root_node()));
-                        self.all_redirects
-                            .extend(source.redirects(tree.root_node()));
-                    }
+                    Script::Text(text) => self.add_text(shell, &text),
                 }
             }
             at += 1;
         }
+    }
+
+    /// Adds the commands and redirects of a script's text. One that isn't literal is kept as
+    /// written; inside its quotes are still the commands it runs.
+    fn add_text(&mut self, shell: Shell, text: &str) {
+        let text = text
+            .strip_prefix('"')
+            .and_then(|t| t.strip_suffix('"'))
+            .unwrap_or(text);
+        let tree = shell.tree(text);
+        let source = Source(text);
+
+        self.all.extend(source.commands(tree.root_node()));
+        self.all_redirects
+            .extend(source.redirects(tree.root_node()));
     }
 }
 
@@ -150,6 +157,18 @@ impl<'a> Source<'a> {
     /// A word's value when its spelling is its value: no expansion, escapes or globbing in
     /// any shell we parse for.
     fn literal(self, node: Node) -> Option<String> {
+        self.value(node, false)
+    }
+
+    /// A word as rules see it: its value, with `$'...'` decoded, or its spelling when it has
+    /// none.
+    fn word(self, node: Node) -> String {
+        self.value(node, true)
+            .unwrap_or_else(|| self.text(node).to_string())
+    }
+
+    /// A word's value; `$'...'` strings only with `ansi_c`, as they hold escapes.
+    fn value(self, node: Node, ansi_c: bool) -> Option<String> {
         match node.kind() {
             "word" | "number" => {
                 let word = self.text(node);
@@ -180,38 +199,116 @@ impl<'a> Source<'a> {
                 let mut out = String::new();
                 let mut cursor = node.walk();
                 for part in node.named_children(&mut cursor) {
-                    out.push_str(&self.literal(part)?);
+                    out.push_str(&self.value(part, ansi_c)?);
                 }
 
                 (!out.is_empty()).then_some(out)
+            }
+            "ansi_c_string" if ansi_c => {
+                let inner = self.text(node).strip_prefix("$'")?.strip_suffix('\'')?;
+                Some(Self::ansi_c(inner))
             }
             _ => None,
         }
     }
 
-    /// A word as rules see it: its literal value, or its spelling when it has none.
-    fn word(self, node: Node) -> String {
-        self.literal(node)
-            .unwrap_or_else(|| self.text(node).to_string())
-    }
+    /// The inside of a `$'...'` string with bash's backslash escapes decoded.
+    fn ansi_c(inner: &str) -> String {
+        fn digits(chars: &mut Peekable<Chars>, radix: u32, max: usize) -> Option<u32> {
+            let mut text = String::new();
+            while text.len() < max
+                && let Some(c) = chars.next_if(|c| c.is_digit(radix))
+            {
+                text.push(c);
+            }
 
-    /// The words of every `command` node, in source order.
-    fn commands(self, root: Node) -> Vec<Vec<String>> {
-        let mut found = Vec::new();
-        for node in descendants(root).filter(|n| n.kind() == "command") {
-            let mut words = Vec::new();
-            let mut cursor = node.walk();
-            for child in node.named_children(&mut cursor) {
-                match child.kind() {
-                    "command_name" => {
-                        let name = child.named_child(0).expect("a command name wraps a word");
-                        words.push(self.word(name));
+            u32::from_str_radix(&text, radix).ok()
+        }
+
+        let mut out = String::new();
+        let mut chars = inner.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            let Some(escape) = chars.next() else {
+                out.push('\\');
+                break;
+            };
+            match escape {
+                'a' => out.push('\x07'),
+                'b' => out.push('\x08'),
+                'e' | 'E' => out.push('\x1b'),
+                'f' => out.push('\x0c'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'v' => out.push('\x0b'),
+                '\\' | '\'' | '"' | '?' => out.push(escape),
+                // Up to three octal digits, this one included; the byte's low 8 bits.
+                '0'..='7' => {
+                    let mut value = escape.to_digit(8).expect("an octal digit");
+                    for _ in 0..2 {
+                        let Some(digit) = chars.next_if(|c| c.is_digit(8)) else {
+                            break;
+                        };
+                        value = value * 8 + digit.to_digit(8).expect("an octal digit");
                     }
-                    "variable_assignment" | "file_redirect" | "herestring_redirect" => {}
-                    _ if !words.is_empty() => words.push(self.word(child)),
-                    _ => {}
+                    out.push(char::from(value as u8));
+                }
+                'x' => match digits(&mut chars, 16, 2) {
+                    Some(value) => out.push(char::from(value as u8)),
+                    None => out.push_str("\\x"),
+                },
+                'u' | 'U' => {
+                    let max = if escape == 'u' { 4 } else { 8 };
+                    match digits(&mut chars, 16, max).and_then(char::from_u32) {
+                        Some(decoded) => out.push(decoded),
+                        None => {
+                            out.push('\\');
+                            out.push(escape);
+                        }
+                    }
+                }
+                'c' => match chars.next() {
+                    Some(control) => out.push(char::from((control as u8) & 0x1f)),
+                    None => out.push_str("\\c"),
+                },
+                other => {
+                    out.push('\\');
+                    out.push(other);
                 }
             }
+        }
+
+        out
+    }
+
+    /// The words of every command, in source order. zsh's `coproc` is read by the grammar
+    /// as bash's `coproc NAME cmd`, so its "name" is the command's.
+    fn commands(self, root: Node) -> Vec<Vec<String>> {
+        let mut found = Vec::new();
+        for node in descendants(root) {
+            let words = match node.kind() {
+                "command" => self.command_words(node),
+                "coprocess_statement" => {
+                    let (Some(name), Some(command)) = (
+                        node.child_by_field_name("name"),
+                        node.child_by_field_name("command"),
+                    ) else {
+                        continue;
+                    };
+                    if command.kind() != "command" {
+                        continue;
+                    }
+                    let mut words = vec![self.word(name)];
+                    words.extend(self.command_words(command));
+
+                    words
+                }
+                _ => continue,
+            };
             if !words.is_empty() {
                 found.push(words);
             }
@@ -220,26 +317,118 @@ impl<'a> Source<'a> {
         found
     }
 
+    /// A command node's words, with those tree-sitter files under a redirect after it.
+    fn command_words(self, node: Node) -> Vec<String> {
+        let mut words = Vec::new();
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            match child.kind() {
+                "command_name" => {
+                    let name = child.named_child(0).expect("a command name wraps a word");
+                    words.push(self.word(name));
+                }
+                "variable_assignment" | "file_redirect" | "herestring_redirect" => {}
+                _ if !words.is_empty() => words.push(self.word(child)),
+                _ => {}
+            }
+        }
+        if !words.is_empty() {
+            for redirect in Self::redirects_of(node) {
+                words.extend(Self::redirect_words(redirect).map(|w| self.word(w)));
+            }
+        }
+
+        words
+    }
+
+    /// The redirects that apply to a command node: its own, and those of a redirected
+    /// statement it ends. tree-sitter hangs `a && b > f` on the whole list, but the shell
+    /// applies it to `b`.
+    fn redirects_of(command: Node) -> Vec<Node> {
+        let is_redirect = |n: &Node| n.kind().ends_with("_redirect");
+        let mut cursor = command.walk();
+        let mut found: Vec<Node> = command
+            .named_children(&mut cursor)
+            .filter(is_redirect)
+            .collect();
+
+        let mut node = command;
+        while let Some(parent) = node.parent() {
+            let mut cursor = parent.walk();
+            match parent.kind() {
+                "list" | "pipeline" if parent.named_children(&mut cursor).last() == Some(node) => {
+                    node = parent;
+                }
+                "redirected_statement" if parent.child_by_field_name("body") == Some(node) => {
+                    found.extend(parent.named_children(&mut cursor).filter(is_redirect));
+                    break;
+                }
+                _ => break,
+            }
+        }
+
+        found
+    }
+
+    /// A redirect's file: its first destination.
+    fn redirect_target(redirect: Node) -> Option<Node> {
+        redirect.child_by_field_name("destination")
+    }
+
+    /// The words tree-sitter files under a redirect that the shell passes to the command:
+    /// destinations after the first (`rm > f -rf x`) and words after a here-document's start
+    /// (`sh <<EOF -s`).
+    fn redirect_words(redirect: Node) -> impl Iterator<Item = Node> {
+        let mut cursor = redirect.walk();
+        let destinations: Vec<Node> = redirect
+            .children_by_field_name("destination", &mut cursor)
+            .skip(1)
+            .collect();
+        let arguments: Vec<Node> = redirect
+            .children_by_field_name("argument", &mut cursor)
+            .collect();
+
+        destinations.into_iter().chain(arguments)
+    }
+
     /// Every file redirect's target, in source order.
     fn redirects(self, root: Node) -> Vec<Redirect> {
         let mut found = Vec::new();
         for node in descendants(root).filter(|n| n.kind() == "file_redirect") {
-            let mut write = true;
-            let mut target = None;
             let mut cursor = node.walk();
-            for child in node.children(&mut cursor) {
-                match child.kind() {
-                    "<" | "<&" => write = false,
-                    "file_descriptor" => {}
-                    _ if child.is_named() => target = Some(child),
-                    _ => {}
-                }
-            }
-            if let Some(target) = target.filter(|t| t.kind() != "number") {
+            let write = !node
+                .children(&mut cursor)
+                .any(|c| matches!(c.kind(), "<" | "<&"));
+            if let Some(target) = Self::redirect_target(node).filter(|t| t.kind() != "number") {
                 found.push(Redirect {
                     target: self.word(target),
                     write,
                 });
+            }
+        }
+
+        found
+    }
+
+    /// The here-documents a shell reads as its script (`sh <<EOF`): a shell given one with no
+    /// script of its own.
+    fn stdin_scripts(self, root: Node, path: &SearchPath) -> Vec<String> {
+        let mut found = Vec::new();
+        for node in descendants(root).filter(|n| n.kind() == "command") {
+            let words = self.command_words(node);
+            if words.is_empty() {
+                continue;
+            }
+            let command = Command::read(Vec::new(), words, path);
+            if !command.is_shell() || !command.scripts(path).is_empty() {
+                continue;
+            }
+            for redirect in Self::redirects_of(node) {
+                let mut cursor = redirect.walk();
+                let body = redirect
+                    .named_children(&mut cursor)
+                    .find(|c| c.kind() == "heredoc_body");
+                found.extend(body.map(|b| self.text(b).to_string()));
             }
         }
 
@@ -262,20 +451,38 @@ fn descendants(root: Node) -> impl Iterator<Item = Node> {
 /// Walks a tree that may be plain, collecting its parts and redirects.
 struct Walk<'a> {
     source: Source<'a>,
-    path: &'a SearchPath,
-    plain: Plain,
+    /// Read into commands once the walk is done: a redirect after a part can still add words
+    /// to it.
+    parts: Vec<Part>,
+    redirects: Vec<Redirect>,
+}
+
+/// One plain command's assignments and words, before they're read.
+struct Part {
+    env: Vec<(String, String)>,
+    words: Vec<String>,
 }
 
 impl<'a> Walk<'a> {
-    fn plain(source: Source<'a>, root: Node, path: &'a SearchPath) -> Option<Plain> {
+    fn plain(source: Source<'a>, root: Node, path: &SearchPath) -> Option<Plain> {
         let mut walk = Walk {
             source,
-            path,
-            plain: Plain::default(),
+            parts: Vec::new(),
+            redirects: Vec::new(),
         };
         walk.statements(root)?;
+        if walk.parts.is_empty() {
+            return None;
+        }
 
-        (!walk.plain.commands.is_empty()).then_some(walk.plain)
+        Some(Plain {
+            commands: walk
+                .parts
+                .into_iter()
+                .map(|part| Command::read(part.env, part.words, path))
+                .collect(),
+            redirects: walk.redirects,
+        })
     }
 
     /// `program` and `list`: statements joined by `;`, `&&`, `||` or newlines.
@@ -321,10 +528,11 @@ impl<'a> Walk<'a> {
                     }
                 }
                 // tree-sitter attaches a trailing redirect to a whole `a && b` list rather
-                // than its last command; only the targets matter here.
+                // than its last command, which is the one it applies to.
                 self.statement(body?)?;
                 for redirect in redirects {
-                    self.redirect(redirect)?;
+                    let words = self.redirect(redirect)?;
+                    self.parts.last_mut()?.words.extend(words);
                 }
 
                 Some(())
@@ -345,7 +553,10 @@ impl<'a> Walk<'a> {
             match child.kind() {
                 "variable_assignment" if words.is_empty() => env.push(self.assignment(child)?),
                 "command_name" => words.push(self.source.literal(child.named_child(0)?)?),
-                "file_redirect" => self.redirect(child)?,
+                "file_redirect" => {
+                    let extra = self.redirect(child)?;
+                    words.extend(extra);
+                }
                 _ if !words.is_empty() => words.push(self.source.literal(child)?),
                 _ => return None,
             }
@@ -354,9 +565,7 @@ impl<'a> Walk<'a> {
             return None;
         }
 
-        self.plain
-            .commands
-            .push(Command::read(env, words, self.path));
+        self.parts.push(Part { env, words });
         Some(())
     }
 
@@ -375,22 +584,19 @@ impl<'a> Walk<'a> {
         Some((name?, value))
     }
 
-    fn redirect(&mut self, node: Node) -> Option<()> {
-        let mut operator = None;
-        let mut target = None;
+    /// Records a redirect's target and returns the words after it, which the shell passes
+    /// to the command.
+    fn redirect(&mut self, node: Node) -> Option<Vec<String>> {
         let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            match child.kind() {
-                "file_descriptor" => {}
-                kind if !child.is_named() => operator = Some(kind),
-                _ => target = Some(child),
-            }
-        }
-        let (operator, target) = (operator?, target?);
+        let operator = node.children(&mut cursor).find(|c| !c.is_named())?.kind();
+        let target = Source::redirect_target(node)?;
+        let words = Source::redirect_words(node)
+            .map(|word| self.source.literal(word))
+            .collect::<Option<Vec<String>>>()?;
 
         // Copying a descriptor (`2>&1`, `>&2`) touches no file.
         if matches!(operator, ">&" | "<&") && target.kind() == "number" {
-            return Some(());
+            return Some(words);
         }
         let write = match operator {
             ">" | ">>" | ">|" | "&>" | "&>>" | ">&" => true,
@@ -399,9 +605,9 @@ impl<'a> Walk<'a> {
         };
         let target = self.source.literal(target)?;
         if target != "/dev/null" {
-            self.plain.redirects.push(Redirect { target, write });
+            self.redirects.push(Redirect { target, write });
         }
 
-        Some(())
+        Some(words)
     }
 }

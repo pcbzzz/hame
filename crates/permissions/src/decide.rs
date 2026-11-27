@@ -253,40 +253,63 @@ impl Context<'_> {
         let mut unapproved: Vec<Vouched> = Vec::new();
         let mut unvouched: Vec<String> = Vec::new();
         let mut read_only = true;
-        for command in &plain.commands {
-            let Some(command) = Vouched::new(command) else {
-                read_only = false;
-                unvouched.push(command.text());
-                continue;
-            };
-            let only_reads = command.is_read_only() && self.reads_stay_inside(&command);
-            let allowed = only_reads
-                || self
-                    .rules
-                    .allow
-                    .iter()
-                    .any(|r| r.matches_command(&command.text()))
-                || (self.mode == PermissionMode::AcceptEdits && self.may_edit(&command));
-            read_only &= only_reads;
-            if !allowed {
-                unapproved.push(command);
+        let mut cwds = Some(vec![self.cwd.to_path_buf()]);
+        for part in &plain.commands {
+            let approval = Vouched::new(part).map(|command| {
+                let only_reads = command.is_read_only()
+                    && self.in_every(&cwds, |ctx| ctx.reads_stay_inside(&command));
+                let allowed = only_reads
+                    || self
+                        .rules
+                        .allow
+                        .iter()
+                        .any(|r| r.matches_command(&command.text()))
+                    || (self.mode == PermissionMode::AcceptEdits
+                        && self.in_every(&cwds, |ctx| ctx.may_edit(&command)));
+
+                (command, only_reads, allowed)
+            });
+            self.follow_cd(&mut cwds, part);
+
+            match approval {
+                Some((command, only_reads, allowed)) => {
+                    read_only &= only_reads;
+                    if !allowed {
+                        unapproved.push(command);
+                    }
+                }
+                None => {
+                    read_only = false;
+                    unvouched.push(part.text());
+                }
             }
         }
 
-        // Redirects are file access: writes like Write, reads like Read.
+        // Redirects are file access: writes like Write, reads like Read, judged from every
+        // folder a `cd` may have left the command in.
         let mut redirect_reason = None;
         for redirect in &plain.redirects {
-            let target = self.resolve(&redirect.target);
-            let decision = if redirect.write {
-                read_only = false;
-                self.write(&target)
-            } else {
-                self.read(&target)
+            read_only &= !redirect.write;
+            let Some(dirs) = &cwds else {
+                redirect_reason = redirect_reason
+                    .or_else(|| Some("it redirects after a `cd` to an unknown folder".into()));
+                continue;
             };
-            match decision {
-                Decision::Allow => {}
-                Decision::Deny { reason } => return Decision::deny(reason),
-                Decision::Ask { reason, .. } => redirect_reason = redirect_reason.or(Some(reason)),
+            for dir in dirs {
+                let from = self.moved_to(dir);
+                let target = from.resolve(&redirect.target);
+                let decision = if redirect.write {
+                    from.write(&target)
+                } else {
+                    from.read(&target)
+                };
+                match decision {
+                    Decision::Allow => {}
+                    Decision::Deny { reason } => return Decision::deny(reason),
+                    Decision::Ask { reason, .. } => {
+                        redirect_reason = redirect_reason.or(Some(reason));
+                    }
+                }
             }
         }
 
@@ -366,13 +389,54 @@ impl Context<'_> {
             let path = self.resolve(arg);
             self.in_project(&path) || self.in_session(&path)
         });
-        // `cd` alone goes home.
+        // `cd` alone goes home, and `cd -` back to wherever it was.
         let cd_inside = words[0] != "cd"
             || words
                 .get(1)
-                .is_some_and(|dir| self.in_project(&self.resolve(dir)));
+                .is_some_and(|dir| dir != "-" && self.in_project(&self.resolve(dir)));
+        // Relative paths are inside only when the folder they're read from is.
+        let cwd_inside = self.in_project(self.cwd) || self.in_session(self.cwd);
 
-        paths_inside && cd_inside
+        cwd_inside && paths_inside && cd_inside
+    }
+
+    /// Moves `cwds`, the folders the parts after `command` may run in, when it changes folder.
+    /// A `cd` can fail, so the folder before it stays possible; one to a folder that can't be
+    /// known (`cd -`, `cd` alone, `popd`) leaves none known.
+    fn follow_cd(&self, cwds: &mut Option<Vec<PathBuf>>, command: &Command) {
+        let target = match (command.program(), command.args()) {
+            ("cd" | "pushd", [dir]) if !dir.starts_with(['-', '+']) => dir,
+            ("cd" | "pushd" | "popd", _) => {
+                *cwds = None;
+                return;
+            }
+            _ => return,
+        };
+        let Some(dirs) = cwds else {
+            return;
+        };
+
+        let moved: Vec<PathBuf> = dirs
+            .iter()
+            .map(|dir| paths::resolve(target, dir, self.home))
+            .collect();
+        dirs.extend(moved);
+        dirs.sort();
+        dirs.dedup();
+    }
+
+    /// Whether `check` passes judged from every folder in `cwds`; never when none is known.
+    fn in_every(&self, cwds: &Option<Vec<PathBuf>>, check: impl Fn(&Context) -> bool) -> bool {
+        cwds.as_ref()
+            .is_some_and(|dirs| dirs.iter().all(|dir| check(&self.moved_to(dir))))
+    }
+
+    /// This context with commands run from `dir`.
+    fn moved_to<'b>(&'b self, dir: &'b Path) -> Context<'b> {
+        Context {
+            cwd: dir,
+            ..self.clone()
+        }
     }
 
     /// Accept-edits commands are allowed on paths inside the project, none protected, and
@@ -401,7 +465,7 @@ impl Context<'_> {
     /// plain wrappers (`timeout 5 git push` is still `git push`). When the wrappers can't
     /// all be read, or a launcher runs the rest (`xargs rm -rf`), every tail of the words
     /// counts too: over-matching a deny rule is the safe side. Each also counts with its
-    /// command's path dropped, as `/bin/rm` is still `rm`.
+    /// command's path or zsh's `zf_` dropped, as `/bin/rm` and `zf_rm` are still `rm`.
     fn rule_forms(&self, words: &[String]) -> Vec<String> {
         let command = Command::read(Vec::new(), words.to_vec(), self.search_path);
         let mut tails = vec![words];
@@ -414,10 +478,8 @@ impl Context<'_> {
         let mut forms = Vec::new();
         for tail in tails {
             forms.push(tail.join(" "));
-            let name = &tail[0];
-            if let Some(program) = Path::new(name).file_name().and_then(|n| n.to_str())
-                && program != name
-            {
+            let program = Command::program_of(&tail[0]);
+            if program != tail[0] {
                 let words: Vec<&str> = std::iter::once(program)
                     .chain(tail[1..].iter().map(String::as_str))
                     .collect();

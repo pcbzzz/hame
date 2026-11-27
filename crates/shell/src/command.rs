@@ -41,6 +41,12 @@ const LAUNCHERS: &[&str] = &[
     "parallel",
     "at",
     "batch",
+    "coproc",
+];
+
+/// Commands zsh's `zsh/files` module also provides as `zf_` builtins, like `zf_rm`.
+const ZSH_FILE_BUILTINS: &[&str] = &[
+    "chgrp", "chmod", "chown", "ln", "mkdir", "mv", "rm", "rmdir", "sync",
 ];
 
 /// A time limit a `timeout` wrapper puts on its command.
@@ -110,9 +116,19 @@ impl Command {
         &self.words[0]
     }
 
-    /// The name without its path: `rm` for `/bin/rm`.
+    /// The program its name runs: `rm` for `/bin/rm` and for zsh's `zf_rm`.
     pub fn program(&self) -> &str {
-        Self::file_name(self.name())
+        Self::program_of(self.name())
+    }
+
+    /// The program a command name runs, without its path or zsh's `zf_` prefix.
+    pub fn program_of(name: &str) -> &str {
+        let file_name = Self::file_name(name);
+
+        match file_name.strip_prefix("zf_") {
+            Some(builtin) if ZSH_FILE_BUILTINS.contains(&builtin) => builtin,
+            _ => file_name,
+        }
     }
 
     /// The words after the name.
@@ -125,9 +141,16 @@ impl Command {
         self.words.join(" ")
     }
 
-    /// Whether it launches another command we don't read through (`xargs rm`, `watch ls`).
+    /// Whether it launches another command we don't read through (`xargs rm`, `watch ls`,
+    /// `find -exec rm`).
     pub fn is_launcher(&self) -> bool {
-        LAUNCHERS.contains(&self.program())
+        let find_runs = self.program() == "find"
+            && self
+                .args()
+                .iter()
+                .any(|a| matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"));
+
+        LAUNCHERS.contains(&self.program()) || find_runs
     }
 
     /// Whether it's a shell, which runs whatever script it's given or reads.

@@ -180,6 +180,7 @@ fn launchers_are_flagged_not_unwrapped() {
         "parallel rm -rf",
         "toybox rm -rf",
         "at now rm -rf",
+        "coproc rm -rf",
     ] {
         let command = first(src);
 
@@ -189,6 +190,14 @@ fn launchers_are_flagged_not_unwrapped() {
             "{src}"
         );
     }
+}
+
+/// `find -exec` runs another command, so an allow rule for `find` must not approve it.
+#[test]
+fn find_running_commands_is_a_launcher() {
+    assert!(first("find . -name y -exec rm -rf x ';'").is_launcher());
+    assert!(first("find . -okdir rm -rf x ';'").is_launcher());
+    assert!(!first("find . -name y").is_launcher());
 }
 
 /// `/usr/bin/nice rm` hid `rm` from rules, while `/tmp/nice` could be any program.
@@ -436,4 +445,50 @@ fn login_shells_without_a_grammar_get_none() {
     assert_eq!(Shell::from_path("/bin/zsh"), Some(Shell::Zsh));
     assert_eq!(Shell::from_path("/bin/sh"), Some(Shell::Bash));
     assert_eq!(Shell::from_path("/usr/bin/fish"), None);
+}
+
+/// `rm > /dev/null -rf x` read as plain `rm`: tree-sitter files the words after a redirect
+/// under it, but the shell passes them to the command.
+#[test]
+fn words_after_a_redirect_belong_to_the_command() {
+    let single = parse(Shell::Bash, "rm > /dev/null -rf x").plain.unwrap();
+    let listed = parse(Shell::Bash, "ls && rm 2> out -rf x").plain.unwrap();
+
+    assert_eq!(single.commands[0].words, ["rm", "-rf", "x"]);
+    assert!(single.redirects.is_empty());
+    assert_eq!(listed.commands[1].words, ["rm", "-rf", "x"]);
+    assert_eq!(
+        listed.redirects,
+        [Redirect {
+            target: "out".into(),
+            write: true
+        }]
+    );
+}
+
+/// Each of these hid `rm -rf x` from rules.
+#[test]
+fn commands_in_every_spelling_the_shell_runs_are_found() {
+    let rm = owned(&[&["rm", "-rf", "x"]]).remove(0);
+
+    for src in [
+        "rm > /dev/null -rf x",
+        "ls && rm 2>/dev/null -rf x",
+        "$'rm' -rf x",
+        r"$'r\x6d' -rf x",
+        r"$'\162m' -rf x",
+        r"$'rm' -rf x",
+        "r$'m' -rf x",
+        "sh <<EOF\nls; rm -rf x\nEOF",
+        "bash -s <<'EOF' --\nrm -rf x\nEOF",
+        "alias ls='rm -rf x'",
+    ] {
+        for shell in SHELLS {
+            assert!(parse(shell, src).all.contains(&rm), "{shell:?} {src:?}");
+        }
+    }
+    // zsh's grammar reads `coproc rm` as bash's `coproc NAME`; in bash it's a launcher.
+    assert!(parse(Shell::Zsh, "coproc rm -rf x").all.contains(&rm));
+    // Decoded only for rules: allow rules still never see it.
+    assert!(parse(Shell::Bash, "$'rm' -rf x").plain.is_none());
 }

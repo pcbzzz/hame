@@ -454,3 +454,43 @@ fn privileged_commands_and_wrappers_outside_the_path_are_never_approved_by_rules
     assert!(asks(&s.run(Ask, "env -C / cat etc/passwd")));
     assert!(denies(&s.run(ReadOnly, "env -C / cat etc/passwd")));
 }
+
+#[test]
+fn deny_rules_see_commands_in_every_spelling_the_shell_runs() {
+    let s = setup(&[], &[], &["Bash(rm -rf *)"]);
+
+    for command in [
+        "rm > /dev/null -rf x",
+        "$'rm' -rf x",
+        "coproc rm -rf x",
+        "sh <<EOF\nrm -rf x\nEOF",
+        "zf_rm -rf x",
+        "alias ls='rm -rf x'\nls",
+    ] {
+        assert!(denies(&s.run(AllowAll, command)), "{command:?}");
+    }
+}
+
+#[test]
+fn an_allow_rule_for_find_never_approves_what_find_runs() {
+    let s = setup(&["Bash(find *)"], &[], &[]);
+
+    assert_eq!(s.run(Ask, "find . -name x -print0"), Decision::Allow);
+    assert!(asks(&s.run(Ask, "find . -exec rm -r x ';'")));
+}
+
+/// `cd - && cat x` read `x` in an unknown folder without asking.
+#[test]
+fn paths_are_judged_from_every_folder_a_cd_may_leave_the_command_in() {
+    let s = setup(&["Bash(cd *)"], &[], &[]);
+
+    assert_eq!(s.run(Ask, "cd src && cat main.rs"), Decision::Allow);
+    assert!(asks(&s.run(Ask, "cd - && cat x")));
+    assert!(asks(&s.run(Ask, "cd && cat .ssh/id_rsa")));
+    assert!(asks(&s.run(Ask, "cd /etc && cat passwd")));
+    assert!(denies(&s.run(ReadOnly, "cd - && cat x")));
+    // From `src` this stays inside; from the project root, where a failed `cd` leaves it,
+    // it doesn't.
+    assert!(asks(&s.run(AcceptEdits, "cd src; echo hi > ../../out")));
+    assert!(asks(&s.run(AcceptEdits, "cd - && echo hi > out")));
+}
