@@ -1,0 +1,76 @@
+//! Trusted projects: adding a project is trusting it (D57). Stored here, in the daemon,
+//! never in the repo.
+
+use harness_proto::config::ProjectInfo;
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use tokio::sync::oneshot;
+
+use crate::{StoreError, now_ms};
+
+pub(crate) type Reply = oneshot::Sender<Result<ProjectInfo, StoreError>>;
+
+#[derive(Debug)]
+pub(crate) enum Command {
+    /// Adds (trusts) a project; adding one that's already there returns it unchanged.
+    Add {
+        path: String,
+        reply: Reply,
+    },
+    Remove {
+        path: String,
+        reply: Reply,
+    },
+}
+
+pub(crate) fn apply(conn: &mut Connection, command: Command) {
+    match command {
+        Command::Add { path, reply } => {
+            let _ = reply.send(add(conn, &path));
+        }
+        Command::Remove { path, reply } => {
+            let _ = reply.send(remove(conn, &path));
+        }
+    }
+}
+
+fn from_row(row: &Row<'_>) -> rusqlite::Result<ProjectInfo> {
+    Ok(ProjectInfo {
+        path: row.get(0)?,
+        added_at: row.get(1)?,
+    })
+}
+
+fn load(conn: &Connection, path: &str) -> Result<Option<ProjectInfo>, StoreError> {
+    conn.query_row(
+        "SELECT path, added_at FROM projects WHERE path = ?1",
+        params![path],
+        from_row,
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+fn add(conn: &mut Connection, path: &str) -> Result<ProjectInfo, StoreError> {
+    let tx = conn.transaction()?;
+    tx.execute(
+        "INSERT OR IGNORE INTO projects (path, added_at) VALUES (?1, ?2)",
+        params![path, now_ms()],
+    )?;
+    let info = load(&tx, path)?.ok_or_else(|| StoreError::ProjectNotFound(path.to_string()))?;
+    tx.commit()?;
+    Ok(info)
+}
+
+fn remove(conn: &mut Connection, path: &str) -> Result<ProjectInfo, StoreError> {
+    let tx = conn.transaction()?;
+    let info = load(&tx, path)?.ok_or_else(|| StoreError::ProjectNotFound(path.to_string()))?;
+    tx.execute("DELETE FROM projects WHERE path = ?1", params![path])?;
+    tx.commit()?;
+    Ok(info)
+}
+
+pub(crate) fn list(conn: &Connection) -> Result<Vec<ProjectInfo>, StoreError> {
+    let mut stmt = conn.prepare_cached("SELECT path, added_at FROM projects ORDER BY path")?;
+    let rows = stmt.query_map([], from_row)?;
+    rows.collect::<Result<_, _>>().map_err(Into::into)
+}

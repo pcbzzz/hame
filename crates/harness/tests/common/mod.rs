@@ -32,6 +32,14 @@ impl Home {
         Paths::resolve(|key| (key == "HARNESS_HOME").then(|| self.path().to_path_buf())).unwrap()
     }
 
+    /// Makes a folder under the home (for a project or workspace) and returns its canonical
+    /// path, which is how the daemon reports it.
+    pub fn folder(&self, name: &str) -> PathBuf {
+        let dir = self.path().join("folders").join(name);
+        std::fs::create_dir_all(&dir).expect("create folder");
+        dir.canonicalize().expect("canonical folder")
+    }
+
     pub fn socket(&self) -> PathBuf {
         self.paths().socket()
     }

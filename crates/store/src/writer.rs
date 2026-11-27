@@ -34,6 +34,7 @@ pub(crate) enum Command {
         reply: Reply,
     },
     Credential(crate::credentials::Command),
+    Project(crate::projects::Command),
 }
 
 /// Runs until every `Store` handle (and so every sender) is dropped.
@@ -46,6 +47,10 @@ pub(crate) fn run(
         let (result, reply) = match command {
             Command::Credential(command) => {
                 crate::credentials::apply(&mut conn, command);
+                continue;
+            }
+            Command::Project(command) => {
+                crate::projects::apply(&mut conn, command);
                 continue;
             }
             Command::CreateSession {

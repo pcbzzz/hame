@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
+use crate::config::{ProjectInfo, Resolution, WorkspaceInfo};
 use crate::credential::{CredentialId, CredentialInfo, Secret};
 use crate::session::{Seq, SessionId, SessionInfo};
 
@@ -84,6 +85,8 @@ pub enum ErrorCode {
     Forbidden,
     /// A provider rejected a credential.
     CredentialRejected,
+    /// The folder isn't in a trusted project; add the project first.
+    NotTrusted,
     /// Something the daemon needed (e.g. a provider's API) couldn't be reached.
     Unavailable,
     ShuttingDown,
@@ -127,16 +130,32 @@ pub enum Call {
     CredentialRemove(CredentialRef),
     /// `credential.set_default`
     CredentialSetDefault(CredentialRef),
+    /// `config.resolve`: the settings that apply in a folder.
+    ConfigResolve(FolderRef),
+    /// `config.subscribe`: a stream of [`Resolution`]s, a fresh one whenever config changes.
+    ConfigSubscribe(FolderRef),
+    /// `project.add`: add (and so trust) a project folder.
+    ProjectAdd(FolderRef),
+    /// `project.remove`: stop trusting a project.
+    ProjectRemove(FolderRef),
+    /// `project.list`
+    ProjectList,
+    /// `workspace.add`: register a workspace in the global config.
+    WorkspaceAdd(FolderRef),
+    /// `workspace.remove`
+    WorkspaceRemove(FolderRef),
+    /// `workspace.list`
+    WorkspaceList,
     /// `session.subscribe`: a stream of [`SubscriptionItem`](crate::session::SubscriptionItem)s.
     SessionSubscribe(SessionSubscribeParams),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionCreateParams {
     #[serde(default)]
     pub title: Option<String>,
-    #[serde(default)]
-    pub working_dir: Option<String>,
+    /// The folder the session works in. It must be in a project you've added.
+    pub working_dir: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -180,6 +199,12 @@ fn default_true() -> bool {
     true
 }
 
+/// A folder, for config, project and workspace calls.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderRef {
+    pub path: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CredentialRef {
     pub id: CredentialId,
@@ -194,6 +219,14 @@ impl Call {
     pub const SESSION_ARCHIVE: &str = "session.archive";
     pub const SESSION_UNARCHIVE: &str = "session.unarchive";
     pub const SESSION_SUBSCRIBE: &str = "session.subscribe";
+    pub const CONFIG_RESOLVE: &str = "config.resolve";
+    pub const CONFIG_SUBSCRIBE: &str = "config.subscribe";
+    pub const PROJECT_ADD: &str = "project.add";
+    pub const PROJECT_REMOVE: &str = "project.remove";
+    pub const PROJECT_LIST: &str = "project.list";
+    pub const WORKSPACE_ADD: &str = "workspace.add";
+    pub const WORKSPACE_REMOVE: &str = "workspace.remove";
+    pub const WORKSPACE_LIST: &str = "workspace.list";
     pub const CREDENTIAL_ADD: &str = "credential.add";
     pub const CREDENTIAL_LIST: &str = "credential.list";
     pub const CREDENTIAL_REMOVE: &str = "credential.remove";
@@ -209,6 +242,14 @@ impl Call {
             Call::SessionArchive(_) => Self::SESSION_ARCHIVE,
             Call::SessionUnarchive(_) => Self::SESSION_UNARCHIVE,
             Call::SessionSubscribe(_) => Self::SESSION_SUBSCRIBE,
+            Call::ConfigResolve(_) => Self::CONFIG_RESOLVE,
+            Call::ConfigSubscribe(_) => Self::CONFIG_SUBSCRIBE,
+            Call::ProjectAdd(_) => Self::PROJECT_ADD,
+            Call::ProjectRemove(_) => Self::PROJECT_REMOVE,
+            Call::ProjectList => Self::PROJECT_LIST,
+            Call::WorkspaceAdd(_) => Self::WORKSPACE_ADD,
+            Call::WorkspaceRemove(_) => Self::WORKSPACE_REMOVE,
+            Call::WorkspaceList => Self::WORKSPACE_LIST,
             Call::CredentialAdd(_) => Self::CREDENTIAL_ADD,
             Call::CredentialList => Self::CREDENTIAL_LIST,
             Call::CredentialRemove(_) => Self::CREDENTIAL_REMOVE,
@@ -218,7 +259,17 @@ impl Call {
 
     pub fn params(&self) -> Value {
         let value = match self {
-            Call::DaemonStatus | Call::DaemonShutdown | Call::CredentialList => return Value::Null,
+            Call::DaemonStatus
+            | Call::DaemonShutdown
+            | Call::CredentialList
+            | Call::ProjectList
+            | Call::WorkspaceList => return Value::Null,
+            Call::ConfigResolve(p)
+            | Call::ConfigSubscribe(p)
+            | Call::ProjectAdd(p)
+            | Call::ProjectRemove(p)
+            | Call::WorkspaceAdd(p)
+            | Call::WorkspaceRemove(p) => serde_json::to_value(p),
             Call::SessionCreate(p) => serde_json::to_value(p),
             Call::SessionList(p) => serde_json::to_value(p),
             Call::SessionRename(p) => serde_json::to_value(p),
@@ -261,6 +312,14 @@ impl Call {
             Self::SESSION_ARCHIVE => Call::SessionArchive(params(request)?),
             Self::SESSION_UNARCHIVE => Call::SessionUnarchive(params(request)?),
             Self::SESSION_SUBSCRIBE => Call::SessionSubscribe(params(request)?),
+            Self::CONFIG_RESOLVE => Call::ConfigResolve(params(request)?),
+            Self::CONFIG_SUBSCRIBE => Call::ConfigSubscribe(params(request)?),
+            Self::PROJECT_ADD => Call::ProjectAdd(params(request)?),
+            Self::PROJECT_REMOVE => Call::ProjectRemove(params(request)?),
+            Self::PROJECT_LIST => Call::ProjectList,
+            Self::WORKSPACE_ADD => Call::WorkspaceAdd(params(request)?),
+            Self::WORKSPACE_REMOVE => Call::WorkspaceRemove(params(request)?),
+            Self::WORKSPACE_LIST => Call::WorkspaceList,
             Self::CREDENTIAL_ADD => Call::CredentialAdd(params(request)?),
             Self::CREDENTIAL_LIST => Call::CredentialList,
             Self::CREDENTIAL_REMOVE => Call::CredentialRemove(params(request)?),
@@ -299,6 +358,31 @@ pub struct SessionResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionListResult {
     pub sessions: Vec<SessionInfo>,
+}
+
+/// Result of `config.resolve`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigResult {
+    pub resolution: Resolution,
+}
+
+/// Result of `project.add` and `project.remove`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectResult {
+    pub project: ProjectInfo,
+}
+
+/// Result of `project.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectListResult {
+    pub projects: Vec<ProjectInfo>,
+}
+
+/// Result of `workspace.add`, `workspace.remove` and `workspace.list`: the registered
+/// workspaces afterwards.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceListResult {
+    pub workspaces: Vec<WorkspaceInfo>,
 }
 
 /// Result of `credential.add`, `credential.remove` and `credential.set_default`.
@@ -461,7 +545,7 @@ mod tests {
         for call in [
             Call::SessionCreate(SessionCreateParams {
                 title: Some("t".into()),
-                working_dir: None,
+                working_dir: "/work".into(),
             }),
             Call::SessionList(SessionListParams {
                 include_archived: true,
@@ -516,6 +600,14 @@ mod tests {
                 verify: false,
             }),
             Call::CredentialList,
+            Call::ConfigResolve(FolderRef { path: "/p".into() }),
+            Call::ConfigSubscribe(FolderRef { path: "/p".into() }),
+            Call::ProjectAdd(FolderRef { path: "/p".into() }),
+            Call::ProjectRemove(FolderRef { path: "/p".into() }),
+            Call::ProjectList,
+            Call::WorkspaceAdd(FolderRef { path: "/w".into() }),
+            Call::WorkspaceRemove(FolderRef { path: "/w".into() }),
+            Call::WorkspaceList,
             Call::CredentialRemove(CredentialRef {
                 id: "anthropic-1a2b3c".into(),
             }),

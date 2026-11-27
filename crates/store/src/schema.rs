@@ -46,6 +46,13 @@ const MIGRATIONS: &[&str] = &[
         id TEXT PRIMARY KEY
     ) STRICT;
     ",
+    // 3: trusted projects, by canonical path. Adding a project is trusting it.
+    r"
+    CREATE TABLE projects (
+        path     TEXT PRIMARY KEY,
+        added_at INTEGER NOT NULL
+    ) STRICT;
+    ",
 ];
 
 /// The schema version this build writes.

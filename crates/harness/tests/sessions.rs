@@ -7,11 +7,24 @@ use std::time::Duration;
 use common::Home;
 use harness_client::{Client, ClientError, ConnectOptions, Subscription};
 use harness_proto::message::ErrorCode;
-use harness_proto::session::{SessionEvent, SubscriptionItem};
+use harness_proto::session::{SessionEvent, SessionInfo, SubscriptionItem};
 
 async fn client(home: &Home) -> Client {
     home.status(); // starts the daemon
     Client::connect(ConnectOptions::new(home.paths(), "test"))
+        .await
+        .unwrap()
+}
+
+/// Adds a project and creates a session in it.
+async fn new_session(home: &Home, client: &Client, title: Option<&str>) -> SessionInfo {
+    let project = home.folder("project");
+    client
+        .add_project(project.display().to_string())
+        .await
+        .unwrap();
+    client
+        .create_session(title.map(Into::into), project.display().to_string())
         .await
         .unwrap()
 }
@@ -36,12 +49,12 @@ fn event(item: SubscriptionItem) -> (u64, SessionEvent) {
 async fn sessions_are_created_renamed_and_archived() {
     let home = Home::new();
     let client = client(&home).await;
-    let session = client
-        .create_session(Some("first".into()), Some("/work".into()))
-        .await
-        .unwrap();
+    let session = new_session(&home, &client, Some("first")).await;
     assert_eq!(session.title.as_deref(), Some("first"));
-    assert_eq!(session.working_dir.as_deref(), Some("/work"));
+    assert_eq!(
+        session.working_dir,
+        Some(home.folder("project").display().to_string())
+    );
     assert_eq!(session.last_seq, 1);
 
     let renamed = client
@@ -66,10 +79,7 @@ async fn history_survives_a_daemon_restart() {
     let home = Home::new();
     let id = {
         let client = client(&home).await;
-        let session = client
-            .create_session(Some("kept".into()), None)
-            .await
-            .unwrap();
+        let session = new_session(&home, &client, Some("kept")).await;
         client
             .rename_session(session.id, Some("still kept".into()))
             .await
@@ -100,7 +110,7 @@ async fn history_survives_a_daemon_restart() {
 async fn subscriptions_from_several_clients_see_the_same_live_events() {
     let home = Home::new();
     let writer = client(&home).await;
-    let session = writer.create_session(None, None).await.unwrap();
+    let session = new_session(&home, &writer, None).await;
 
     let a = client(&home).await;
     let b = client(&home).await;
@@ -147,7 +157,7 @@ async fn subscribing_to_a_missing_session_fails() {
 async fn dropping_a_subscription_leaves_the_connection_usable() {
     let home = Home::new();
     let client = client(&home).await;
-    let session = client.create_session(None, None).await.unwrap();
+    let session = new_session(&home, &client, None).await;
     {
         let mut sub = client.subscribe(session.id, 0).await.unwrap();
         next(&mut sub).await;
@@ -173,11 +183,7 @@ async fn cancel_ends_the_stream_on_the_daemon() {
     use interprocess::local_socket::{GenericFilePath, tokio::Stream, tokio::prelude::*};
 
     let home = Home::new();
-    let session = client(&home)
-        .await
-        .create_session(None, None)
-        .await
-        .unwrap();
+    let session = new_session(&home, &client(&home).await, None).await;
 
     let name = home
         .socket()

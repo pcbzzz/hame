@@ -7,6 +7,7 @@
 //! 3. Open the session store (only the lock holder may write to it).
 //! 4. Bind the socket and serve connections until asked to stop.
 
+mod config;
 mod connection;
 mod credentials;
 pub mod secrets;
@@ -78,6 +79,7 @@ pub(crate) struct Shared {
     pub owner_uid: Option<u32>,
     pub store: Store,
     pub credentials: credentials::Credentials,
+    pub config: Arc<config::ConfigService>,
 }
 
 /// Runs the daemon until it receives SIGINT/SIGTERM or a `daemon.shutdown` call.
@@ -103,6 +105,7 @@ pub async fn run(paths: Paths) -> Result<(), RunError> {
         shutdown: shutdown_tx,
         owner_uid: fs::owner_uid(&paths.runtime),
         credentials: credentials::Credentials::new(store.clone(), secrets),
+        config: config::ConfigService::start(&paths, store.clone()),
         store,
     });
     info!(pid = std::process::id(), socket = %socket_path.display(), "daemon started");

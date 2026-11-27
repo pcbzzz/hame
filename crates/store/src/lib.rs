@@ -10,6 +10,7 @@
 //! See docs/architecture/event-log.md.
 
 mod credentials;
+mod projects;
 mod read;
 mod schema;
 mod subscription;
@@ -18,6 +19,7 @@ mod writer;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use harness_proto::config::ProjectInfo;
 use harness_proto::credential::{CredentialId, CredentialInfo};
 use harness_proto::session::{
     EventDecodeError, EventRecord, Seq, SessionEvent, SessionId, SessionInfo,
@@ -35,6 +37,8 @@ pub enum StoreError {
     NotFound(SessionId),
     #[error("credential {0} not found")]
     CredentialNotFound(String),
+    #[error("project {0} not found")]
+    ProjectNotFound(String),
     #[error("invalid event: {0}")]
     InvalidEvent(String),
     #[error(
@@ -212,6 +216,36 @@ impl Store {
 
     pub async fn credential(&self, id: CredentialId) -> Result<Option<CredentialInfo>, StoreError> {
         self.read(move |conn| credentials::get(conn, &id)).await
+    }
+
+    /// Adds (trusts) a project by canonical path. Adding one already there is a no-op.
+    pub async fn add_project(&self, path: String) -> Result<ProjectInfo, StoreError> {
+        self.project_write(|reply| projects::Command::Add { path, reply })
+            .await
+    }
+
+    /// Removes (stops trusting) a project.
+    pub async fn remove_project(&self, path: String) -> Result<ProjectInfo, StoreError> {
+        self.project_write(|reply| projects::Command::Remove { path, reply })
+            .await
+    }
+
+    /// Trusted projects, by path.
+    pub async fn list_projects(&self) -> Result<Vec<ProjectInfo>, StoreError> {
+        self.read(projects::list).await
+    }
+
+    async fn project_write(
+        &self,
+        command: impl FnOnce(projects::Reply) -> projects::Command,
+    ) -> Result<ProjectInfo, StoreError> {
+        let (reply, result) = oneshot::channel();
+        self.inner
+            .commands
+            .send(writer::Command::Project(command(reply)))
+            .await
+            .map_err(|_| StoreError::Closed)?;
+        result.await.map_err(|_| StoreError::Closed)?
     }
 
     async fn credential_write(

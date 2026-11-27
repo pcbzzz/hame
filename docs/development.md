@@ -1,6 +1,6 @@
 # Development
 
-How the code is built and tested. Nothing is scaffolded yet; crates are created when they have code (D28).
+How the code is built and tested. Crates are created when they have code (D28).
 
 ## Toolchain
 

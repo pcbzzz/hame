@@ -13,9 +13,10 @@ use std::time::Duration;
 use harness_proto::frame::{self, FrameError};
 use harness_proto::handshake::{self, DaemonInfo, Hello, HelloReply};
 use harness_proto::message::{
-    Call, ClientMessage, CredentialListResult, CredentialResult, ErrorBody, ErrorCode, Request,
-    RequestId, Response, ServerMessage, SessionListResult, SessionResult, ShutdownResult,
-    StatusResult, StreamEnded, StreamItem, error_response, ok_response,
+    Call, ClientMessage, ConfigResult, CredentialListResult, CredentialResult, ErrorBody,
+    ErrorCode, ProjectListResult, ProjectResult, Request, RequestId, Response, ServerMessage,
+    SessionListResult, SessionResult, ShutdownResult, StatusResult, StreamEnded, StreamItem,
+    WorkspaceListResult, error_response, ok_response,
 };
 use harness_proto::session::{SessionEvent, SubscriptionItem};
 use harness_store::{Item, StoreError};
@@ -206,11 +207,74 @@ async fn handle(
             let _ = ctx.shared.shutdown.send(true);
             return None;
         }
-        Call::SessionCreate(params) => store
-            .create_session(params.title, params.working_dir)
+        Call::SessionCreate(params) => {
+            // Sessions only run in projects you've added (D57).
+            let working_dir = params.working_dir;
+            let (location, canonical) = match ctx.shared.config.locate(&working_dir).await {
+                Ok(found) => found,
+                Err(error) => return Some(error_response(id, error)),
+            };
+            if location.project.is_none() {
+                let candidate = location
+                    .untrusted
+                    .map(|p| p.display().to_string())
+                    .unwrap_or(working_dir);
+                return Some(error_response(
+                    id,
+                    ErrorBody::new(
+                        ErrorCode::NotTrusted,
+                        format!("{candidate} isn't a project you've added; add it to trust it"),
+                    ),
+                ));
+            }
+            store
+                .create_session(params.title, Some(canonical.display().to_string()))
+                .await
+                .map(|w| to_result(&SessionResult { session: w.session }))
+                .map_err(store_error)
+        }
+        Call::ConfigResolve(params) => ctx
+            .shared
+            .config
+            .resolve(&params.path)
             .await
-            .map(|w| to_result(&SessionResult { session: w.session }))
-            .map_err(store_error),
+            .map(|(resolution, _)| to_result(&ConfigResult { resolution })),
+        Call::ConfigSubscribe(params) => {
+            return Some(subscribe_config(ctx, id, &params.path, cancel).await);
+        }
+        Call::ProjectAdd(params) => ctx
+            .shared
+            .config
+            .add_project(&params.path)
+            .await
+            .map(|project| to_result(&ProjectResult { project })),
+        Call::ProjectRemove(params) => ctx
+            .shared
+            .config
+            .remove_project(&params.path)
+            .await
+            .map(|project| to_result(&ProjectResult { project })),
+        Call::ProjectList => ctx
+            .shared
+            .config
+            .list_projects()
+            .await
+            .map(|projects| to_result(&ProjectListResult { projects })),
+        Call::WorkspaceAdd(params) => ctx
+            .shared
+            .config
+            .add_workspace(&params.path)
+            .await
+            .map(|workspaces| to_result(&WorkspaceListResult { workspaces })),
+        Call::WorkspaceRemove(params) => ctx
+            .shared
+            .config
+            .remove_workspace(&params.path)
+            .await
+            .map(|workspaces| to_result(&WorkspaceListResult { workspaces })),
+        Call::WorkspaceList => Ok(to_result(&WorkspaceListResult {
+            workspaces: ctx.shared.config.list_workspaces(),
+        })),
         Call::SessionList(params) => store
             .list_sessions(params.include_archived)
             .await
@@ -276,6 +340,49 @@ async fn handle(
         Ok(outcome) => Response { id, outcome },
         Err(error) => error_response(id, error),
     })
+}
+
+/// Streams the settings for a folder: the current resolution, then a fresh one whenever
+/// the config that applies there changes, until cancelled.
+async fn subscribe_config(
+    ctx: &RequestContext,
+    id: RequestId,
+    path: &str,
+    mut cancel: oneshot::Receiver<()>,
+) -> Response {
+    let mut subscription = match ctx.shared.config.subscribe(path).await {
+        Ok(subscription) => subscription,
+        Err(error) => return error_response(id, error),
+    };
+    let mut next = Some(subscription.initial.clone());
+    loop {
+        let resolution = match next.take() {
+            Some(resolution) => resolution,
+            None => tokio::select! {
+                _ = &mut cancel => {
+                    return error_response(id, ErrorBody::new(ErrorCode::Cancelled, "subscription cancelled"));
+                }
+                update = subscription.updates.recv() => match update {
+                    Some(resolution) => resolution,
+                    None => return ok_response(id, &StreamEnded {}),
+                },
+            },
+        };
+        let item = match serde_json::to_value(&resolution) {
+            Ok(item) => item,
+            Err(e) => {
+                return error_response(id, ErrorBody::new(ErrorCode::Internal, e.to_string()));
+            }
+        };
+        if ctx
+            .out
+            .send((ServerMessage::StreamItem(StreamItem { id, item }), None))
+            .await
+            .is_err()
+        {
+            return ok_response(id, &StreamEnded {});
+        }
+    }
 }
 
 async fn subscribe(

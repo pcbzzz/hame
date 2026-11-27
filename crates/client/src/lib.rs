@@ -12,14 +12,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use harness_proto::config::{ProjectInfo, Resolution, WorkspaceInfo};
 use harness_proto::credential::{CredentialId, CredentialInfo, Secret};
 use harness_proto::frame::{self, FrameError};
 use harness_proto::handshake::{Hello, HelloReply, Rejected, Welcome};
 use harness_proto::message::{
-    Call, ClientMessage, CredentialAddParams, CredentialListResult, CredentialRef,
-    CredentialResult, ErrorBody, Outcome, RequestId, ServerMessage, SessionCreateParams,
-    SessionListParams, SessionListResult, SessionRef, SessionRenameParams, SessionResult,
-    SessionSubscribeParams, ShutdownResult, StatusResult, decode_result,
+    Call, ClientMessage, ConfigResult, CredentialAddParams, CredentialListResult, CredentialRef,
+    CredentialResult, ErrorBody, FolderRef, Outcome, ProjectListResult, ProjectResult, RequestId,
+    ServerMessage, SessionCreateParams, SessionListParams, SessionListResult, SessionRef,
+    SessionRenameParams, SessionResult, SessionSubscribeParams, ShutdownResult, StatusResult,
+    WorkspaceListResult, decode_result,
 };
 use harness_proto::paths::Paths;
 use harness_proto::session::{Seq, SessionId, SessionInfo, SubscriptionItem};
@@ -193,15 +195,16 @@ impl Client {
         self.call(Call::DaemonShutdown).await
     }
 
+    /// Creates a session working in `working_dir`, which must be in a project you've added.
     pub async fn create_session(
         &self,
         title: Option<String>,
-        working_dir: Option<String>,
+        working_dir: impl Into<String>,
     ) -> Result<SessionInfo, ClientError> {
         let result: SessionResult = self
             .call(Call::SessionCreate(SessionCreateParams {
                 title,
-                working_dir,
+                working_dir: working_dir.into(),
             }))
             .await?;
         Ok(result.session)
@@ -292,8 +295,84 @@ impl Client {
         session: SessionId,
         after_seq: Seq,
     ) -> Result<Subscription, ClientError> {
+        self.stream(Call::SessionSubscribe(SessionSubscribeParams {
+            session,
+            after_seq,
+        }))
+        .await
+    }
+
+    /// The effective config for a folder: settings with where each came from, the
+    /// workspace and project it's in, and any problems with the files.
+    pub async fn resolve_config(&self, path: impl Into<String>) -> Result<Resolution, ClientError> {
+        let result: ConfigResult = self
+            .call(Call::ConfigResolve(FolderRef { path: path.into() }))
+            .await?;
+        Ok(result.resolution)
+    }
+
+    /// The effective config for a folder now, then again each time it changes.
+    pub async fn subscribe_config(
+        &self,
+        path: impl Into<String>,
+    ) -> Result<Subscription<Resolution>, ClientError> {
+        self.stream(Call::ConfigSubscribe(FolderRef { path: path.into() }))
+            .await
+    }
+
+    /// Adds (trusts) a project.
+    pub async fn add_project(&self, path: impl Into<String>) -> Result<ProjectInfo, ClientError> {
+        let result: ProjectResult = self
+            .call(Call::ProjectAdd(FolderRef { path: path.into() }))
+            .await?;
+        Ok(result.project)
+    }
+
+    pub async fn remove_project(
+        &self,
+        path: impl Into<String>,
+    ) -> Result<ProjectInfo, ClientError> {
+        let result: ProjectResult = self
+            .call(Call::ProjectRemove(FolderRef { path: path.into() }))
+            .await?;
+        Ok(result.project)
+    }
+
+    pub async fn list_projects(&self) -> Result<Vec<ProjectInfo>, ClientError> {
+        let result: ProjectListResult = self.call(Call::ProjectList).await?;
+        Ok(result.projects)
+    }
+
+    /// Adds a workspace to the global config file. Returns the workspaces now listed.
+    pub async fn add_workspace(
+        &self,
+        path: impl Into<String>,
+    ) -> Result<Vec<WorkspaceInfo>, ClientError> {
+        let result: WorkspaceListResult = self
+            .call(Call::WorkspaceAdd(FolderRef { path: path.into() }))
+            .await?;
+        Ok(result.workspaces)
+    }
+
+    /// Removes a workspace from the global config file. Returns the workspaces left.
+    pub async fn remove_workspace(
+        &self,
+        path: impl Into<String>,
+    ) -> Result<Vec<WorkspaceInfo>, ClientError> {
+        let result: WorkspaceListResult = self
+            .call(Call::WorkspaceRemove(FolderRef { path: path.into() }))
+            .await?;
+        Ok(result.workspaces)
+    }
+
+    pub async fn list_workspaces(&self) -> Result<Vec<WorkspaceInfo>, ClientError> {
+        let result: WorkspaceListResult = self.call(Call::WorkspaceList).await?;
+        Ok(result.workspaces)
+    }
+
+    /// Starts a streaming call.
+    async fn stream<T>(&self, call: Call) -> Result<Subscription<T>, ClientError> {
         let (tx, rx) = mpsc::channel(STREAM_BUFFER);
-        let call = Call::SessionSubscribe(SessionSubscribeParams { session, after_seq });
         let id = self.send(call, Waiter::Stream(tx)).await?;
         Ok(Subscription {
             id,
@@ -301,6 +380,7 @@ impl Client {
             writer: Arc::clone(&self.writer),
             pending: Arc::clone(&self.pending),
             finished: false,
+            item: std::marker::PhantomData,
         })
     }
 }
@@ -311,20 +391,21 @@ impl Drop for Client {
     }
 }
 
-/// A live stream of a session's events. Ends when the daemon ends it, the connection is
-/// lost, or it's dropped (which cancels it on the daemon).
+/// A live stream (a session's events by default). Ends when the daemon ends it, the
+/// connection is lost, or it's dropped (which cancels it on the daemon).
 #[derive(Debug)]
-pub struct Subscription {
+pub struct Subscription<T = SubscriptionItem> {
     id: RequestId,
     rx: mpsc::Receiver<StreamEvent>,
     writer: SharedWriter,
     pending: Pending,
     finished: bool,
+    item: std::marker::PhantomData<fn() -> T>,
 }
 
-impl Subscription {
+impl<T: DeserializeOwned> Subscription<T> {
     /// The next item, `Some(Err(..))` if the stream failed, or `None` once it has ended.
-    pub async fn next(&mut self) -> Option<Result<SubscriptionItem, ClientError>> {
+    pub async fn next(&mut self) -> Option<Result<T, ClientError>> {
         if self.finished {
             return None;
         }
@@ -350,7 +431,7 @@ impl Subscription {
     }
 }
 
-impl Drop for Subscription {
+impl<T> Drop for Subscription<T> {
     fn drop(&mut self) {
         if self.finished {
             return;

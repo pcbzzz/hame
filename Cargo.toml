@@ -19,6 +19,7 @@ all = { level = "warn", priority = -1 }
 harness-proto = { path = "crates/proto" }
 harness-daemon = { path = "crates/daemon" }
 harness-client = { path = "crates/client" }
+harness-config = { path = "crates/config" }
 harness-store = { path = "crates/store" }
 harness-llm = { path = "crates/llm" }
 harness-platform = { path = "crates/platform" }
@@ -29,13 +30,17 @@ bytes = "1"
 clap = { version = "4", features = ["derive"] }
 interprocess = { version = "2", features = ["tokio"] }
 keyring = "4"
+notify = { version = "9", features = ["tokio"] }
 rpassword = "7"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
+serde_ignored = "0.1"
 serde_json = { version = "1", features = ["preserve_order"] }
 tempfile = "3"
 thiserror = "2"
+toml = "1"
+toml_edit = "0.25"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "sync", "time", "signal", "process"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
