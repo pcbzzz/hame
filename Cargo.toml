@@ -28,6 +28,7 @@ harness-permissions = { path = "crates/permissions" }
 harness-shell = { path = "crates/shell" }
 
 anyhow = "1"
+getopts = "0.2"
 base64 = "0.23"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }

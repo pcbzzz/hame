@@ -166,14 +166,66 @@ fn timeout_durations_are_read_the_way_gnu_timeout_reads_them() {
 
 /// `sudo make` must never read as plain `make`.
 #[test]
-fn launchers_and_unread_wrapper_options_are_flagged_not_unwrapped() {
+fn launchers_are_flagged_not_unwrapped() {
     let sudo = first("sudo make install");
-    let unread = first("timeout --weird 5 ls");
 
     assert!(sudo.runs_another_command());
     assert_eq!(sudo.words, ["sudo", "make", "install"]);
-    assert!(!unread.complete);
-    assert_eq!(unread.words, ["timeout", "--weird", "5", "ls"]);
+}
+
+/// A misread wrapper hides the command it runs from rules and from the UI.
+#[test]
+fn wrapper_options_are_read_in_every_spelling_getopt_accepts() {
+    let timeout = |kill_after: u64, signal: Option<&str>| Wrapper::Timeout {
+        duration: Some(Duration::from_secs(10)),
+        kill_after: Some(Duration::from_secs(kill_after)),
+        signal: signal.map(String::from),
+    };
+    let cases: &[(&str, Wrapper)] = &[
+        ("timeout -k 5 10 rm -rf x", timeout(5, None)),
+        ("timeout -k5 10 rm -rf x", timeout(5, None)),
+        ("timeout --kill-after=5 10 rm -rf x", timeout(5, None)),
+        ("timeout --kill-after 5 10 rm -rf x", timeout(5, None)),
+        ("timeout -vk5 -sKILL 10 rm -rf x", timeout(5, Some("KILL"))),
+        ("timeout -k5 -- 10 rm -rf x", timeout(5, None)),
+        ("nice -n 5 rm -rf x", Wrapper::Nice { adjustment: 5 }),
+        ("nice -n5 rm -rf x", Wrapper::Nice { adjustment: 5 }),
+        (
+            "nice --adjustment=-5 rm -rf x",
+            Wrapper::Nice { adjustment: -5 },
+        ),
+        ("nice -10 rm -rf x", Wrapper::Nice { adjustment: 10 }),
+        ("nice --10 rm -rf x", Wrapper::Nice { adjustment: -10 }),
+        ("stdbuf --output=L -eL rm -rf x", Wrapper::Stdbuf),
+        ("time -p rm -rf x", Wrapper::Time),
+        ("command -p rm -rf x", Wrapper::Command),
+    ];
+
+    for (src, wrapper) in cases {
+        let command = first(src);
+        assert!(command.complete, "{src}");
+        assert_eq!(command.wrappers, std::slice::from_ref(wrapper), "{src}");
+        assert_eq!(command.words, ["rm", "-rf", "x"], "{src}");
+    }
+}
+
+/// Guessing where an unknown option's value ends could hide the command.
+#[test]
+fn unknown_wrapper_options_leave_the_reading_incomplete() {
+    // getopts doesn't take abbreviated long options (`--kill` for `--kill-after`).
+    for src in [
+        "timeout --weird 5 ls",
+        "timeout --kill=5 10 ls",
+        "nice -x ls",
+        "time -o out ls",
+        "stdbuf --bogus ls",
+    ] {
+        let command = first(src);
+
+        assert!(!command.complete, "{src}");
+        assert!(command.wrappers.is_empty(), "{src}");
+        assert_eq!(command.words.last().unwrap(), "ls", "{src}");
+    }
 }
 
 #[test]

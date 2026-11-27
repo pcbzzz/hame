@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use crate::options::{self, Opt};
+
 /// Commands that run another command in a way we don't read through, like `sudo`,
 /// `watch`, `xargs` or `eval`.
 const LAUNCHERS: &[&str] = &[
@@ -66,118 +68,105 @@ pub struct Command {
     pub complete: bool,
 }
 
-impl Command {
-    /// Reads `words` (never empty) into wrappers and the command they run.
-    pub fn read(env: Vec<(String, String)>, words: Vec<String>) -> Command {
-        let mut wrappers = Vec::new();
-        let mut rest = &words[..];
-        let complete = loop {
-            let Some((wrapper, skip)) = Self::wrapper(rest) else {
-                break true;
-            };
-            let Some(wrapper) = wrapper else {
-                break false;
-            };
-            // A wrapper with nothing after it is just a command.
-            if skip >= rest.len() {
-                break true;
-            }
+/// `timeout`'s options (GNU coreutils).
+const TIMEOUT: &[Opt] = &[
+    Opt::value("k", "kill-after"),
+    Opt::value("s", "signal"),
+    Opt::flag("v", "verbose"),
+    Opt::flag("", "foreground"),
+    Opt::flag("", "preserve-status"),
+];
 
-            wrappers.push(wrapper);
-            rest = &rest[skip..];
+/// `nice`'s options (GNU coreutils; BSD `nice` has only `-n`).
+const NICE: &[Opt] = &[Opt::value("n", "adjustment")];
+
+/// `stdbuf`'s options (GNU coreutils).
+const STDBUF: &[Opt] = &[
+    Opt::value("i", "input"),
+    Opt::value("o", "output"),
+    Opt::value("e", "error"),
+];
+
+/// The `time` keyword's options (bash; zsh's takes none, and `-p` is harmless there).
+const TIME: &[Opt] = &[Opt::flag("p", "")];
+
+/// The `command` builtin's options.
+const COMMAND: &[Opt] = &[Opt::flag("p", ""), Opt::flag("v", ""), Opt::flag("V", "")];
+
+/// What a command's words start with.
+enum Front {
+    /// A wrapper, and how many words it takes.
+    Wrapper(Wrapper, usize),
+    /// A wrapper whose options we can't read.
+    Unread,
+    /// Not a wrapper.
+    Command,
+}
+
+impl Front {
+    /// A wrapper whose options only change how it runs its command.
+    fn plain(wrapper: Wrapper, spec: &[Opt], args: &[String]) -> Front {
+        match options::read(spec, args) {
+            Some(read) => Front::Wrapper(wrapper, 1 + read.operands),
+            None => Front::Unread,
+        }
+    }
+
+    /// `nice`: `-n N`, `--adjustment=N`, GNU's old `-N` and `--N` forms, or 10 when not
+    /// given.
+    fn nice(args: &[String]) -> Front {
+        let legacy = args.first().and_then(|first| {
+            let (negative, digits) = match first.strip_prefix("--") {
+                Some(digits) => (true, digits),
+                None => (false, first.strip_prefix('-')?),
+            };
+            let number: i32 = digits
+                .chars()
+                .all(|c| c.is_ascii_digit())
+                .then(|| digits.parse().ok())??;
+
+            Some(if negative { -number } else { number })
+        });
+        if let Some(adjustment) = legacy {
+            return Front::Wrapper(Wrapper::Nice { adjustment }, 2);
+        }
+
+        let Some(read) = options::read(NICE, args) else {
+            return Front::Unread;
+        };
+        let adjustment = match read.value("adjustment") {
+            None => 10,
+            Some(value) => match value.parse() {
+                Ok(adjustment) => adjustment,
+                Err(_) => return Front::Unread,
+            },
         };
 
-        Command {
-            env,
-            wrappers,
-            words: rest.to_vec(),
-            complete,
-        }
+        Front::Wrapper(Wrapper::Nice { adjustment }, 1 + read.operands)
     }
 
-    /// The wrapper at the start of `words` and how many words it takes. `None` when the
-    /// first word isn't a wrapper; `Some((None, _))` when it is but its options aren't
-    /// recognized.
-    fn wrapper(words: &[String]) -> Option<(Option<Wrapper>, usize)> {
-        let unread = Some((None, 0));
-        let first = words.first()?.as_str();
-        let second = words.get(1).map(String::as_str);
+    /// `timeout`: its options, then the duration, then the command.
+    fn timeout(args: &[String]) -> Front {
+        let Some(read) = options::read(TIMEOUT, args) else {
+            return Front::Unread;
+        };
+        let Some(duration) = args.get(read.operands) else {
+            return Front::Command;
+        };
+        let timeout = Wrapper::Timeout {
+            duration: Front::duration(duration),
+            kill_after: read
+                .value("kill-after")
+                .as_deref()
+                .and_then(Front::duration),
+            signal: read.value("signal"),
+        };
 
-        match (first, second) {
-            ("nohup", _) => Some((Some(Wrapper::Nohup), 1)),
-            ("noglob", _) => Some((Some(Wrapper::Noglob), 1)),
-            ("time", Some("-p")) => Some((Some(Wrapper::Time), 2)),
-            ("time", _) => Some((Some(Wrapper::Time), 1)),
-            // `command -v x` asks about x; it doesn't run it.
-            ("command", Some(option)) if option.starts_with('-') => None,
-            ("command", _) => Some((Some(Wrapper::Command), 1)),
-            ("nice", _) => Self::nice(words).map_or(unread, |(w, n)| Some((Some(w), n))),
-            ("timeout" | "gtimeout", _) => {
-                Self::timeout(words).map_or(unread, |(w, n)| Some((Some(w), n)))
-            }
-            ("stdbuf", _) => {
-                Self::stdbuf_skip(words).map_or(unread, |n| Some((Some(Wrapper::Stdbuf), n)))
-            }
-            _ => None,
-        }
-    }
-
-    /// `nice` and how many words it takes. Without an adjustment it lowers priority by 10.
-    fn nice(words: &[String]) -> Option<(Wrapper, usize)> {
-        match words.get(1).map(String::as_str) {
-            Some("-n") => {
-                let adjustment = words.get(2)?.parse().ok()?;
-                Some((Wrapper::Nice { adjustment }, 3))
-            }
-            Some(option) if option.starts_with('-') => {
-                let adjustment = option[1..].parse().ok()?;
-                Some((Wrapper::Nice { adjustment }, 2))
-            }
-            _ => Some((Wrapper::Nice { adjustment: 10 }, 1)),
-        }
-    }
-
-    /// `timeout`, its options and its duration, and how many words they take.
-    fn timeout(words: &[String]) -> Option<(Wrapper, usize)> {
-        let mut kill_after = None;
-        let mut signal = None;
-        let mut i = 1;
-        loop {
-            let word = words.get(i)?.as_str();
-            match word {
-                "--foreground" | "--preserve-status" | "-v" | "--verbose" => i += 1,
-                "-k" | "--kill-after" => {
-                    kill_after = Self::duration(words.get(i + 1)?);
-                    i += 2;
-                }
-                "-s" | "--signal" => {
-                    signal = Some(words.get(i + 1)?.clone());
-                    i += 2;
-                }
-                _ if word.starts_with("--kill-after=") => {
-                    kill_after = Self::duration(&word["--kill-after=".len()..]);
-                    i += 1;
-                }
-                _ if word.starts_with("--signal=") => {
-                    signal = Some(word["--signal=".len()..].to_string());
-                    i += 1;
-                }
-                _ if word.starts_with('-') => return None,
-                _ => {
-                    let timeout = Wrapper::Timeout {
-                        duration: Self::duration(word),
-                        kill_after,
-                        signal,
-                    };
-
-                    return Some((timeout, i + 1));
-                }
-            }
-        }
+        Front::Wrapper(timeout, 1 + read.operands + 1)
     }
 
     /// A duration as GNU `timeout` reads it: a number of seconds, or with an `s`, `m`, `h`
-    /// or `d` suffix; fractions allowed.
+    /// or `d` suffix; fractions allowed. Negative or non-finite durations aren't read.
     fn duration(text: &str) -> Option<Duration> {
         let (number, unit) = match text.char_indices().last()? {
             (at, 's') => (&text[..at], 1.0),
@@ -190,23 +179,52 @@ impl Command {
 
         Duration::try_from_secs_f64(seconds * unit).ok()
     }
+}
 
-    /// How many words `stdbuf` and its options take.
-    fn stdbuf_skip(words: &[String]) -> Option<usize> {
-        let mut i = 1;
-        while let Some(word) = words.get(i) {
-            if matches!(word.as_str(), "-i" | "-o" | "-e") {
-                i += 2;
-            } else if word.starts_with("-i") || word.starts_with("-o") || word.starts_with("-e") {
-                i += 1;
-            } else if word.starts_with('-') {
-                return None;
-            } else {
-                break;
+impl Command {
+    /// Reads `words` (never empty) into wrappers and the command they run.
+    pub fn read(env: Vec<(String, String)>, words: Vec<String>) -> Command {
+        let mut wrappers = Vec::new();
+        let mut rest = &words[..];
+        let complete = loop {
+            match Self::front(rest) {
+                Front::Command => break true,
+                Front::Unread => break false,
+                // A wrapper with nothing after it is just a command.
+                Front::Wrapper(_, taken) if taken >= rest.len() => break true,
+                Front::Wrapper(wrapper, taken) => {
+                    wrappers.push(wrapper);
+                    rest = &rest[taken..];
+                }
             }
-        }
+        };
 
-        Some(i)
+        Command {
+            env,
+            wrappers,
+            words: rest.to_vec(),
+            complete,
+        }
+    }
+
+    /// What `words` (never empty) starts with.
+    fn front(words: &[String]) -> Front {
+        let (name, args) = words.split_first().expect("a command has a name");
+        match name.as_str() {
+            "nohup" => Front::plain(Wrapper::Nohup, &[], args),
+            "noglob" => Front::plain(Wrapper::Noglob, &[], args),
+            "time" => Front::plain(Wrapper::Time, TIME, args),
+            "stdbuf" => Front::plain(Wrapper::Stdbuf, STDBUF, args),
+            "command" => match options::read(COMMAND, args) {
+                // `command -v x` describes x; it doesn't run it.
+                Some(read) if read.has("v") || read.has("V") => Front::Command,
+                Some(read) => Front::Wrapper(Wrapper::Command, 1 + read.operands),
+                None => Front::Unread,
+            },
+            "nice" => Front::nice(args),
+            "timeout" | "gtimeout" => Front::timeout(args),
+            _ => Front::Command,
+        }
     }
 
     /// The command's name: its first word after the wrappers.

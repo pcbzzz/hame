@@ -360,3 +360,36 @@ fn commands_for_a_shell_without_a_grammar_ask() {
 
     assert!(asks(&ctx.decide(Request::Command("ls"))));
 }
+
+#[test]
+fn deny_rules_see_past_wrappers_however_their_options_are_spelled() {
+    let s = setup(&[], &[], &["Bash(rm -rf *)"]);
+
+    for command in [
+        "timeout -k 5 10 rm -rf x",
+        "timeout -k5 10 rm -rf x",
+        "timeout --kill=5 10 rm -rf x",
+        "nice -n 5 rm -rf x",
+        "nice -n5 rm -rf x",
+        "nice --adjustment=5 rm -rf x",
+        "nice -10 rm -rf x",
+        "time -p rm -rf x",
+        "stdbuf --output=L rm -rf x",
+    ] {
+        assert!(denies(&s.run(AllowAll, command)), "{command}");
+    }
+}
+
+#[test]
+fn deny_rules_see_past_launchers_and_wrappers_they_cant_read() {
+    let s = setup(&[], &[], &["Bash(rm -rf *)"]);
+
+    for command in [
+        "sudo -u x rm -rf /",
+        "timeout 5 sudo rm -rf /",
+        "time -o out rm -rf x",
+        "timeout --weird 5 rm -rf x",
+    ] {
+        assert!(denies(&s.run(AllowAll, command)), "{command}");
+    }
+}

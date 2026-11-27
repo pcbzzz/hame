@@ -12,6 +12,7 @@
 //!   aren't literal kept as written, so an `rm` inside `$(...)` or a loop is still seen.
 
 mod command;
+mod options;
 
 pub use command::{Command, Wrapper};
 

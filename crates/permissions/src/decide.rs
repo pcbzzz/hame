@@ -396,13 +396,20 @@ impl Context<'_> {
     }
 
     /// The forms deny and ask rules match a command's words in: as written, and without
-    /// plain wrappers (`timeout 5 git push` is still `git push`).
+    /// plain wrappers (`timeout 5 git push` is still `git push`). When the wrappers can't
+    /// all be read, or a launcher runs the rest (`sudo -u x rm -rf /`), every tail of the
+    /// words counts too: over-matching a deny rule is the safe side.
     fn rule_forms(words: &[String]) -> Vec<String> {
-        let written = words.join(" ");
         let command = Command::read(Vec::new(), words.to_vec());
-        let unwrapped = (command.complete && !command.wrappers.is_empty()).then(|| command.text());
+        let mut forms = vec![words.join(" ")];
+        if command.complete && !command.runs_another_command() {
+            forms.push(command.text());
+        } else {
+            forms.extend((1..command.words.len()).map(|at| command.words[at..].join(" ")));
+        }
+        forms.dedup();
 
-        std::iter::once(written).chain(unwrapped).collect()
+        forms
     }
 
     /// `path` made absolute against the working directory (`~` against home).
