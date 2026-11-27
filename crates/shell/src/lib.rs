@@ -15,8 +15,10 @@
 mod command;
 mod options;
 mod script;
+mod search_path;
 
 pub use command::{Command, Timeout};
+pub use search_path::SearchPath;
 
 use std::path::Path;
 
@@ -70,12 +72,13 @@ impl Shell {
         }
     }
 
-    pub fn parse(self, src: &str) -> Parsed {
+    /// Reads `src`, finding programs in `path` as the shell running it would.
+    pub fn parse(self, src: &str, path: &SearchPath) -> Parsed {
         let tree = self.tree(src);
         let source = Source(src);
         let root = tree.root_node();
         let plain = (src.len() <= MAX_COMMAND_LEN && !root.has_error())
-            .then(|| Walk::plain(source, root))
+            .then(|| Walk::plain(source, root, path))
             .flatten();
 
         let mut parsed = Parsed {
@@ -83,7 +86,7 @@ impl Shell {
             all: source.commands(root),
             all_redirects: source.redirects(root),
         };
-        parsed.add_scripts(self);
+        parsed.add_scripts(self, path);
 
         parsed
     }
@@ -107,10 +110,11 @@ impl Shell {
 impl Parsed {
     /// Adds the commands and redirects of the scripts its commands run, and of theirs. Each
     /// script is part of the command running it, so this ends.
-    fn add_scripts(&mut self, shell: Shell) {
+    fn add_scripts(&mut self, shell: Shell, path: &SearchPath) {
         let mut at = 0;
         while at < self.all.len() {
-            match Command::read(Vec::new(), self.all[at].clone()).script() {
+            let command = Command::read(Vec::new(), self.all[at].clone(), path);
+            match command.script(path) {
                 Some(Script::Words(words)) => self.all.push(words),
                 Some(Script::Text(text)) => {
                     // A script that isn't literal is kept as written; inside its quotes are
@@ -257,13 +261,15 @@ fn descendants(root: Node) -> impl Iterator<Item = Node> {
 /// Walks a tree that may be plain, collecting its parts and redirects.
 struct Walk<'a> {
     source: Source<'a>,
+    path: &'a SearchPath,
     plain: Plain,
 }
 
 impl<'a> Walk<'a> {
-    fn plain(source: Source<'a>, root: Node) -> Option<Plain> {
+    fn plain(source: Source<'a>, root: Node, path: &'a SearchPath) -> Option<Plain> {
         let mut walk = Walk {
             source,
+            path,
             plain: Plain::default(),
         };
         walk.statements(root)?;
@@ -347,7 +353,9 @@ impl<'a> Walk<'a> {
             return None;
         }
 
-        self.plain.commands.push(Command::read(env, words));
+        self.plain
+            .commands
+            .push(Command::read(env, words, self.path));
         Some(())
     }
 

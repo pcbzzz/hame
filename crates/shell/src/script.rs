@@ -1,6 +1,7 @@
 //! Scripts a command runs that are given as a string or as words: `sh -c`, `su -c`, `eval`,
 //! `watch`, `ssh`, `flock` and `script -c`.
 
+use crate::SearchPath;
 use crate::command::Command;
 use crate::options::{Opt, Spec};
 
@@ -15,7 +16,7 @@ pub(crate) enum Script {
 impl Command {
     /// The script it runs. When it couldn't be read or launches another command, the first
     /// script found in any of its tails, so `xargs sh -c '...'` is still seen.
-    pub(crate) fn script(&self) -> Option<Script> {
+    pub(crate) fn script(&self, path: &SearchPath) -> Option<Script> {
         if let Some(script) = self.own_script() {
             return Some(script);
         }
@@ -24,7 +25,7 @@ impl Command {
         }
 
         (1..self.words.len())
-            .find_map(|at| Command::read(Vec::new(), self.words[at..].to_vec()).own_script())
+            .find_map(|at| Command::read(Vec::new(), self.words[at..].to_vec(), path).own_script())
     }
 
     fn own_script(&self) -> Option<Script> {

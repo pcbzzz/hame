@@ -22,7 +22,7 @@ use tokio::sync::{Barrier, Notify};
 use harness_permissions::{Anchors, Context, Decision, Rule, RuleSet};
 use harness_proto::config::PermissionMode;
 use harness_proto::session::{GrantScope, PermissionAnswer, Remember};
-use harness_shell::Shell;
+use harness_shell::{SearchPath, Shell};
 
 use super::gate::{Gate, GateFuture, decide_access};
 use super::models::{ChoiceFuture, ModelChoice, ModelSource};
@@ -379,6 +379,7 @@ impl Gate for FixedGate {
                 roots: &roots,
                 home: &home,
                 shell: Some(Shell::Bash),
+                search_path: &SearchPath::new("/usr/bin:/bin".as_ref()),
                 rules: &rules,
                 forbidden: &[],
                 session_dirs: &[],

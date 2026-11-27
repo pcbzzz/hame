@@ -10,7 +10,7 @@ use harness_permissions::{Anchors, Context, Decision, Request, Rule, RuleSet};
 use harness_proto::config::{Level, Sourced};
 use harness_proto::paths::Paths;
 use harness_proto::session::{GrantScope, Remember, SessionId};
-use harness_shell::Shell;
+use harness_shell::{SearchPath, Shell};
 use harness_store::{Grant, Store};
 use tracing::warn;
 
@@ -64,6 +64,8 @@ pub(crate) struct ConfiguredGate {
     pub home: PathBuf,
     /// The login shell commands run in.
     pub shell: Option<Shell>,
+    /// Where commands find programs: the daemon's `PATH`, which they inherit.
+    pub search_path: SearchPath,
 }
 
 impl ConfiguredGate {
@@ -160,6 +162,7 @@ impl Gate for ConfiguredGate {
                 roots: &roots,
                 home: &self.home,
                 shell: self.shell,
+                search_path: &self.search_path,
                 rules: &rules,
                 forbidden: &forbidden,
                 session_dirs: &session_dirs,
@@ -246,6 +249,7 @@ mod tests {
             paths: paths.clone(),
             home: root.join("user"),
             shell: Some(Shell::Zsh),
+            search_path: SearchPath::new("/usr/bin:/bin".as_ref()),
         };
         Env {
             _dir: dir,

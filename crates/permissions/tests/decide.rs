@@ -4,13 +4,14 @@ use std::path::{Path, PathBuf};
 
 use harness_permissions::{Anchors, Context, Decision, Request, Rule, RuleSet};
 use harness_proto::config::PermissionMode::{self, AcceptEdits, AllowAll, Ask, ReadOnly};
-use harness_shell::Shell;
+use harness_shell::{SearchPath, Shell};
 
 const HARNESS_DATA: &str = "/home/me/.local/share/harness";
 const SESSION: &str = "/home/me/.local/share/harness/sessions/s1";
 
 struct Setup {
     rules: RuleSet,
+    search_path: SearchPath,
     roots: Vec<PathBuf>,
     forbidden: Vec<PathBuf>,
     session: Vec<PathBuf>,
@@ -34,6 +35,7 @@ fn setup(allow: &[&str], ask: &[&str], deny: &[&str]) -> Setup {
             ask: parse(ask),
             deny: parse(deny),
         },
+        search_path: SearchPath::new("/usr/local/bin:/usr/bin:/bin:.".as_ref()),
         roots: vec![PathBuf::from("/w/app")],
         forbidden: vec![PathBuf::from(HARNESS_DATA)],
         session: vec![PathBuf::from(SESSION)],
@@ -46,6 +48,7 @@ impl Setup {
             mode,
             rules: &self.rules,
             shell: Some(Shell::Zsh),
+            search_path: &self.search_path,
             cwd: Path::new("/w/app"),
             home: Path::new("/home/me"),
             roots: &self.roots,
@@ -433,10 +436,10 @@ fn deny_rules_see_commands_inside_strings() {
     }
 }
 
-/// An allow rule for `make` must not approve `sudo make`, nor a `/tmp/nice` that could be
-/// any program; `env -C /` must not pass for a read inside the project.
+/// An allow rule for `make` must not approve `sudo make`, nor a `/tmp/nice` outside `PATH`
+/// that could be any program; `env -C /` must not pass for a read inside the project.
 #[test]
-fn privileged_and_path_named_wrappers_are_never_approved_by_rules() {
+fn privileged_commands_and_wrappers_outside_the_path_are_never_approved_by_rules() {
     let s = setup(&["Bash(make *)"], &[], &[]);
 
     assert_eq!(s.run(Ask, "make install"), Decision::Allow);

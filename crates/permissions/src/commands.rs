@@ -48,8 +48,8 @@ const SAFE_ENV: &[&str] = &[
     "GIT_TERMINAL_PROMPT",
 ];
 
-/// A command rules may approve: only harmless variables in front, every wrapper read and
-/// none named by path, not raising privileges, and not launching another command.
+/// A command rules may approve: only harmless variables in front, every wrapper read, not
+/// raising privileges, and not launching another command.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Vouched<'a>(&'a Command);
 
@@ -60,9 +60,7 @@ impl<'a> Vouched<'a> {
             .iter()
             .all(|(name, _)| SAFE_ENV.contains(&name.as_str()));
 
-        let trusted = !command.privileged && !command.wrapper_by_path;
-
-        (safe_env && trusted && command.complete && !command.is_launcher())
+        (safe_env && !command.privileged && command.complete && !command.is_launcher())
             .then_some(Vouched(command))
     }
 

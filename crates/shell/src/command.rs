@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use getopts::Matches;
 
+use crate::SearchPath;
 use crate::options::{Opt, Spec};
 
 /// Shells: they run whatever script they're given or read.
@@ -55,8 +56,6 @@ pub struct Command {
     pub timeout: Option<Timeout>,
     /// Run with raised privileges, under `sudo`, `doas` or `pkexec`.
     pub privileged: bool,
-    /// A wrapper was named by path (`/usr/bin/nice`), which could be any program.
-    pub wrapper_by_path: bool,
 
     /// The command the wrappers run. Never empty.
     pub words: Vec<String>,
@@ -67,13 +66,16 @@ pub struct Command {
 
 impl Command {
     /// Reads `words` (never empty) into the command the wrappers run, peeling one wrapper
-    /// at a time.
-    pub fn read(mut env: Vec<(String, String)>, mut words: Vec<String>) -> Command {
+    /// at a time. A wrapper named by path counts only inside `path`.
+    pub fn read(
+        mut env: Vec<(String, String)>,
+        mut words: Vec<String>,
+        path: &SearchPath,
+    ) -> Command {
         let mut timeout: Option<Timeout> = None;
         let mut privileged = false;
-        let mut wrapper_by_path = false;
         let complete = loop {
-            match Layer::of(&words) {
+            match Layer::of(&words, path) {
                 Layer::Wrapper(wrapping, rest) => {
                     env.extend(wrapping.env);
                     timeout = match (timeout, wrapping.timeout) {
@@ -81,7 +83,6 @@ impl Command {
                         (outer, inner) => outer.or(inner),
                     };
                     privileged |= wrapping.privileged;
-                    wrapper_by_path |= words[0].contains('/');
                     words = rest;
                 }
                 Layer::Command => break true,
@@ -93,7 +94,6 @@ impl Command {
             env,
             timeout,
             privileged,
-            wrapper_by_path,
             words,
             complete,
         }
@@ -192,10 +192,14 @@ struct Wrapping {
 }
 
 impl Layer {
-    /// The outermost layer of `words` (never empty). Wrappers are known by file name, so
-    /// `/usr/bin/nice` is still `nice`.
-    fn of(words: &[String]) -> Layer {
+    /// The outermost layer of `words` (never empty). A wrapper named by path counts when the
+    /// path is where `path` finds programs, so `/usr/bin/nice` is `nice` but `/tmp/nice` is
+    /// just some program.
+    fn of(words: &[String], path: &SearchPath) -> Layer {
         let (name, args) = words.split_first().expect("a command has a name");
+        if !path.finds(name) {
+            return Layer::Command;
+        }
         let name = Command::file_name(name);
 
         match WRAPPERS.iter().find(|w| w.names.contains(&name)) {

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use harness_proto::config::PermissionMode;
 
-use harness_shell::{Command, Shell};
+use harness_shell::{Command, SearchPath, Shell};
 
 use crate::commands::Vouched;
 use crate::paths;
@@ -40,6 +40,8 @@ pub struct Context<'a> {
     pub rules: &'a RuleSet,
     /// The shell commands run in; `None` for one we can't parse.
     pub shell: Option<Shell>,
+    /// Where that shell finds programs.
+    pub search_path: &'a SearchPath,
 
     pub cwd: &'a Path,
     pub home: &'a Path,
@@ -211,11 +213,11 @@ impl Context<'_> {
                 }
             };
         };
-        let parsed = shell.parse(command);
+        let parsed = shell.parse(command, self.search_path);
 
         // Deny and ask rules match any command anywhere in it, however nested.
         let mut asked_by = None;
-        for form in parsed.all.iter().flat_map(|words| Self::rule_forms(words)) {
+        for form in parsed.all.iter().flat_map(|words| self.rule_forms(words)) {
             if let Some(rule) = self.rules.deny.iter().find(|r| r.matches_command(&form)) {
                 return Decision::deny(format!("`{form}` is denied by `{}`", rule.text));
             }
@@ -400,8 +402,8 @@ impl Context<'_> {
     /// all be read, or a launcher runs the rest (`xargs rm -rf`), every tail of the words
     /// counts too: over-matching a deny rule is the safe side. Each also counts with its
     /// command's path dropped, as `/bin/rm` is still `rm`.
-    fn rule_forms(words: &[String]) -> Vec<String> {
-        let command = Command::read(Vec::new(), words.to_vec());
+    fn rule_forms(&self, words: &[String]) -> Vec<String> {
+        let command = Command::read(Vec::new(), words.to_vec(), self.search_path);
         let mut tails = vec![words];
         if command.complete && !command.is_launcher() {
             tails.push(&command.words);

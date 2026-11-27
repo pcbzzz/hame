@@ -3,12 +3,19 @@
 
 use std::time::Duration;
 
-use harness_shell::{Command, Redirect, Shell, Timeout};
+use harness_shell::{Command, Parsed, Redirect, SearchPath, Shell, Timeout};
 
 const SHELLS: [Shell; 2] = [Shell::Bash, Shell::Zsh];
 
+/// With a trailing slash and relative entries, which must not count.
+const PATH: &str = "/usr/bin:/bin/:.::bin";
+
+fn parse(shell: Shell, src: &str) -> Parsed {
+    shell.parse(src, &SearchPath::new(PATH.as_ref()))
+}
+
 fn commands(shell: Shell, src: &str) -> Option<Vec<Command>> {
-    Some(shell.parse(src).plain?.commands)
+    Some(parse(shell, src).plain?.commands)
 }
 
 fn words(shell: Shell, src: &str) -> Option<Vec<Vec<String>>> {
@@ -173,16 +180,20 @@ fn launchers_are_flagged_not_unwrapped() {
     }
 }
 
-/// `/usr/bin/nice rm` hid `rm` from rules; `/tmp/nice` could be any program, so it's marked.
+/// `/usr/bin/nice rm` hid `rm` from rules, while `/tmp/nice` could be any program.
 #[test]
-fn wrappers_named_by_path_are_looked_past_and_marked() {
-    let by_path = first("/usr/bin/timeout 5 /usr/bin/nice rm -rf x");
-    let by_name = first("timeout 5 nice rm -rf x");
+fn wrappers_named_by_path_count_only_where_the_shell_finds_programs() {
+    let in_path = first("/usr/bin/timeout 5 /bin/../bin/nice rm -rf x");
 
-    assert_eq!(by_path.words, ["rm", "-rf", "x"]);
-    assert!(by_path.complete && by_path.wrapper_by_path);
-    assert_eq!(by_path.timeout, by_name.timeout);
-    assert!(!by_name.wrapper_by_path);
+    assert_eq!(in_path.words, ["rm", "-rf", "x"]);
+    assert!(in_path.complete);
+    assert_eq!(in_path.timeout, first("timeout 5 rm -rf x").timeout);
+    for src in ["/tmp/nice rm -rf x", "./nice rm -rf x", "bin/nice rm -rf x"] {
+        let command = first(src);
+
+        assert_eq!(command.args(), ["rm", "-rf", "x"], "{src}");
+        assert!(command.complete && !command.is_launcher(), "{src}");
+    }
 }
 
 /// `env` hid its command, and its variables (`env LD_PRELOAD=x.so cargo test`) must count as
@@ -257,12 +268,11 @@ fn commands_inside_strings_are_found() {
         "env -C / sh -c 'ls; rm -rf x'",
     ] {
         for shell in SHELLS {
-            assert!(shell.parse(src).all.contains(&rm), "{shell:?} {src}");
+            assert!(parse(shell, src).all.contains(&rm), "{shell:?} {src}");
         }
     }
     assert!(
-        Shell::Bash
-            .parse("bash -c 'echo hi > out'")
+        parse(Shell::Bash, "bash -c 'echo hi > out'")
             .all_redirects
             .iter()
             .any(|r| r.target == "out")
@@ -366,18 +376,20 @@ fn every_command_is_found_however_nested() {
 
     for shell in SHELLS {
         for (src, expected) in cases {
-            assert_eq!(shell.parse(src).all, owned(expected), "{shell:?} {src:?}");
+            assert_eq!(parse(shell, src).all, owned(expected), "{shell:?} {src:?}");
         }
     }
 }
 
 #[test]
 fn redirect_targets_are_found_in_plain_and_other_commands() {
-    let plain = Shell::Bash
-        .parse("cargo test > out.txt 2>&1 && cat < in.txt 2>/dev/null")
-        .plain
-        .unwrap();
-    let nested = Shell::Bash.parse("echo $(date) > ~/log");
+    let plain = parse(
+        Shell::Bash,
+        "cargo test > out.txt 2>&1 && cat < in.txt 2>/dev/null",
+    )
+    .plain
+    .unwrap();
+    let nested = parse(Shell::Bash, "echo $(date) > ~/log");
 
     assert_eq!(
         plain.redirects,
