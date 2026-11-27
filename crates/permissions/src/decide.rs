@@ -397,15 +397,30 @@ impl Context<'_> {
 
     /// The forms deny and ask rules match a command's words in: as written, and without
     /// plain wrappers (`timeout 5 git push` is still `git push`). When the wrappers can't
-    /// all be read, or a launcher runs the rest (`sudo -u x rm -rf /`), every tail of the
-    /// words counts too: over-matching a deny rule is the safe side.
+    /// all be read, or a launcher runs the rest (`xargs rm -rf`), every tail of the words
+    /// counts too: over-matching a deny rule is the safe side. Each also counts with its
+    /// command's path dropped, as `/bin/rm` is still `rm`.
     fn rule_forms(words: &[String]) -> Vec<String> {
         let command = Command::read(Vec::new(), words.to_vec());
-        let mut forms = vec![words.join(" ")];
+        let mut tails = vec![words];
         if command.complete && !command.is_launcher() {
-            forms.push(command.text());
+            tails.push(&command.words);
         } else {
-            forms.extend((1..command.words.len()).map(|at| command.words[at..].join(" ")));
+            tails.extend((1..command.words.len()).map(|at| &command.words[at..]));
+        }
+
+        let mut forms = Vec::new();
+        for tail in tails {
+            forms.push(tail.join(" "));
+            let name = &tail[0];
+            if let Some(program) = Path::new(name).file_name().and_then(|n| n.to_str())
+                && program != name
+            {
+                let words: Vec<&str> = std::iter::once(program)
+                    .chain(tail[1..].iter().map(String::as_str))
+                    .collect();
+                forms.push(words.join(" "));
+            }
         }
         forms.dedup();
 

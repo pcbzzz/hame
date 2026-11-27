@@ -1,21 +1,23 @@
 //! One plain command read into its parts: assignments in front, the wrappers it runs
-//! under (read so they can be looked past; only a timeout is kept), and the command they
-//! run.
+//! under (read so they can be looked past; only what the UI shows is kept), and the command
+//! they run.
 
+use std::path::Path;
 use std::time::Duration;
 
 use getopts::Matches;
 
 use crate::options::{Opt, Spec};
 
-/// Commands that run another command in a way we don't read through, like `sudo`,
-/// `watch`, `xargs` or `eval`.
+/// Shells: they run whatever script they're given or read.
+const SHELLS: &[&str] = &[
+    "sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "fish", "csh", "tcsh",
+];
+
+/// Commands that run another command in a way we don't read through, like `xargs`,
+/// `watch` or `su`.
 const LAUNCHERS: &[&str] = &[
     "watch",
-    "ionice",
-    "chrt",
-    "setsid",
-    "taskset",
     "strace",
     "ltrace",
     "script",
@@ -23,17 +25,15 @@ const LAUNCHERS: &[&str] = &[
     "unshare",
     "nsenter",
     "sandbox-exec",
-    "sudo",
-    "doas",
-    "pkexec",
     "su",
     "runuser",
-    "env",
     "xargs",
     "eval",
-    "exec",
     "source",
     ".",
+    "screen",
+    "tmux",
+    "busybox",
 ];
 
 /// A time limit a `timeout` wrapper puts on its command.
@@ -48,10 +48,16 @@ pub struct Timeout {
 /// A plain command read into its parts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
-    /// Variable assignments in front, like `RUST_LOG=debug`.
+    /// Variable assignments in front, like `RUST_LOG=debug`, and those wrappers set
+    /// (`env FOO=1`, `sudo FOO=1`).
     pub env: Vec<(String, String)>,
     /// The time limit from a `timeout` wrapper; with several, the one that fires first.
     pub timeout: Option<Timeout>,
+    /// Run with raised privileges, under `sudo`, `doas` or `pkexec`.
+    pub privileged: bool,
+    /// A wrapper was named by path (`/usr/bin/nice`), which could be any program.
+    pub wrapper_by_path: bool,
+
     /// The command the wrappers run. Never empty.
     pub words: Vec<String>,
     /// False when a wrapper's command line couldn't be read: `words` then starts at that
@@ -62,15 +68,20 @@ pub struct Command {
 impl Command {
     /// Reads `words` (never empty) into the command the wrappers run, peeling one wrapper
     /// at a time.
-    pub fn read(env: Vec<(String, String)>, mut words: Vec<String>) -> Command {
+    pub fn read(mut env: Vec<(String, String)>, mut words: Vec<String>) -> Command {
         let mut timeout: Option<Timeout> = None;
+        let mut privileged = false;
+        let mut wrapper_by_path = false;
         let complete = loop {
             match Layer::of(&words) {
-                Layer::Wrapper(limit, rest) => {
-                    timeout = match (timeout, limit) {
-                        (Some(outer), Some(inner)) => Some(outer.first_to_fire(inner)),
+                Layer::Wrapper(wrapping, rest) => {
+                    env.extend(wrapping.env);
+                    timeout = match (timeout, wrapping.timeout) {
+                        (Some(outer), Some(inner)) => Some(outer.min(inner)),
                         (outer, inner) => outer.or(inner),
                     };
+                    privileged |= wrapping.privileged;
+                    wrapper_by_path |= words[0].contains('/');
                     words = rest;
                 }
                 Layer::Command => break true,
@@ -81,6 +92,8 @@ impl Command {
         Command {
             env,
             timeout,
+            privileged,
+            wrapper_by_path,
             words,
             complete,
         }
@@ -89,6 +102,11 @@ impl Command {
     /// The command's name: its first word after the wrappers.
     pub fn name(&self) -> &str {
         &self.words[0]
+    }
+
+    /// The name without its path: `rm` for `/bin/rm`.
+    pub fn program(&self) -> &str {
+        Self::file_name(self.name())
     }
 
     /// The words after the name.
@@ -101,10 +119,21 @@ impl Command {
         self.words.join(" ")
     }
 
-    /// Whether it launches another command we don't read through (`sudo make`,
-    /// `watch ls`, `xargs rm`).
+    /// Whether it launches another command we don't read through (`xargs rm`, `watch ls`).
     pub fn is_launcher(&self) -> bool {
-        LAUNCHERS.contains(&self.name())
+        LAUNCHERS.contains(&self.program())
+    }
+
+    /// Whether it's a shell, which runs whatever script it's given or reads.
+    pub fn is_shell(&self) -> bool {
+        SHELLS.contains(&self.program())
+    }
+
+    fn file_name(word: &str) -> &str {
+        Path::new(word)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(word)
     }
 }
 
@@ -121,7 +150,7 @@ impl Timeout {
 
     /// Of two nested timeouts, the one that stops the command first. One whose duration
     /// can't be read can't be compared, so a known one wins.
-    fn first_to_fire(self, other: Timeout) -> Timeout {
+    fn min(self, other: Timeout) -> Timeout {
         match (self.duration, other.duration) {
             (Some(a), Some(b)) if b < a => other,
             (None, Some(_)) => other,
@@ -147,20 +176,29 @@ impl Timeout {
 
 /// The outermost layer of a command's words.
 enum Layer {
-    /// A wrapper (with the time limit it sets, if any) and the words of the command it runs.
-    Wrapper(Option<Timeout>, Vec<String>),
+    /// A wrapper, what it changes, and the words of the command it runs.
+    Wrapper(Wrapping, Vec<String>),
     /// A wrapper whose command line can't be read.
     Unreadable,
     /// The command itself.
     Command,
 }
 
+/// What one wrapper changes about the command it runs.
+struct Wrapping {
+    env: Vec<(String, String)>,
+    timeout: Option<Timeout>,
+    privileged: bool,
+}
+
 impl Layer {
-    /// The outermost layer of `words` (never empty).
+    /// The outermost layer of `words` (never empty). Wrappers are known by file name, so
+    /// `/usr/bin/nice` is still `nice`.
     fn of(words: &[String]) -> Layer {
         let (name, args) = words.split_first().expect("a command has a name");
+        let name = Command::file_name(name);
 
-        match WRAPPERS.iter().find(|w| w.names.contains(&name.as_str())) {
+        match WRAPPERS.iter().find(|w| w.names.contains(&name)) {
             Some(syntax) => syntax.peel(args),
             None => Layer::Command,
         }
@@ -174,16 +212,31 @@ struct Syntax {
     options: Spec,
     /// Operands the wrapper takes before the command, like `timeout`'s duration.
     operands: usize,
-    /// Rewrites old spellings getopts doesn't read into ones it does.
+    /// Takes `NAME=VALUE` operands before the command, like `env`.
+    assignments: bool,
+    /// Rewrites spellings getopts doesn't read into ones it does.
     normalize: fn(&[String]) -> Vec<String>,
-    /// Whether the options make it a wrapper: `command -v` describes instead of running,
-    /// and `nice -n abc` fails without running anything.
+    /// Whether the options and operands make it a wrapper: `command -v` describes instead of
+    /// running, and `nice -n abc` fails without running anything.
     accepts: fn(&Matches) -> bool,
     /// The time limit it sets, for `timeout`.
     limit: Option<fn(&Matches, &[String]) -> Timeout>,
+    /// Runs its command with raised privileges.
+    privileged: bool,
 }
 
 impl Syntax {
+    const PLAIN: Syntax = Syntax {
+        names: &[],
+        options: Spec(&[]),
+        operands: 0,
+        assignments: false,
+        normalize: <[String]>::to_vec,
+        accepts: |_| true,
+        limit: None,
+        privileged: false,
+    };
+
     fn peel(&self, args: &[String]) -> Layer {
         let Some(matches) = self.options.parse(&(self.normalize)(args)) else {
             return Layer::Unreadable;
@@ -191,42 +244,63 @@ impl Syntax {
         if !(self.accepts)(&matches) {
             return Layer::Unreadable;
         }
-        // A wrapper with nothing to run is just a command (`timeout 5`, `nice`).
-        if matches.free.len() <= self.operands {
+
+        // A wrapper with nothing to run is just a command (`timeout 5`, `nice`, `env A=1`).
+        let Some((operands, rest)) = matches.free.split_at_checked(self.operands) else {
+            return Layer::Command;
+        };
+        let env: Vec<(String, String)> = if self.assignments {
+            rest.iter().map_while(|w| Self::assignment(w)).collect()
+        } else {
+            Vec::new()
+        };
+        let command = &rest[env.len()..];
+        if command.is_empty() {
             return Layer::Command;
         }
 
-        let (operands, command) = matches.free.split_at(self.operands);
-        let limit = self.limit.map(|limit| limit(&matches, operands));
+        let wrapping = Wrapping {
+            env,
+            timeout: self.limit.map(|limit| limit(&matches, operands)),
+            privileged: self.privileged,
+        };
 
-        Layer::Wrapper(limit, command.to_vec())
+        Layer::Wrapper(wrapping, command.to_vec())
     }
 
-    /// GNU `nice`'s old `-N` and `--N` forms, as `-n N` and `-n -N`.
-    fn old_nice_spelling(args: &[String]) -> Vec<String> {
-        let Some((first, rest)) = args.split_first() else {
-            return Vec::new();
-        };
-        let digits = first.strip_prefix("--").or_else(|| first.strip_prefix('-'));
-        let old = digits.filter(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()));
-        let Some(digits) = old else {
-            return args.to_vec();
-        };
-        let adjustment = if first.starts_with("--") {
-            format!("-{digits}")
-        } else {
-            digits.to_string()
-        };
+    /// `env` and `sudo` take any word with an `=` before the command as an assignment.
+    fn assignment(word: &str) -> Option<(String, String)> {
+        let (name, value) = word.split_once('=')?;
 
-        ["-n".to_string(), adjustment]
-            .into_iter()
-            .chain(rest.iter().cloned())
-            .collect()
+        Some((name.to_string(), value.to_string()))
+    }
+
+    /// Whether the first operand is a number, like `chrt`'s priority: newer `chrt` makes it
+    /// optional, so a command there must not be taken for it.
+    fn numeric_operand(matches: &Matches) -> bool {
+        matches
+            .free
+            .first()
+            .is_some_and(|operand| operand.parse::<i32>().is_ok())
     }
 }
 
-/// The wrappers looked past, with the options of their GNU coreutils versions (BSD `nice`
-/// has only `-n`; the `time` keyword's only option is bash's `-p`).
+/// GNU and BSD `env`. Left out, so they read as incomplete: `-C` (changes the working folder,
+/// which could fool a check of the paths a command reads), `-S` (splits a string into the
+/// command), `-a` and `-P` (change which program runs or how it sees its name).
+const ENV_OPTIONS: Spec = Spec(&[
+    Opt::flag("i", "ignore-environment"),
+    Opt::value("u", "unset"),
+    Opt::flag("v", "debug"),
+    Opt::optional("block-signal"),
+    Opt::optional("default-signal"),
+    Opt::optional("ignore-signal"),
+    Opt::flag("", "list-signal-handling"),
+]);
+
+/// The wrappers looked past, with the options of their GNU, util-linux or BSD versions.
+/// Options that stop it running a command, act on other processes, or change the folder it
+/// runs in are left out, so those spellings read as incomplete.
 const WRAPPERS: &[Syntax] = &[
     Syntax {
         names: &["timeout", "gtimeout"],
@@ -238,21 +312,38 @@ const WRAPPERS: &[Syntax] = &[
             Opt::flag("", "preserve-status"),
         ]),
         operands: 1,
-        normalize: <[String]>::to_vec,
-        accepts: |_| true,
         limit: Some(Timeout::read),
+        ..Syntax::PLAIN
     },
     Syntax {
         names: &["nice"],
         options: Spec(&[Opt::value("n", "adjustment")]),
-        operands: 0,
-        normalize: Syntax::old_nice_spelling,
         accepts: |m| {
             m.opt_strs("adjustment")
                 .iter()
                 .all(|a| a.parse::<i32>().is_ok())
         },
-        limit: None,
+        normalize: |args| {
+            let Some((first, rest)) = args.split_first() else {
+                return Vec::new();
+            };
+            let digits = first.strip_prefix("--").or_else(|| first.strip_prefix('-'));
+            let old = digits.filter(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()));
+            let Some(digits) = old else {
+                return args.to_vec();
+            };
+            let adjustment = if first.starts_with("--") {
+                format!("-{digits}")
+            } else {
+                digits.to_string()
+            };
+
+            ["-n".to_string(), adjustment]
+                .into_iter()
+                .chain(rest.iter().cloned())
+                .collect()
+        },
+        ..Syntax::PLAIN
     },
     Syntax {
         names: &["stdbuf"],
@@ -261,33 +352,167 @@ const WRAPPERS: &[Syntax] = &[
             Opt::value("o", "output"),
             Opt::value("e", "error"),
         ]),
-        operands: 0,
-        normalize: <[String]>::to_vec,
-        accepts: |_| true,
-        limit: None,
+        ..Syntax::PLAIN
     },
+    // The bash keyword's `-p`, GNU `time` and BSD `time`. `-o` writes a file.
     Syntax {
-        names: &["time"],
-        options: Spec(&[Opt::flag("p", "")]),
-        operands: 0,
-        normalize: <[String]>::to_vec,
-        accepts: |_| true,
-        limit: None,
+        names: &["time", "gtime"],
+        options: Spec(&[
+            Opt::flag("p", "portability"),
+            Opt::value("f", "format"),
+            Opt::flag("v", "verbose"),
+            Opt::flag("q", "quiet"),
+            Opt::flag("l", ""),
+            Opt::flag("h", ""),
+        ]),
+        ..Syntax::PLAIN
     },
     Syntax {
         names: &["command"],
         options: Spec(&[Opt::flag("p", ""), Opt::flag("v", ""), Opt::flag("V", "")]),
-        operands: 0,
-        normalize: <[String]>::to_vec,
         accepts: |m| !m.opt_present("v") && !m.opt_present("V"),
-        limit: None,
+        ..Syntax::PLAIN
+    },
+    // zsh's precommand modifiers, `builtin` and `nohup`. `exec -a` changes the name a
+    // program sees, which multi-call programs act on.
+    Syntax {
+        names: &["nohup", "noglob", "nocorrect", "builtin", "-"],
+        ..Syntax::PLAIN
     },
     Syntax {
-        names: &["nohup", "noglob"],
-        options: Spec(&[]),
-        operands: 0,
-        normalize: <[String]>::to_vec,
-        accepts: |_| true,
-        limit: None,
+        names: &["exec"],
+        options: Spec(&[Opt::flag("c", ""), Opt::flag("l", "")]),
+        ..Syntax::PLAIN
+    },
+    Syntax {
+        names: &["env"],
+        options: ENV_OPTIONS,
+        assignments: true,
+        normalize: |args| {
+            let Some(matches) = ENV_OPTIONS.parse(args) else {
+                return args.to_vec();
+            };
+            if matches.free.first().map(String::as_str) != Some("-") {
+                return args.to_vec();
+            }
+            let options = &args[..args.len() - matches.free.len()];
+
+            std::iter::once("-i".to_string())
+                .chain(options.iter().cloned())
+                .chain(matches.free[1..].iter().cloned())
+                .collect()
+        },
+        ..Syntax::PLAIN
+    },
+    Syntax {
+        names: &["caffeinate"],
+        options: Spec(&[
+            Opt::flag("d", ""),
+            Opt::flag("i", ""),
+            Opt::flag("m", ""),
+            Opt::flag("s", ""),
+            Opt::flag("u", ""),
+            Opt::value("t", ""),
+            Opt::value("w", ""),
+        ]),
+        ..Syntax::PLAIN
+    },
+    Syntax {
+        names: &["unbuffer"],
+        options: Spec(&[Opt::flag("p", "")]),
+        ..Syntax::PLAIN
+    },
+    Syntax {
+        names: &["ionice"],
+        options: Spec(&[
+            Opt::value("c", "class"),
+            Opt::value("n", "classdata"),
+            Opt::flag("t", "ignore"),
+        ]),
+        ..Syntax::PLAIN
+    },
+    Syntax {
+        names: &["chrt"],
+        options: Spec(&[
+            Opt::flag("b", "batch"),
+            Opt::flag("d", "deadline"),
+            Opt::flag("f", "fifo"),
+            Opt::flag("i", "idle"),
+            Opt::flag("o", "other"),
+            Opt::flag("r", "rr"),
+            Opt::flag("R", "reset-on-fork"),
+            Opt::value("T", "sched-runtime"),
+            Opt::value("P", "sched-period"),
+            Opt::value("D", "sched-deadline"),
+            Opt::flag("v", "verbose"),
+        ]),
+        operands: 1,
+        accepts: Syntax::numeric_operand,
+        ..Syntax::PLAIN
+    },
+    Syntax {
+        names: &["taskset"],
+        options: Spec(&[Opt::flag("c", "cpu-list"), Opt::flag("a", "all-tasks")]),
+        operands: 1,
+        ..Syntax::PLAIN
+    },
+    Syntax {
+        names: &["setsid"],
+        options: Spec(&[
+            Opt::flag("c", "ctty"),
+            Opt::flag("f", "fork"),
+            Opt::flag("w", "wait"),
+        ]),
+        ..Syntax::PLAIN
+    },
+    // `-e` edits files, `-l`, `-v`, `-K` and `-V` run nothing, `-h` takes an optional host
+    // getopts can't read, and `-D` changes the working folder.
+    Syntax {
+        names: &["sudo"],
+        options: Spec(&[
+            Opt::value("u", "user"),
+            Opt::value("g", "group"),
+            Opt::value("C", "close-from"),
+            Opt::value("p", "prompt"),
+            Opt::value("r", "role"),
+            Opt::value("t", "type"),
+            Opt::value("T", "command-timeout"),
+            Opt::value("R", "chroot"),
+            Opt::value("a", ""),
+            Opt::value("c", ""),
+            Opt::flag("A", "askpass"),
+            Opt::flag("b", "background"),
+            Opt::flag("B", "bell"),
+            Opt::flag("E", ""),
+            Opt::optional("preserve-env"),
+            Opt::flag("H", "set-home"),
+            Opt::flag("k", "reset-timestamp"),
+            Opt::flag("n", "non-interactive"),
+            Opt::flag("P", "preserve-groups"),
+            Opt::flag("S", "stdin"),
+            Opt::flag("N", "no-update"),
+            Opt::flag("i", "login"),
+            Opt::flag("s", "shell"),
+        ]),
+        assignments: true,
+        privileged: true,
+        ..Syntax::PLAIN
+    },
+    // `-C` checks a config and `-L` clears credentials, running nothing.
+    Syntax {
+        names: &["doas"],
+        options: Spec(&[Opt::value("u", ""), Opt::flag("n", ""), Opt::flag("s", "")]),
+        privileged: true,
+        ..Syntax::PLAIN
+    },
+    Syntax {
+        names: &["pkexec"],
+        options: Spec(&[
+            Opt::value("u", "user"),
+            Opt::flag("", "disable-internal-agent"),
+            Opt::flag("", "keep-cwd"),
+        ]),
+        privileged: true,
+        ..Syntax::PLAIN
     },
 ];

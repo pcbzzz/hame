@@ -48,13 +48,8 @@ const SAFE_ENV: &[&str] = &[
     "GIT_TERMINAL_PROMPT",
 ];
 
-/// Shells: never suggested as the start of a rule.
-const SHELLS: &[&str] = &[
-    "sh", "bash", "zsh", "fish", "csh", "tcsh", "ksh", "mksh", "dash", "ash", "busybox",
-];
-
-/// A command rules may approve: only harmless variables in front, every wrapper read,
-/// and not launching another command.
+/// A command rules may approve: only harmless variables in front, every wrapper read and
+/// none named by path, not raising privileges, and not launching another command.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Vouched<'a>(&'a Command);
 
@@ -65,7 +60,10 @@ impl<'a> Vouched<'a> {
             .iter()
             .all(|(name, _)| SAFE_ENV.contains(&name.as_str()));
 
-        (safe_env && command.complete && !command.is_launcher()).then_some(Vouched(command))
+        let trusted = !command.privileged && !command.wrapper_by_path;
+
+        (safe_env && trusted && command.complete && !command.is_launcher())
+            .then_some(Vouched(command))
     }
 
     pub(crate) fn words(&self) -> &'a [String] {
@@ -230,7 +228,7 @@ impl<'a> Vouched<'a> {
     /// command when that isn't a sensible prefix.
     pub(crate) fn suggested_rule(&self) -> String {
         let first = self.0.name();
-        if SHELLS.contains(&first) {
+        if self.0.is_shell() {
             return self.0.text();
         }
 

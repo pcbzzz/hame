@@ -162,13 +162,111 @@ fn timeout_durations_are_read_the_way_gnu_timeout_reads_them() {
     );
 }
 
-/// `sudo make` must never read as plain `make`.
+/// `xargs rm` must never read as plain `rm`, nor `/usr/bin/xargs` as an ordinary command.
 #[test]
 fn launchers_are_flagged_not_unwrapped() {
-    let sudo = first("sudo make install");
+    for src in ["xargs rm -rf", "/usr/bin/xargs rm -rf", "nice watch rm -rf"] {
+        let command = first(src);
 
-    assert!(sudo.is_launcher());
-    assert_eq!(sudo.words, ["sudo", "make", "install"]);
+        assert!(command.is_launcher(), "{src}");
+        assert_eq!(command.args(), ["rm", "-rf"], "{src}");
+    }
+}
+
+/// `/usr/bin/nice rm` hid `rm` from rules; `/tmp/nice` could be any program, so it's marked.
+#[test]
+fn wrappers_named_by_path_are_looked_past_and_marked() {
+    let by_path = first("/usr/bin/timeout 5 /usr/bin/nice rm -rf x");
+    let by_name = first("timeout 5 nice rm -rf x");
+
+    assert_eq!(by_path.words, ["rm", "-rf", "x"]);
+    assert!(by_path.complete && by_path.wrapper_by_path);
+    assert_eq!(by_path.timeout, by_name.timeout);
+    assert!(!by_name.wrapper_by_path);
+}
+
+/// `env` hid its command, and its variables (`env LD_PRELOAD=x.so cargo test`) must count as
+/// the command's own.
+#[test]
+fn env_assignments_join_the_command_s_variables() {
+    let env = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect()
+    };
+    let cases: &[(&str, &[(&str, &str)])] = &[
+        ("A=1 env -u X B=2 make", &[("A", "1"), ("B", "2")]),
+        ("env - B=2 make", &[("B", "2")]),
+        ("env -i -- B= make", &[("B", "")]),
+        // GNU and BSD `env` take any word with an `=` as an assignment.
+        ("env a-b=1 make", &[("a-b", "1")]),
+        ("sudo LD_PRELOAD=x.so make", &[("LD_PRELOAD", "x.so")]),
+    ];
+
+    for (src, expected) in cases {
+        let command = first(src);
+
+        assert!(command.complete, "{src}");
+        assert_eq!(command.words, ["make"], "{src}");
+        assert_eq!(command.env, env(expected), "{src}");
+    }
+}
+
+/// The UI shows a command run with raised privileges, and rules must never approve one.
+#[test]
+fn privileged_wrappers_are_read_through_and_marked() {
+    for src in [
+        "sudo make install",
+        "sudo -u root -E --preserve-env=PATH make install",
+        "timeout 60 sudo -n make install",
+        "doas -u root make install",
+        "pkexec --user root make install",
+        "/usr/bin/sudo make install",
+    ] {
+        let command = first(src);
+
+        assert!(command.complete && command.privileged, "{src}");
+        assert_eq!(command.words, ["make", "install"], "{src}");
+    }
+    assert!(!first("nice make install").privileged);
+}
+
+/// A deny rule for `rm` missed `bash -c 'ls; rm -rf x'`.
+#[test]
+fn commands_inside_strings_are_found() {
+    let rm = owned(&[&["rm", "-rf", "x"]]).remove(0);
+
+    for src in [
+        "bash -c 'cd y && rm -rf x'",
+        "sh -ec \"ls; rm -rf x\"",
+        "bash -o errexit -c 'rm -rf x'",
+        "sudo sh -c 'ls | rm -rf x'",
+        "bash -c 'bash -c \"rm -rf x\"'",
+        "fish --command='rm -rf x'",
+        "su -lc 'rm -rf x'",
+        "su root --command 'rm -rf x'",
+        "eval 'ls; rm -rf x'",
+        "watch -n 1 'ls; rm -rf x'",
+        "watch -x rm -rf x",
+        "ssh -p 22 host -t 'ls; rm -rf x'",
+        "flock /tmp/lock -c 'ls; rm -rf x'",
+        "flock -w 5 /tmp/lock rm -rf x",
+        "script -q -c 'ls; rm -rf x' /dev/null",
+        "xargs -0 sh -c 'ls; rm -rf x'",
+        "env -C / sh -c 'ls; rm -rf x'",
+    ] {
+        for shell in SHELLS {
+            assert!(shell.parse(src).all.contains(&rm), "{shell:?} {src}");
+        }
+    }
+    assert!(
+        Shell::Bash
+            .parse("bash -c 'echo hi > out'")
+            .all_redirects
+            .iter()
+            .any(|r| r.target == "out")
+    );
 }
 
 /// A misread wrapper hides the command it runs from rules and from the UI.
@@ -195,7 +293,20 @@ fn wrapper_options_are_read_in_every_spelling_getopt_accepts() {
         ("nice --10 rm -rf x", None),
         ("stdbuf --output=L -eL rm -rf x", None),
         ("time -p rm -rf x", None),
+        ("gtime -f %e -v rm -rf x", None),
         ("command -p rm -rf x", None),
+        ("builtin rm -rf x", None),
+        ("nocorrect rm -rf x", None),
+        ("exec -cl rm -rf x", None),
+        ("env -i rm -rf x", None),
+        ("env --ignore-signal=INT rm -rf x", None),
+        ("caffeinate -i -t 60 rm -rf x", None),
+        ("unbuffer -p rm -rf x", None),
+        ("ionice -c 3 -t rm -rf x", None),
+        ("chrt -o 0 rm -rf x", None),
+        ("taskset -c 0-3 rm -rf x", None),
+        ("setsid -fw rm -rf x", None),
+        ("sudo -- rm -rf x", None),
     ];
 
     for (src, expected) in cases {
@@ -218,6 +329,17 @@ fn unknown_wrapper_options_leave_the_reading_incomplete() {
         "nice -n abc ls",
         "time -o out ls",
         "stdbuf --bogus ls",
+        // These change the folder the command runs in, or which program runs.
+        "env -C / ls",
+        "env -S 'a b' ls",
+        "sudo -D / ls",
+        "exec -a name ls",
+        // These act on other processes or edit files rather than running a command.
+        "ionice -p 1 ls",
+        "chrt -p 1 ls",
+        "sudo -e ls",
+        // Newer `chrt` takes no priority with `-o`; `ls` mustn't be taken for one.
+        "chrt -o ls",
     ] {
         let command = first(src);
 

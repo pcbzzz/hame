@@ -209,6 +209,7 @@ fn unknown_variables_stop_allow_rules() {
     let s = setup(&["Bash(cargo test *)"], &[], &[]);
 
     assert!(asks(&s.run(Ask, "LD_PRELOAD=x.so cargo test")));
+    assert!(asks(&s.run(Ask, "env LD_PRELOAD=x.so cargo test")));
 }
 
 #[test]
@@ -392,4 +393,56 @@ fn deny_rules_see_past_launchers_and_wrappers_they_cant_read() {
     ] {
         assert!(denies(&s.run(AllowAll, command)), "{command}");
     }
+}
+
+#[test]
+fn deny_rules_see_past_paths_and_every_wrapper() {
+    let s = setup(&[], &[], &["Bash(rm -rf *)"]);
+
+    for command in [
+        "/bin/rm -rf x",
+        "/usr/bin/nice rm -rf x",
+        "/usr/bin/xargs rm -rf x",
+        "env a-b=1 rm -rf x",
+        "env - rm -rf x",
+        "env -C / rm -rf x",
+        "sudo -E rm -rf x",
+        "doas rm -rf x",
+        "caffeinate -i rm -rf x",
+        "exec rm -rf x",
+        "setsid -f rm -rf x",
+    ] {
+        assert!(denies(&s.run(AllowAll, command)), "{command}");
+    }
+}
+
+#[test]
+fn deny_rules_see_commands_inside_strings() {
+    let s = setup(&[], &[], &["Bash(rm -rf *)"]);
+
+    for command in [
+        "bash -c 'ls; rm -rf x'",
+        "sudo sh -c \"ls && rm -rf x\"",
+        "su -c 'ls; rm -rf x'",
+        "eval 'ls; rm -rf x'",
+        "watch 'ls; rm -rf x'",
+        "ssh host 'ls; rm -rf x'",
+        "xargs sh -c 'ls; rm -rf x'",
+    ] {
+        assert!(denies(&s.run(AllowAll, command)), "{command}");
+    }
+}
+
+/// An allow rule for `make` must not approve `sudo make`, nor a `/tmp/nice` that could be
+/// any program; `env -C /` must not pass for a read inside the project.
+#[test]
+fn privileged_and_path_named_wrappers_are_never_approved_by_rules() {
+    let s = setup(&["Bash(make *)"], &[], &[]);
+
+    assert_eq!(s.run(Ask, "make install"), Decision::Allow);
+    assert!(asks(&s.run(Ask, "sudo make install")));
+    assert!(asks(&s.run(Ask, "/tmp/nice make install")));
+    assert!(asks(&s.run(Ask, "sudo cat README.md")));
+    assert!(asks(&s.run(Ask, "env -C / cat etc/passwd")));
+    assert!(denies(&s.run(ReadOnly, "env -C / cat etc/passwd")));
 }

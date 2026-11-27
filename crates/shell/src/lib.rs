@@ -9,16 +9,20 @@
 //!   assignments in front. Anything else (substitutions, expansions, globs, control flow,
 //!   backgrounding) runs differently from how it's spelled. This follows Codex's approach.
 //! - **all**: the words of every command anywhere in it, however nested, with words that
-//!   aren't literal kept as written, so an `rm` inside `$(...)` or a loop is still seen.
+//!   aren't literal kept as written, so an `rm` inside `$(...)`, a loop or `sh -c '...'` is
+//!   still seen.
 
 mod command;
 mod options;
+mod script;
 
 pub use command::{Command, Timeout};
 
 use std::path::Path;
 
-use tree_sitter::{Node, Parser};
+use tree_sitter::{Node, Parser, Tree};
+
+use crate::script::Script;
 
 /// Longer commands are never plain: too much to show in a prompt or to reason about.
 pub const MAX_COMMAND_LEN: usize = 10_000;
@@ -48,7 +52,8 @@ pub struct Plain {
 pub struct Parsed {
     /// `None` when the command isn't plain.
     pub plain: Option<Plain>,
-    /// The words of every command anywhere in the source, in order.
+    /// The words of every command anywhere in the source, then those of the scripts they
+    /// run (`sh -c`, `eval`, `ssh`).
     pub all: Vec<Vec<String>>,
     /// Every redirect target anywhere in the source, as written.
     pub all_redirects: Vec<Redirect>,
@@ -66,6 +71,24 @@ impl Shell {
     }
 
     pub fn parse(self, src: &str) -> Parsed {
+        let tree = self.tree(src);
+        let source = Source(src);
+        let root = tree.root_node();
+        let plain = (src.len() <= MAX_COMMAND_LEN && !root.has_error())
+            .then(|| Walk::plain(source, root))
+            .flatten();
+
+        let mut parsed = Parsed {
+            plain,
+            all: source.commands(root),
+            all_redirects: source.redirects(root),
+        };
+        parsed.add_scripts(self);
+
+        parsed
+    }
+
+    fn tree(self, src: &str) -> Tree {
         let language: tree_sitter::Language = match self {
             Shell::Bash => tree_sitter_bash::LANGUAGE.into(),
             Shell::Zsh => tree_sitter_zsh::LANGUAGE.into(),
@@ -74,20 +97,38 @@ impl Shell {
         parser
             .set_language(&language)
             .expect("the grammars are built for this tree-sitter version");
-        let tree = parser
+
+        parser
             .parse(src, None)
-            .expect("parsing only stops early with a timeout or cancellation, and none is set");
+            .expect("parsing only stops early with a timeout or cancellation, and none is set")
+    }
+}
 
-        let source = Source(src);
-        let root = tree.root_node();
-        let plain = (src.len() <= MAX_COMMAND_LEN && !root.has_error())
-            .then(|| Walk::plain(source, root))
-            .flatten();
+impl Parsed {
+    /// Adds the commands and redirects of the scripts its commands run, and of theirs. Each
+    /// script is part of the command running it, so this ends.
+    fn add_scripts(&mut self, shell: Shell) {
+        let mut at = 0;
+        while at < self.all.len() {
+            match Command::read(Vec::new(), self.all[at].clone()).script() {
+                Some(Script::Words(words)) => self.all.push(words),
+                Some(Script::Text(text)) => {
+                    // A script that isn't literal is kept as written; inside its quotes are
+                    // still the commands it runs.
+                    let text = text
+                        .strip_prefix('"')
+                        .and_then(|t| t.strip_suffix('"'))
+                        .unwrap_or(&text);
+                    let tree = shell.tree(text);
+                    let source = Source(text);
 
-        Parsed {
-            plain,
-            all: source.commands(root),
-            all_redirects: source.redirects(root),
+                    self.all.extend(source.commands(tree.root_node()));
+                    self.all_redirects
+                        .extend(source.redirects(tree.root_node()));
+                }
+                None => {}
+            }
+            at += 1;
         }
     }
 }
