@@ -6,7 +6,6 @@ mod history;
 mod live;
 pub(crate) mod models;
 mod runner;
-pub(crate) mod tools;
 
 #[cfg(test)]
 mod tests;
@@ -23,12 +22,12 @@ use harness_store::{Store, StoreError};
 use tracing::{info, warn};
 use uuid::Uuid;
 
+use crate::tools::Tools;
 use gate::Gate;
 pub(crate) use live::Live;
 use models::ModelSource;
 pub(crate) use runner::LoopOptions;
 use runner::{Control, Runner};
-use tools::Tools;
 
 /// Runs every session's turns.
 pub(crate) struct Agents {
@@ -37,6 +36,8 @@ pub(crate) struct Agents {
     tools: Tools,
     gate: Arc<dyn Gate>,
     options: LoopOptions,
+    /// Large tool results are saved under here, one folder per session.
+    results_root: std::path::PathBuf,
     sessions: Mutex<HashMap<SessionId, Slot>>,
 }
 
@@ -72,6 +73,7 @@ impl Agents {
         tools: Tools,
         gate: Arc<dyn Gate>,
         options: LoopOptions,
+        results_root: std::path::PathBuf,
     ) -> Arc<Self> {
         Arc::new(Self {
             store,
@@ -79,6 +81,7 @@ impl Agents {
             tools,
             gate,
             options,
+            results_root,
             sessions: Mutex::new(HashMap::new()),
         })
     }
@@ -180,6 +183,7 @@ impl Agents {
             control: Arc::clone(&slot.control),
             gate: Arc::clone(&self.gate),
             options: self.options,
+            results_dir: self.results_root.join(session.to_string()),
             seen_wakes: 0,
         };
         let agents = Arc::clone(self);

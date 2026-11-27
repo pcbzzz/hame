@@ -30,7 +30,7 @@ use super::gate::Gate;
 use super::history::{self, INTERRUPTED_TOOL};
 use super::live::Live;
 use super::models::{ModelChoice, ModelSource};
-use super::tools::{Tool, ToolContext, ToolOutput, Tools};
+use crate::tools::{Tool, ToolContext, ToolOutput, Tools};
 
 /// Limits for retries and continuations.
 #[derive(Debug, Clone, Copy)]
@@ -117,6 +117,9 @@ const DECLINED: &str =
 const STOP: &str = "Stop here and wait for the user to say how to proceed.";
 const NOT_RUN: &str = "Not run: the user declined another tool call in this batch.";
 
+/// How much of a saved result the agent sees inline.
+const PREVIEW_BYTES: usize = 2048;
+
 /// A permission prompt about to be shown.
 struct Prompt {
     tool_use_id: String,
@@ -179,6 +182,8 @@ pub(crate) struct Runner {
     pub control: Arc<Control>,
     pub gate: Arc<dyn Gate>,
     pub options: LoopOptions,
+    /// Where this session's large tool results are saved.
+    pub results_dir: std::path::PathBuf,
     /// The wake count when the runner last decided what to do.
     pub seen_wakes: u64,
 }
@@ -605,8 +610,9 @@ impl Runner {
         let mut calls = HashMap::new();
         for (id, tool, input) in approved {
             let ctx = ctx.clone();
+            let limit = tool.result_limit();
             let handle = running.spawn(async move { tool.run(input, ctx).await });
-            calls.insert(handle.id(), id);
+            calls.insert(handle.id(), (id, limit));
         }
         let mut interrupt = self.control.interrupt.subscribe();
         loop {
@@ -615,7 +621,7 @@ impl Runner {
                 () = interrupted(&mut interrupt, since) => {
                     // Dropping the futures stops the tools.
                     running.abort_all();
-                    for id in calls.into_values() {
+                    for (id, _) in calls.into_values() {
                         self.interrupted_result(id).await?;
                     }
                     return Ok(ToolsEnd::Interrupted);
@@ -629,9 +635,59 @@ impl Runner {
                     ToolOutput::error(format!("The tool failed unexpectedly: {e}")),
                 ),
             };
-            if let Some(id) = calls.remove(&task) {
+            if let Some((id, limit)) = calls.remove(&task) {
+                let output = match limit {
+                    Some(limit) => self.fit(&id, output, limit).await,
+                    None => output,
+                };
                 self.tool_result(id, output).await?;
             }
+        }
+    }
+
+    /// A result whose text is longer than `limit` characters is saved to a file in the
+    /// session's results folder, and the agent gets a preview with the path.
+    async fn fit(&self, tool_use_id: &str, output: ToolOutput, limit: usize) -> ToolOutput {
+        let text: String = output
+            .content
+            .iter()
+            .filter_map(|b| match b {
+                Block::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        if text.chars().count() <= limit {
+            return output;
+        }
+        let path = self.results_dir.join(format!("{tool_use_id}.txt"));
+        let saved = {
+            let (path, text) = (path.clone(), text.clone());
+            tokio::task::spawn_blocking(move || {
+                std::fs::create_dir_all(path.parent().expect("results path has a folder"))?;
+                std::fs::write(&path, text)
+            })
+            .await
+        };
+        if !matches!(saved, Ok(Ok(()))) {
+            warn!(session = %self.session, path = %path.display(), "couldn't save a large tool result");
+            return output;
+        }
+        let mut cut = PREVIEW_BYTES.min(text.len());
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        ToolOutput {
+            content: vec![Block::text(format!(
+                "The output was too large to show ({} KB), so it was saved to {}. Read it in                  pieces with Read's `offset` and `limit`, or search it with Grep.
+
+The first                  2 KB:
+{}
+…",
+                text.len() / 1024,
+                path.display(),
+                &text[..cut]
+            ))],
+            is_error: output.is_error,
         }
     }
 

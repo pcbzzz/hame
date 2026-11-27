@@ -114,6 +114,10 @@ fn block(block: &Block, credential: &str) -> Option<Value> {
             "type": "image",
             "source": {"type": "base64", "media_type": media_type, "data": data},
         })),
+        Block::Document { media_type, data } => Some(json!({
+            "type": "document",
+            "source": {"type": "base64", "media_type": media_type, "data": data},
+        })),
         Block::ToolUse {
             id, name, input, ..
         } => Some(json!({
@@ -164,9 +168,15 @@ mod tests {
                 role: Role::User,
                 content: vec![Block::ToolResult {
                     tool_use_id: "t1".into(),
-                    content: vec![Block::ToolReference {
-                        name: "Later".into(),
-                    }],
+                    content: vec![
+                        Block::ToolReference {
+                            name: "Later".into(),
+                        },
+                        Block::Document {
+                            media_type: "application/pdf".into(),
+                            data: "JVBERi0=".into(),
+                        },
+                    ],
                     is_error: false,
                 }],
             }],
@@ -180,6 +190,10 @@ mod tests {
         assert_eq!(
             body["messages"][0]["content"][0]["content"][0],
             json!({"type": "tool_reference", "tool_name": "Later"})
+        );
+        assert_eq!(
+            body["messages"][0]["content"][0]["content"][1],
+            json!({"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBERi0="}})
         );
     }
 }

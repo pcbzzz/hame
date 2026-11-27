@@ -65,6 +65,12 @@ pub enum Block {
         /// Base64-encoded image data.
         data: String,
     },
+    /// A document such as a PDF, given to the model whole.
+    Document {
+        media_type: String,
+        /// Base64-encoded file data.
+        data: String,
+    },
     ToolUse {
         id: String,
         name: String,
@@ -107,7 +113,10 @@ impl Block {
         match self {
             Block::Text { raw, .. } | Block::ToolUse { raw, .. } => raw.as_ref(),
             Block::Reasoning { raw, .. } | Block::Other { raw } => Some(raw),
-            Block::Image { .. } | Block::ToolResult { .. } | Block::ToolReference { .. } => None,
+            Block::Image { .. }
+            | Block::Document { .. }
+            | Block::ToolResult { .. }
+            | Block::ToolReference { .. } => None,
         }
     }
 }

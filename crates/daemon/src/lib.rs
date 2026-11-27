@@ -12,6 +12,7 @@ mod config;
 mod connection;
 mod credentials;
 pub mod secrets;
+mod tools;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -109,7 +110,7 @@ pub async fn run(paths: Paths) -> Result<(), RunError> {
             config: Arc::clone(&config),
             credentials: Arc::clone(&credentials),
         }),
-        agent::tools::Tools::default(),
+        tools::Tools::builtin(Arc::new(tools::FileStates::default())),
         Arc::new(agent::gate::ConfiguredGate {
             config: Arc::clone(&config),
             store: store.clone(),
@@ -120,6 +121,7 @@ pub async fn run(paths: Paths) -> Result<(), RunError> {
                 .and_then(|shell| harness_permissions::Shell::from_path(&shell)),
         }),
         agent::LoopOptions::default(),
+        paths.results(),
     );
     // Turns the last daemon was in the middle of end as interrupted (D73).
     agents.recover().await?;

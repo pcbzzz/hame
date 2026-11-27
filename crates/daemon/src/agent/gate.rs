@@ -13,8 +13,8 @@ use harness_proto::session::{GrantScope, Remember, SessionId};
 use harness_store::{Grant, Store};
 use tracing::warn;
 
-use super::tools::Access;
 use crate::config::ConfigService;
+use crate::tools::Access;
 
 pub(crate) type GateFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 

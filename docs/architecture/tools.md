@@ -89,10 +89,20 @@ pi and opencode default to a different approach for MCP tools, "code mode": tool
 **Decided:**
 
 - **Paths are absolute.**
-- **Read** takes `file_path`, `offset` (a 1-based line; 0 and 1 both mean the start) and `limit`, and `pages` for PDFs (`"1-5"`, at most 20 per call, required above 10 pages). Lines come back numbered, `cat -n` style (number, tab, line). A read without `limit` is capped at 256 KB and 25,000 tokens; past that it fails with a message saying to use `offset` and `limit`. Images (PNG, JPEG, GIF, WebP) become image blocks, scaled to at most 2000×2000. An empty file, an offset past the end and a missing file each get a short explanation; a directory is refused.
+- **Read** takes `file_path`, `offset` (a 1-based line; 0 and 1 both mean the start) and `limit`, and `pages` for PDFs (`"1-5"`, at most 20 per call, required above 10 pages). PDFs are covered below. Lines come back numbered, `cat -n` style (number, tab, line). A read without `limit` is capped at 256 KB and 25,000 tokens; past that it fails with a message saying to use `offset` and `limit`. Images (PNG, JPEG, GIF, WebP) become image blocks, scaled to at most 2000×2000. An empty file, an offset past the end and a missing file each get a short explanation; a directory is refused.
 - **Write** takes `file_path` and `content`; **Edit** takes `file_path`, `old_string`, `new_string` and `replace_all` (default false). `old_string` must match exactly once unless `replace_all` is set; the errors say how many matches there were and what to do. An empty `old_string` on a missing file creates it.
-- **Read before writing.** Writing or editing an existing file requires that this session read it (Write requires a full read, without `offset` or `limit`). The daemon records each file's modification time and hash when the session reads it. If the file changed since (the user edited it, a formatter ran, another session wrote it), the write is refused and the agent must read it again. An edit whose `old_string` still matches exactly once goes through, with a note that the file has other changes. Agents never overwrite changes they haven't seen.
+- **Read before writing.** Writing or editing an existing file requires that this session read it (Write requires a full read, without `offset` or `limit`). The daemon records each file's size and content hash when the session reads it. If the file changed since (the user edited it, a formatter ran, another session wrote it), the write is refused and the agent must read it again. An edit whose `old_string` still matches exactly once goes through, with a note that the file has other changes. Agents never overwrite changes they haven't seen.
 - After a successful write or edit, the session's recorded state is updated, so the agent doesn't need to read the file back.
+
+### PDFs
+
+**Decided:** Read returns a PDF as a **document block**, the file itself (just the requested `pages`, cut out with the pure-Rust `lopdf`), and each provider's handling decides what the model gets:
+
+1. **Native**, for providers that read PDFs themselves (Anthropic turns each page into an image and extracts its text, so the model sees both; OpenAI also accepts PDFs).
+2. **Page images**, rendered by the daemon, for models that take images but not PDFs.
+3. **Extracted text**, for models that take neither.
+
+The conversion happens when a request is built for a model, from what the model catalog says it supports, so the stored history keeps the PDF and switching models later still works. Page images count against the model's limit on images per request. PDFs are converted in conversation order, and once the images so far would go over the limit, later ones come as text; a PDF's form never changes after it was first sent, so history stays append-only and the prompt cache stays valid.
 
 ### Glob and Grep
 
@@ -239,3 +249,6 @@ What this means in practice: in Allow all mode, and for anything a rule or the r
 
 - Reviewer model defaults per provider, and exactly what context it gets.
 - Whether code mode is worth adding, and for which servers.
+- Which library renders PDF pages to images (pdfium, MuPDF or a pure-Rust renderer).
+- Each provider's image limits (images per request, pixel size), recorded in the model catalog.
+- Whether Grep should run on fff's regex mode once fff is in the daemon for the file picker, if it gives the same results faster.

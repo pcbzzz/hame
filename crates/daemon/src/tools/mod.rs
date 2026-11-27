@@ -1,0 +1,220 @@
+//! The interface tools implement, the built-in tools, and the set a session can use
+//! (docs/architecture/tools.md). Names, inputs, limits and result shapes follow Claude
+//! Code's tools (D75); descriptions and messages are our own wording.
+
+mod edit;
+mod files;
+mod glob;
+mod grep;
+mod read;
+mod write;
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
+
+use harness_proto::conversation::{Block, ToolDef};
+use harness_proto::session::SessionId;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+pub(crate) use files::FileStates;
+
+/// What a tool call produced.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ToolOutput {
+    pub content: Vec<Block>,
+    pub is_error: bool,
+}
+
+impl ToolOutput {
+    pub(crate) fn text(text: impl Into<String>) -> Self {
+        Self {
+            content: vec![Block::text(text)],
+            is_error: false,
+        }
+    }
+
+    pub(crate) fn error(text: impl Into<String>) -> Self {
+        Self {
+            content: vec![Block::text(text)],
+            is_error: true,
+        }
+    }
+}
+
+/// Where a call runs.
+#[derive(Debug, Clone)]
+pub(crate) struct ToolContext {
+    pub session: SessionId,
+    pub working_dir: PathBuf,
+}
+
+pub(crate) type ToolFuture<'a> = Pin<Box<dyn Future<Output = ToolOutput> + Send + 'a>>;
+
+/// What a call would touch, for the permission check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Access {
+    /// Run a shell command.
+    #[cfg_attr(not(test), expect(dead_code, reason = "for the Bash tool"))]
+    Command(String),
+    /// Read a file or folder (absolute).
+    Read(PathBuf),
+    /// Create, change or delete a file (absolute).
+    Write(PathBuf),
+    /// Anything else, decided by the tool's name.
+    Other {
+        /// False for tools that never need approval (the task list, ToolSearch).
+        needs_approval: bool,
+        /// Whether it only reads (allowed in read-only mode).
+        read_only: bool,
+    },
+}
+
+impl Access {
+    /// What the call would do, for a permission prompt: the command, the path, or the
+    /// tool's input.
+    pub(crate) fn detail(&self, input: &Value) -> String {
+        match self {
+            Access::Command(command) => command.clone(),
+            Access::Read(path) | Access::Write(path) => path.display().to_string(),
+            Access::Other { .. } => input.to_string(),
+        }
+    }
+}
+
+/// Results longer than this (in characters) are saved to a file, and the agent gets a
+/// preview with the path.
+pub(crate) const DEFAULT_RESULT_LIMIT: usize = 50_000;
+
+/// A tool the model can call. Running calls are cancelled by dropping their future, which
+/// is how an interrupt stops them.
+pub(crate) trait Tool: Send + Sync {
+    fn def(&self) -> ToolDef;
+
+    /// What a call with this input would touch. Tools that don't say need approval.
+    fn access(&self, _input: &Value, _ctx: &ToolContext) -> Access {
+        Access::Other {
+            needs_approval: true,
+            read_only: false,
+        }
+    }
+
+    /// The longest result kept inline; `None` for tools that limit their own output.
+    fn result_limit(&self) -> Option<usize> {
+        Some(DEFAULT_RESULT_LIMIT)
+    }
+
+    fn run(&self, input: Value, ctx: ToolContext) -> ToolFuture<'_>;
+}
+
+/// The tools a session can use, by name.
+#[derive(Default, Clone)]
+pub(crate) struct Tools {
+    by_name: BTreeMap<String, Arc<dyn Tool>>,
+}
+
+impl std::fmt::Debug for Tools {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.by_name.keys()).finish()
+    }
+}
+
+impl Tools {
+    pub(crate) fn with(tools: Vec<Arc<dyn Tool>>) -> Self {
+        Self {
+            by_name: tools.into_iter().map(|t| (t.def().name, t)).collect(),
+        }
+    }
+
+    /// The built-in tools. `files` remembers what each session has read.
+    pub(crate) fn builtin(files: Arc<FileStates>) -> Self {
+        Self::with(vec![
+            Arc::new(read::Read {
+                files: Arc::clone(&files),
+            }),
+            Arc::new(write::Write {
+                files: Arc::clone(&files),
+            }),
+            Arc::new(edit::Edit { files }),
+            Arc::new(glob::Glob),
+            Arc::new(grep::Grep),
+        ])
+    }
+
+    pub(crate) fn defs(&self) -> Vec<ToolDef> {
+        self.by_name.values().map(|t| t.def()).collect()
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        self.by_name.get(name).cloned()
+    }
+}
+
+/// Parses a tool's input, or says what's wrong with it.
+fn parse<T: DeserializeOwned>(input: Value) -> Result<T, ToolOutput> {
+    serde_json::from_value(input).map_err(|e| ToolOutput::error(format!("Invalid input: {e}")))
+}
+
+/// An absolute path from the input, or an error saying it must be absolute.
+fn absolute(path: &str) -> Result<PathBuf, ToolOutput> {
+    let path = Path::new(path);
+    if path.is_absolute() {
+        Ok(harness_permissions::paths::normalize(path))
+    } else {
+        Err(ToolOutput::error(format!(
+            "`{}` isn't an absolute path; give the full path.",
+            path.display()
+        )))
+    }
+}
+
+/// A path as the permission check should see it: symlinks resolved where the file exists,
+/// so a link can't lead somewhere the rules would refuse.
+fn resolved(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| {
+        // A file that doesn't exist yet: resolve its folder.
+        match (path.parent(), path.file_name()) {
+            (Some(dir), Some(name)) => dir
+                .canonicalize()
+                .map(|dir| dir.join(name))
+                .unwrap_or_else(|_| path.to_path_buf()),
+            _ => path.to_path_buf(),
+        }
+    })
+}
+
+/// A tool's input path for the permission check: from `key` in the input, resolved, or
+/// the working directory when it's missing or relative (the call then fails on its own).
+fn input_path(input: &Value, key: &str, ctx: &ToolContext) -> PathBuf {
+    match input[key].as_str() {
+        Some(path) if Path::new(path).is_absolute() => {
+            resolved(&harness_permissions::paths::normalize(Path::new(path)))
+        }
+        _ => ctx.working_dir.clone(),
+    }
+}
+
+/// Runs blocking file work off the async threads.
+async fn blocking(f: impl FnOnce() -> ToolOutput + Send + 'static) -> ToolOutput {
+    tokio::task::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|e| ToolOutput::error(format!("The tool failed unexpectedly: {e}")))
+}
+
+/// A tool definition with a JSON Schema built from `properties` and `required`.
+fn def(name: &str, description: &str, properties: Value, required: &[&str]) -> ToolDef {
+    ToolDef {
+        name: name.to_string(),
+        description: description.to_string(),
+        input_schema: serde_json::json!({
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false,
+        }),
+        deferred: false,
+    }
+}

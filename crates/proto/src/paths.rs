@@ -142,9 +142,14 @@ impl Paths {
         self.temp.join(session)
     }
 
+    /// Where sessions' large tool results are kept, one folder per session.
+    pub fn results(&self) -> PathBuf {
+        self.data.join("sessions")
+    }
+
     /// Where a session's large tool results are kept.
     pub fn session_results(&self, session: &str) -> PathBuf {
-        self.data.join("sessions").join(session)
+        self.results().join(session)
     }
 
     pub fn socket(&self) -> PathBuf {

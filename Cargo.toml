@@ -27,11 +27,17 @@ harness-supervisor = { path = "crates/supervisor" }
 harness-permissions = { path = "crates/permissions" }
 
 anyhow = "1"
+base64 = "0.23"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
+grep-matcher = "0.1"
+grep-regex = "0.1"
+grep-searcher = "0.1"
 ignore = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 interprocess = { version = "2", features = ["tokio"] }
 keyring = "4"
+lopdf = { version = "0.47", default-features = false }
 notify = { version = "9", features = ["tokio"] }
 rpassword = "7"
 regex = "1"

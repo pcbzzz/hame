@@ -25,8 +25,8 @@ use harness_proto::session::{GrantScope, PermissionAnswer, Remember};
 
 use super::gate::{Gate, GateFuture, decide_access};
 use super::models::{ChoiceFuture, ModelChoice, ModelSource};
-use super::tools::{Access, Tool, ToolContext, ToolFuture, ToolOutput, Tools};
 use super::{Agents, LoopOptions, runner};
+use crate::tools::{Access, Tool, ToolContext, ToolFuture, ToolOutput, Tools};
 
 // ---- the scripted model ----
 
@@ -323,6 +323,18 @@ impl Tool for Reader {
     }
 }
 
+/// Answers with 60,000 characters: more than the default result limit.
+struct Big;
+
+impl Tool for Big {
+    fn def(&self) -> ToolDef {
+        def("Big")
+    }
+    fn run(&self, _input: Value, _ctx: ToolContext) -> ToolFuture<'_> {
+        Box::pin(async move { ToolOutput::text("0123456789".repeat(6000)) })
+    }
+}
+
 /// Real decisions from the permissions crate, with fixed rules and mode. Grants the user
 /// chooses are added to the allow rules.
 struct FixedGate {
@@ -449,6 +461,7 @@ async fn fixture_with(
         Arc::new(Shell_),
         Arc::new(Writer),
         Arc::new(Reader),
+        Arc::new(Big),
         Arc::new(Together(Arc::new(Barrier::new(2)))),
         Arc::new(Wait {
             started: Arc::clone(&started),
@@ -468,6 +481,7 @@ async fn fixture_with(
             retry_base: Duration::from_millis(5),
             max_continuations: 3,
         },
+        dir.path().join("results"),
     );
     let session = store
         .create_session(None, Some(dir.path().display().to_string()))
@@ -608,7 +622,7 @@ async fn a_message_runs_one_turn() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].model, "test-model");
     assert_eq!(requests[0].messages, vec![Message::user_text("hi")]);
-    assert_eq!(requests[0].tools.len(), 7);
+    assert_eq!(requests[0].tools.len(), 8);
     assert_eq!(f.state().await, SessionState::Idle);
     assert!(f.store.inbox(f.session).await.unwrap().is_empty());
 }
@@ -1359,4 +1373,23 @@ async fn reads_outside_the_project_ask() {
         1
     );
     assert!(Fixture::results(&events).iter().all(|(_, error, _)| !error));
+}
+
+#[tokio::test]
+async fn large_results_are_saved_with_a_preview() {
+    let f = fixture().await;
+    f.model.push(calls(&[("big", "Big")]));
+    f.model.push(answer("Saw it."));
+    f.send("go", SendMode::Queue).await;
+    let events = f.turns_ended(1).await;
+    let (_, _, text) = Fixture::results(&events).remove(0);
+    let saved = f
+        ._dir
+        .path()
+        .join("results")
+        .join(f.session.to_string())
+        .join("big.txt");
+    assert!(text.contains(&saved.display().to_string()), "{text}");
+    assert!(text.len() < 3000);
+    assert_eq!(std::fs::read_to_string(&saved).unwrap().len(), 60_000);
 }
