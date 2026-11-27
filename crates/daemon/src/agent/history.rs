@@ -1,0 +1,515 @@
+//! Building the model's view of a session from its events.
+//!
+//! Events hold facts; the words the model sees for them (steers, interrupts, cut-offs) are
+//! rendered here, following Claude Code's conventions in our own wording (see
+//! docs/architecture/agent-loop.md). The same events always build the same messages, so a
+//! growing conversation keeps an identical prefix for the prompt cache.
+
+use std::collections::HashSet;
+
+use harness_proto::conversation::{Block, Message, Role, StopReason};
+use harness_proto::session::{AbortReason, InputMode, SessionEvent, TurnOutcome};
+
+/// Wraps a message the user sent while the agent was working.
+pub(crate) fn steer_text(text: &str) -> String {
+    format!(
+        "The user sent this message while you were working:\n{text}\n\nThis is how messages \
+         sent mid-turn reach you: inside the running turn, alongside the latest tool results, \
+         rather than as a new turn. Take it into account as you continue."
+    )
+}
+
+/// The result recorded for a tool call that was stopped or never ran because the user
+/// interrupted.
+pub(crate) const INTERRUPTED_TOOL: &str = "[The user interrupted this tool call]";
+
+/// The note added after an interrupted turn.
+const INTERRUPTED_TURN: &str = "[The user interrupted the request]";
+
+/// The note after a response was cut off by the output token limit.
+const CUT_OFF: &str = "Output token limit reached. Resume directly where you stopped, without \
+     apologizing or recapping what you were doing.";
+
+/// The note after a response was cut off while still reasoning.
+const CUT_OFF_REASONING: &str = "Output token limit reached while you were still reasoning, \
+     before any text or tool call. That reasoning wasn't kept, so there's nothing to resume: \
+     continue from the last message, and reach a text answer or tool call sooner.";
+
+/// The messages for the next request: every delivered input, response and tool result,
+/// in order.
+pub(crate) fn messages<'a>(events: impl IntoIterator<Item = &'a SessionEvent>) -> Vec<Message> {
+    let mut builder = Builder::default();
+    for event in events {
+        builder.event(event);
+    }
+    builder.finish()
+}
+
+#[derive(Default)]
+struct Builder {
+    messages: Vec<Message>,
+    /// Blocks of the response being read, if one is open.
+    response: Option<Vec<Block>>,
+    /// Tool calls that have a result.
+    answered: HashSet<String>,
+    /// Whether a turn is running. A steer delivered outside one (it started the turn) is
+    /// an ordinary message.
+    in_turn: bool,
+}
+
+impl Builder {
+    fn event(&mut self, event: &SessionEvent) {
+        match event {
+            SessionEvent::InputDelivered { text, mode, .. } => {
+                let text = match mode {
+                    InputMode::Steer if self.in_turn => steer_text(text),
+                    InputMode::Steer | InputMode::Queue => text.clone(),
+                };
+                self.push(Role::User, vec![Block::text(text)]);
+            }
+            SessionEvent::ResponseStarted { .. } => self.response = Some(Vec::new()),
+            SessionEvent::BlockCompleted { block, .. } => {
+                if let Some(blocks) = &mut self.response {
+                    blocks.push(block.clone());
+                }
+            }
+            SessionEvent::ResponseCompleted { stop, .. } => {
+                let Some(mut blocks) = self.response.take() else {
+                    return;
+                };
+                let cut_off = matches!(stop, StopReason::MaxTokens);
+                if cut_off || matches!(stop, StopReason::Refusal { .. }) {
+                    // Calls from a cut-off or refused response never run.
+                    blocks.retain(|b| !matches!(b, Block::ToolUse { .. }));
+                }
+                let produced_output = blocks
+                    .iter()
+                    .any(|b| matches!(b, Block::Text { .. } | Block::ToolUse { .. }));
+                self.push(Role::Assistant, blocks);
+                if cut_off {
+                    let note = if produced_output {
+                        CUT_OFF
+                    } else {
+                        CUT_OFF_REASONING
+                    };
+                    self.push(Role::User, vec![Block::text(note)]);
+                }
+            }
+            SessionEvent::ResponseAborted { reason } => {
+                let Some(blocks) = self.response.take() else {
+                    return;
+                };
+                match reason {
+                    // What was completed before the stop stays, so the model knows what it
+                    // already said and did.
+                    AbortReason::Interrupted | AbortReason::Restart => {
+                        self.push(Role::Assistant, blocks);
+                    }
+                    // A failed request is retried as if it never happened.
+                    AbortReason::Error => {}
+                }
+            }
+            SessionEvent::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } => {
+                self.answered.insert(tool_use_id.clone());
+                self.push(
+                    Role::User,
+                    vec![Block::ToolResult {
+                        tool_use_id: tool_use_id.clone(),
+                        content: content.clone(),
+                        is_error: *is_error,
+                    }],
+                );
+            }
+            SessionEvent::TurnStarted { .. } => self.in_turn = true,
+            SessionEvent::TurnEnded { outcome } => {
+                self.in_turn = false;
+                if *outcome == TurnOutcome::Interrupted {
+                    self.push(Role::User, vec![Block::text(INTERRUPTED_TURN)]);
+                }
+            }
+            SessionEvent::Created { .. }
+            | SessionEvent::Renamed { .. }
+            | SessionEvent::Archived
+            | SessionEvent::Unarchived
+            | SessionEvent::InputAdded { .. }
+            | SessionEvent::InputEdited { .. }
+            | SessionEvent::InputModeChanged { .. }
+            | SessionEvent::InputCancelled { .. }
+            | SessionEvent::Unknown => {}
+        }
+    }
+
+    /// Appends blocks, merging with the previous message when it has the same role.
+    fn push(&mut self, role: Role, blocks: Vec<Block>) {
+        if blocks.is_empty() {
+            return;
+        }
+        match self.messages.last_mut() {
+            Some(last) if last.role == role => last.content.extend(blocks),
+            _ => self.messages.push(Message {
+                role,
+                content: blocks,
+            }),
+        }
+    }
+
+    fn finish(mut self) -> Vec<Message> {
+        // Every tool call needs a result before anything else. Events normally record one
+        // for each; this keeps the request valid if they don't.
+        let mut fixed = Vec::with_capacity(self.messages.len());
+        let mut messages = std::mem::take(&mut self.messages).into_iter().peekable();
+        while let Some(message) = messages.next() {
+            let missing: Vec<String> = match message.role {
+                Role::Assistant => message
+                    .content
+                    .iter()
+                    .filter_map(|b| match b {
+                        Block::ToolUse { id, .. } if !self.answered.contains(id) => {
+                            Some(id.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            fixed.push(message);
+            if missing.is_empty() {
+                continue;
+            }
+            let results: Vec<Block> = missing
+                .into_iter()
+                .map(|id| Block::ToolResult {
+                    tool_use_id: id,
+                    content: vec![Block::text(INTERRUPTED_TOOL)],
+                    is_error: true,
+                })
+                .collect();
+            match messages.peek_mut() {
+                Some(next) if next.role == Role::User => {
+                    let mut content = results;
+                    content.append(&mut next.content);
+                    next.content = content;
+                }
+                _ => fixed.push(Message {
+                    role: Role::User,
+                    content: results,
+                }),
+            }
+        }
+        // Tool results must come first in a user message.
+        for message in &mut fixed {
+            if message.role == Role::User {
+                message
+                    .content
+                    .sort_by_key(|b| !matches!(b, Block::ToolResult { .. }));
+            }
+        }
+        fixed
+    }
+}
+
+/// What a turn left unfinished, for recovering after a daemon stop: whether a response
+/// is still open, and tool calls without results.
+pub(crate) fn unfinished<'a>(events: impl IntoIterator<Item = &'a SessionEvent>) -> Unfinished {
+    let mut open = Unfinished::default();
+    let mut answered = HashSet::new();
+    let mut calls = Vec::new();
+    for event in events {
+        match event {
+            SessionEvent::TurnStarted { .. } => {
+                open = Unfinished::default();
+                answered.clear();
+                calls.clear();
+            }
+            SessionEvent::ResponseStarted { .. } => open.response = true,
+            SessionEvent::ResponseCompleted { stop, .. } => {
+                open.response = false;
+                if matches!(stop, StopReason::MaxTokens | StopReason::Refusal { .. }) {
+                    // Those calls are dropped, not run.
+                    calls.retain(|(_, from_open)| !from_open);
+                }
+                for call in &mut calls {
+                    call.1 = false;
+                }
+            }
+            SessionEvent::ResponseAborted { reason } => {
+                open.response = false;
+                if *reason == AbortReason::Error {
+                    calls.retain(|(_, from_open)| !from_open);
+                }
+                for call in &mut calls {
+                    call.1 = false;
+                }
+            }
+            SessionEvent::BlockCompleted {
+                block: Block::ToolUse { id, .. },
+                ..
+            } => calls.push((id.clone(), true)),
+            SessionEvent::ToolResult { tool_use_id, .. } => {
+                answered.insert(tool_use_id.clone());
+            }
+            _ => {}
+        }
+    }
+    open.tool_calls = calls
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|id| !answered.contains(id))
+        .collect();
+    open
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Unfinished {
+    pub response: bool,
+    pub tool_calls: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use harness_proto::conversation::Usage;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    fn delivered(text: &str, mode: InputMode) -> SessionEvent {
+        SessionEvent::InputDelivered {
+            id: Uuid::nil(),
+            text: text.into(),
+            mode,
+        }
+    }
+
+    fn turn_started() -> SessionEvent {
+        SessionEvent::TurnStarted {
+            model: "m".into(),
+            reasoning: None,
+        }
+    }
+
+    #[test]
+    fn a_steer_that_starts_a_turn_is_an_ordinary_message() {
+        let events = [delivered("hi", InputMode::Steer), turn_started()];
+        assert_eq!(texts(&messages(&events)[0]), ["hi"]);
+    }
+
+    fn started() -> SessionEvent {
+        SessionEvent::ResponseStarted { model: "m".into() }
+    }
+
+    fn block(index: usize, block: Block) -> SessionEvent {
+        SessionEvent::BlockCompleted { index, block }
+    }
+
+    fn completed(stop: StopReason) -> SessionEvent {
+        SessionEvent::ResponseCompleted {
+            stop,
+            usage: Usage::default(),
+        }
+    }
+
+    fn tool_use(id: &str) -> Block {
+        Block::ToolUse {
+            id: id.into(),
+            name: "Echo".into(),
+            input: json!({}),
+            complete: true,
+            raw: None,
+        }
+    }
+
+    fn result(id: &str, text: &str) -> SessionEvent {
+        SessionEvent::ToolResult {
+            tool_use_id: id.into(),
+            content: vec![Block::text(text)],
+            is_error: false,
+        }
+    }
+
+    fn texts(message: &Message) -> Vec<String> {
+        message
+            .content
+            .iter()
+            .map(|b| match b {
+                Block::Text { text, .. } => text.clone(),
+                Block::ToolUse { id, .. } => format!("use:{id}"),
+                Block::ToolResult {
+                    tool_use_id,
+                    content,
+                    ..
+                } => format!("result:{tool_use_id}:{}", texts_of(content)),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    fn texts_of(blocks: &[Block]) -> String {
+        blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_tool_round_trip_with_a_steer() {
+        let events = [
+            delivered("list files", InputMode::Queue),
+            turn_started(),
+            started(),
+            block(0, Block::text("Looking.")),
+            block(1, tool_use("a")),
+            block(2, tool_use("b")),
+            completed(StopReason::ToolUse),
+            result("b", "B"),
+            result("a", "A"),
+            delivered("only .rs please", InputMode::Steer),
+            started(),
+            block(0, Block::text("Done.")),
+            completed(StopReason::EndTurn),
+        ];
+        let messages = messages(&events);
+        let roles: Vec<Role> = messages.iter().map(|m| m.role).collect();
+        assert_eq!(
+            roles,
+            [Role::User, Role::Assistant, Role::User, Role::Assistant]
+        );
+        assert_eq!(texts(&messages[1]), ["Looking.", "use:a", "use:b"]);
+        // Results first (in the order they finished), then the steer, wrapped.
+        let user = texts(&messages[2]);
+        assert_eq!(user[..2], ["result:b:B", "result:a:A"]);
+        assert!(user[2].contains("while you were working:\nonly .rs please"));
+    }
+
+    #[test]
+    fn interrupts_keep_what_was_said_and_answer_open_calls() {
+        let events = [
+            delivered("go", InputMode::Queue),
+            started(),
+            block(0, Block::text("Starting")),
+            block(1, tool_use("a")),
+            completed(StopReason::ToolUse),
+            SessionEvent::ToolResult {
+                tool_use_id: "a".into(),
+                content: vec![Block::text(INTERRUPTED_TOOL)],
+                is_error: true,
+            },
+            SessionEvent::TurnEnded {
+                outcome: TurnOutcome::Interrupted,
+            },
+            delivered("never mind", InputMode::Queue),
+        ];
+        let messages = messages(&events);
+        assert_eq!(messages.len(), 3);
+        let last = texts(&messages[2]);
+        assert_eq!(
+            last,
+            [
+                format!("result:a:{INTERRUPTED_TOOL}"),
+                INTERRUPTED_TURN.to_string(),
+                "never mind".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn aborted_responses() {
+        // Interrupted mid-response: completed blocks stay. A failed attempt vanishes.
+        let events = [
+            delivered("go", InputMode::Queue),
+            started(),
+            block(0, Block::text("partial answer")),
+            SessionEvent::ResponseAborted {
+                reason: AbortReason::Error,
+            },
+            started(),
+            block(0, Block::text("half")),
+            block(1, tool_use("x")),
+            SessionEvent::ResponseAborted {
+                reason: AbortReason::Interrupted,
+            },
+        ];
+        let messages = messages(&events);
+        assert_eq!(messages.len(), 3);
+        assert_eq!(texts(&messages[1]), ["half", "use:x"]);
+        // The call that never ran still gets a result, so the history stays valid.
+        assert_eq!(
+            texts(&messages[2]),
+            [format!("result:x:{INTERRUPTED_TOOL}")]
+        );
+    }
+
+    #[test]
+    fn cut_off_responses_drop_their_calls_and_ask_to_resume() {
+        let reasoning = Block::Reasoning {
+            summary: None,
+            raw: harness_proto::conversation::Raw {
+                provider: harness_proto::conversation::ProviderId::Anthropic,
+                model: "m".into(),
+                credential: "c".into(),
+                json: json!({"type": "thinking"}),
+            },
+        };
+        let events = [
+            delivered("write it", InputMode::Queue),
+            started(),
+            block(0, Block::text("Here goes")),
+            block(1, tool_use("cut")),
+            completed(StopReason::MaxTokens),
+            started(),
+            block(0, reasoning),
+            completed(StopReason::MaxTokens),
+        ];
+        let messages = messages(&events);
+        assert_eq!(texts(&messages[1]), ["Here goes"]);
+        assert_eq!(texts(&messages[2]), [CUT_OFF]);
+        assert_eq!(texts(&messages[4]), [CUT_OFF_REASONING]);
+        assert_eq!(unfinished(&events), Unfinished::default());
+    }
+
+    #[test]
+    fn unfinished_work_after_a_stop() {
+        let mid_tools = [
+            SessionEvent::TurnStarted {
+                model: "m".into(),
+                reasoning: None,
+            },
+            delivered("go", InputMode::Queue),
+            started(),
+            block(0, tool_use("a")),
+            block(1, tool_use("b")),
+            completed(StopReason::ToolUse),
+            result("a", "A"),
+        ];
+        assert_eq!(
+            unfinished(&mid_tools),
+            Unfinished {
+                response: false,
+                tool_calls: vec!["b".into()]
+            }
+        );
+
+        let mid_response = [
+            SessionEvent::TurnStarted {
+                model: "m".into(),
+                reasoning: None,
+            },
+            delivered("go", InputMode::Queue),
+            started(),
+            block(0, tool_use("c")),
+        ];
+        assert_eq!(
+            unfinished(&mid_response),
+            Unfinished {
+                response: true,
+                tool_calls: vec!["c".into()]
+            }
+        );
+    }
+}

@@ -4,6 +4,7 @@
 //! async streams; path resolution takes an environment lookup function.
 
 pub mod config;
+pub mod conversation;
 pub mod credential;
 pub mod frame;
 pub mod handshake;

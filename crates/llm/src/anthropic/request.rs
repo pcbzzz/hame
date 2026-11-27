@@ -26,14 +26,19 @@ pub fn body(request: &Request, credential: &str) -> Result<Value, LlmError> {
             .tools
             .iter()
             .map(|tool| {
-                json!({
+                let mut def = json!({
                     "name": tool.name,
                     "description": tool.description,
                     "input_schema": tool.input_schema,
                     // Stream large inputs (file contents, code) as they're generated instead
                     // of in one burst at the end. The loop validates inputs before running.
                     "eager_input_streaming": true,
-                })
+                });
+                if tool.deferred {
+                    // Kept out of the cached prefix until a tool_reference loads it.
+                    def["defer_loading"] = json!(true);
+                }
+                def
             })
             .collect();
         body.insert("tools".into(), Value::Array(tools));
@@ -133,7 +138,48 @@ fn block(block: &Block, credential: &str) -> Option<Value> {
             }
             Some(result)
         }
+        Block::ToolReference { name } => Some(json!({"type": "tool_reference", "tool_name": name})),
         // Another provider's reasoning or unknown blocks mean nothing to Anthropic.
         Block::Reasoning { .. } | Block::Other { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::ToolDef;
+
+    #[test]
+    fn deferred_tools_and_tool_references() {
+        let tool = |name: &str, deferred| ToolDef {
+            name: name.into(),
+            description: "d".into(),
+            input_schema: json!({"type": "object"}),
+            deferred,
+        };
+        let request = Request {
+            model: "claude-opus-5-5".into(),
+            system: None,
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![Block::ToolResult {
+                    tool_use_id: "t1".into(),
+                    content: vec![Block::ToolReference {
+                        name: "Later".into(),
+                    }],
+                    is_error: false,
+                }],
+            }],
+            tools: vec![tool("Now", false), tool("Later", true)],
+            reasoning: None,
+            max_tokens: 1000,
+        };
+        let body = body(&request, "cred").unwrap();
+        assert!(body["tools"][0].get("defer_loading").is_none());
+        assert_eq!(body["tools"][1]["defer_loading"], json!(true));
+        assert_eq!(
+            body["messages"][0]["content"][0]["content"][0],
+            json!({"type": "tool_reference", "tool_name": "Later"})
+        );
     }
 }

@@ -19,6 +19,8 @@ A lowest-common-denominator library that flattens everything into "role + text" 
 
 ### Canonical types
 
+The conversation types (blocks, messages, tools, stop reasons, usage) live in `proto` (`harness_proto::conversation`), because session events store them; `llm` re-exports them and adds the request and streaming types.
+
 ```rust
 // Sketch, not final.
 enum Block {

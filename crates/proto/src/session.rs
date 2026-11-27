@@ -8,10 +8,69 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::conversation::{Block, StopReason, Usage};
+
 pub type SessionId = Uuid;
 pub type EventId = Uuid;
 /// Position of an event within its session: 1, 2, 3, ... with no gaps.
 pub type Seq = u64;
+/// An inbox item.
+pub type InputId = Uuid;
+
+/// Whether the agent is working, derived from turn events.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionState {
+    /// Waiting for the user.
+    #[default]
+    Idle,
+    /// A turn is running: the model is streaming or tools are running.
+    Running,
+    /// The last turn failed; sending a message tries again.
+    Error,
+}
+
+/// When a waiting message is delivered (docs/architecture/agent-loop.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputMode {
+    /// After the agent fully stops, as a new turn.
+    Queue,
+    /// At the next safe point inside the current turn.
+    Steer,
+}
+
+/// A message waiting in a session's inbox.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxItem {
+    pub id: InputId,
+    pub text: String,
+    pub mode: InputMode,
+}
+
+/// Why a response stopped before it finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AbortReason {
+    /// The user interrupted. Completed blocks stay in the conversation.
+    Interrupted,
+    /// The daemon stopped mid-response. Completed blocks stay in the conversation.
+    Restart,
+    /// The request failed; the response is left out of later requests.
+    Error,
+}
+
+/// How a turn ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TurnOutcome {
+    /// The model finished.
+    Done,
+    /// The user interrupted it, or the daemon stopped during it.
+    Interrupted,
+    /// It couldn't continue; `message` says why.
+    Failed { message: String },
+}
 
 /// Current state of a session, derived from its events.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +83,8 @@ pub struct SessionInfo {
     pub archived: bool,
     /// The `seq` of the session's newest event.
     pub last_seq: Seq,
+    #[serde(default)]
+    pub state: SessionState,
 }
 
 /// One stored event with its position.
@@ -52,6 +113,44 @@ pub enum SessionEvent {
     Archived,
     #[serde(rename = "session.unarchived")]
     Unarchived,
+    #[serde(rename = "input.added")]
+    InputAdded { item: InboxItem },
+    #[serde(rename = "input.edited")]
+    InputEdited { id: InputId, text: String },
+    #[serde(rename = "input.mode_changed")]
+    InputModeChanged { id: InputId, mode: InputMode },
+    #[serde(rename = "input.cancelled")]
+    InputCancelled { id: InputId },
+    /// The item leaves the inbox and enters the conversation, in one event.
+    #[serde(rename = "input.delivered")]
+    InputDelivered {
+        id: InputId,
+        text: String,
+        mode: InputMode,
+    },
+    #[serde(rename = "turn.started")]
+    TurnStarted {
+        model: String,
+        reasoning: Option<String>,
+    },
+    /// One model response. Its `seq` identifies it to live deltas.
+    #[serde(rename = "response.started")]
+    ResponseStarted { model: String },
+    /// A finished block of the current response.
+    #[serde(rename = "block.completed")]
+    BlockCompleted { index: usize, block: Block },
+    #[serde(rename = "response.completed")]
+    ResponseCompleted { stop: StopReason, usage: Usage },
+    #[serde(rename = "response.aborted")]
+    ResponseAborted { reason: AbortReason },
+    #[serde(rename = "tool.result")]
+    ToolResult {
+        tool_use_id: String,
+        content: Vec<Block>,
+        is_error: bool,
+    },
+    #[serde(rename = "turn.ended")]
+    TurnEnded { outcome: TurnOutcome },
     /// An event type from a newer daemon that this build doesn't know.
     #[serde(other)]
     Unknown,
@@ -96,6 +195,18 @@ impl SessionEvent {
             SessionEvent::Renamed { .. } => "session.renamed",
             SessionEvent::Archived => "session.archived",
             SessionEvent::Unarchived => "session.unarchived",
+            SessionEvent::InputAdded { .. } => "input.added",
+            SessionEvent::InputEdited { .. } => "input.edited",
+            SessionEvent::InputModeChanged { .. } => "input.mode_changed",
+            SessionEvent::InputCancelled { .. } => "input.cancelled",
+            SessionEvent::InputDelivered { .. } => "input.delivered",
+            SessionEvent::TurnStarted { .. } => "turn.started",
+            SessionEvent::ResponseStarted { .. } => "response.started",
+            SessionEvent::BlockCompleted { .. } => "block.completed",
+            SessionEvent::ResponseCompleted { .. } => "response.completed",
+            SessionEvent::ResponseAborted { .. } => "response.aborted",
+            SessionEvent::ToolResult { .. } => "tool.result",
+            SessionEvent::TurnEnded { .. } => "turn.ended",
             SessionEvent::Unknown => return None,
         })
     }
@@ -103,9 +214,10 @@ impl SessionEvent {
     /// The current schema version of each known type.
     pub fn current_version(kind: &str) -> Option<u32> {
         match kind {
-            "session.created" | "session.renamed" | "session.archived" | "session.unarchived" => {
-                Some(1)
-            }
+            "session.created" | "session.renamed" | "session.archived" | "session.unarchived"
+            | "input.added" | "input.edited" | "input.mode_changed" | "input.cancelled"
+            | "input.delivered" | "turn.started" | "response.started" | "block.completed"
+            | "response.completed" | "response.aborted" | "tool.result" | "turn.ended" => Some(1),
             _ => None,
         }
     }
@@ -178,12 +290,68 @@ impl SessionEvent {
 #[serde(tag = "item", rename_all = "snake_case")]
 pub enum SubscriptionItem {
     /// A stored event, in `seq` order.
-    Event { record: EventRecord },
+    Event { record: Box<EventRecord> },
     /// Everything stored up to `seq` has been sent; what follows is live.
     CaughtUp { seq: Seq },
+    /// Live: a block of the response that started at `response` began streaming.
+    BlockStarted {
+        response: Seq,
+        index: usize,
+        kind: LiveKind,
+        /// For tool calls: the tool's name and call id.
+        tool: Option<LiveTool>,
+    },
+    /// Live: more text for a streaming block. `delta_seq` counts deltas per block from 1.
+    Delta {
+        response: Seq,
+        index: usize,
+        text: String,
+        delta_seq: u64,
+    },
+    /// Live: everything streamed so far of the current response, sent after `CaughtUp`.
+    /// Deltas with a `delta_seq` the snapshot already covers are to be ignored.
+    Snapshot {
+        response: Seq,
+        blocks: Vec<LiveBlock>,
+    },
+    /// Live: a request failed and will be retried at `retry_at` (ms since the epoch).
+    /// Gone once the next stored event arrives.
+    Retrying {
+        attempt: u32,
+        max_attempts: u32,
+        retry_at: i64,
+        message: String,
+    },
     /// An item kind from a newer daemon that this build doesn't know.
     #[serde(other)]
     Unknown,
+}
+
+/// What a streaming block holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveKind {
+    Text,
+    Reasoning,
+    /// Tool input, as partial JSON.
+    ToolInput,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveTool {
+    pub id: String,
+    pub name: String,
+}
+
+/// A block in a [`SubscriptionItem::Snapshot`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveBlock {
+    pub index: usize,
+    pub kind: LiveKind,
+    pub tool: Option<LiveTool>,
+    pub text: String,
+    /// The last delta included in `text`.
+    pub delta_seq: u64,
 }
 
 #[cfg(test)]
@@ -201,6 +369,53 @@ mod tests {
             SessionEvent::Renamed { title: None },
             SessionEvent::Archived,
             SessionEvent::Unarchived,
+            SessionEvent::InputAdded {
+                item: InboxItem {
+                    id: Uuid::nil(),
+                    text: "hi".into(),
+                    mode: InputMode::Steer,
+                },
+            },
+            SessionEvent::InputEdited {
+                id: Uuid::nil(),
+                text: "hello".into(),
+            },
+            SessionEvent::InputModeChanged {
+                id: Uuid::nil(),
+                mode: InputMode::Queue,
+            },
+            SessionEvent::InputCancelled { id: Uuid::nil() },
+            SessionEvent::InputDelivered {
+                id: Uuid::nil(),
+                text: "hello".into(),
+                mode: InputMode::Queue,
+            },
+            SessionEvent::TurnStarted {
+                model: "m".into(),
+                reasoning: Some("high".into()),
+            },
+            SessionEvent::ResponseStarted { model: "m".into() },
+            SessionEvent::BlockCompleted {
+                index: 0,
+                block: Block::text("hi"),
+            },
+            SessionEvent::ResponseCompleted {
+                stop: StopReason::EndTurn,
+                usage: Usage::default(),
+            },
+            SessionEvent::ResponseAborted {
+                reason: AbortReason::Interrupted,
+            },
+            SessionEvent::ToolResult {
+                tool_use_id: "t".into(),
+                content: vec![Block::text("ok")],
+                is_error: false,
+            },
+            SessionEvent::TurnEnded {
+                outcome: TurnOutcome::Failed {
+                    message: "no credential".into(),
+                },
+            },
         ] {
             let (kind, version, payload) = event.encode().unwrap();
             assert!(payload.get("type").is_none(), "type is stored separately");
@@ -267,6 +482,38 @@ mod tests {
         let item: SubscriptionItem =
             serde_json::from_value(json!({"item": "partial_snapshot", "text": "hi"})).unwrap();
         assert_eq!(item, SubscriptionItem::Unknown);
+    }
+
+    #[test]
+    fn live_item_wire_shapes() {
+        assert_eq!(
+            serde_json::to_value(SubscriptionItem::Delta {
+                response: 7,
+                index: 1,
+                text: "he".into(),
+                delta_seq: 3,
+            })
+            .unwrap(),
+            json!({"item": "delta", "response": 7, "index": 1, "text": "he", "delta_seq": 3})
+        );
+        let snapshot = SubscriptionItem::Snapshot {
+            response: 7,
+            blocks: vec![LiveBlock {
+                index: 0,
+                kind: LiveKind::ToolInput,
+                tool: Some(LiveTool {
+                    id: "t1".into(),
+                    name: "Bash".into(),
+                }),
+                text: "{\"comm".into(),
+                delta_seq: 2,
+            }],
+        };
+        let text = serde_json::to_string(&snapshot).unwrap();
+        assert_eq!(
+            serde_json::from_str::<SubscriptionItem>(&text).unwrap(),
+            snapshot
+        );
     }
 
     #[test]

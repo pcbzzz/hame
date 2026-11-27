@@ -22,7 +22,7 @@ use std::sync::Arc;
 use harness_proto::config::ProjectInfo;
 use harness_proto::credential::{CredentialId, CredentialInfo};
 use harness_proto::session::{
-    EventDecodeError, EventRecord, Seq, SessionEvent, SessionId, SessionInfo,
+    EventDecodeError, EventRecord, InboxItem, InputId, Seq, SessionEvent, SessionId, SessionInfo,
 };
 use rusqlite::Connection;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -39,6 +39,9 @@ pub enum StoreError {
     CredentialNotFound(String),
     #[error("project {0} not found")]
     ProjectNotFound(String),
+    /// The inbox item was already delivered or cancelled (or never existed).
+    #[error("message {0} is no longer waiting")]
+    InputNotWaiting(InputId),
     #[error("invalid event: {0}")]
     InvalidEvent(String),
     #[error(
@@ -164,6 +167,19 @@ impl Store {
             reply,
         })
         .await
+    }
+
+    /// Delivers a waiting inbox item into the conversation (`input.delivered`, with its
+    /// current text and mode). Fails with [`StoreError::InputNotWaiting`] if it was
+    /// cancelled or delivered meanwhile.
+    pub async fn deliver(&self, session: SessionId, id: InputId) -> Result<Written, StoreError> {
+        self.write(|reply| writer::Command::Deliver { session, id, reply })
+            .await
+    }
+
+    /// The messages waiting in a session's inbox, oldest first.
+    pub async fn inbox(&self, session: SessionId) -> Result<Vec<InboxItem>, StoreError> {
+        self.read(move |conn| read::inbox(conn, session)).await
     }
 
     async fn write(

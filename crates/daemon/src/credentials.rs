@@ -100,6 +100,48 @@ impl Credentials {
             .map_err(store_error)
     }
 
+    /// The credential to use for `provider`: `chosen` if given (from config), otherwise
+    /// the provider's default. Returns its metadata and secret; the secret stays in the
+    /// daemon.
+    pub async fn for_provider(
+        &self,
+        provider: &str,
+        chosen: Option<&str>,
+    ) -> Result<(CredentialInfo, Secret), String> {
+        let all = self
+            .store
+            .list_credentials()
+            .await
+            .map_err(|e| e.to_string())?;
+        let info = match chosen {
+            Some(id) => all
+                .into_iter()
+                .find(|c| c.id == id && c.provider == provider)
+                .ok_or_else(|| format!("the configured {provider} credential `{id}` doesn't exist"))?,
+            None => all
+                .into_iter()
+                .find(|c| c.provider == provider && c.is_default)
+                .ok_or_else(|| {
+                    format!(
+                        "there's no {provider} credential; add one with `harness credential add {provider}`"
+                    )
+                })?,
+        };
+        let secrets = Arc::clone(&self.secrets);
+        let id = info.id.clone();
+        let secret = tokio::task::spawn_blocking(move || secrets.get(&id))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("the secret for credential `{}` is missing", info.id))?;
+        Ok((info, secret))
+    }
+
+    /// Where Anthropic requests go.
+    pub fn anthropic_base_url(&self) -> &str {
+        &self.anthropic_base_url
+    }
+
     async fn blocking_set(&self, id: &str, secret: Secret) -> Result<(), SecretError> {
         let secrets = Arc::clone(&self.secrets);
         let id = id.to_string();

@@ -1,0 +1,248 @@
+//! The agent loop: one runner per active session, started when a message arrives and
+//! stopped once there's nothing left to do (docs/architecture/agent-loop.md).
+
+mod history;
+mod live;
+pub(crate) mod models;
+mod runner;
+pub(crate) mod tools;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use harness_proto::message::{ErrorBody, ErrorCode, SendMode};
+use harness_proto::session::{
+    AbortReason, InboxItem, InputId, InputMode, SessionEvent, SessionId, SessionState, TurnOutcome,
+};
+use harness_store::{Store, StoreError};
+use tracing::{info, warn};
+use uuid::Uuid;
+
+pub(crate) use live::Live;
+use models::ModelSource;
+pub(crate) use runner::LoopOptions;
+use runner::{Control, Runner};
+use tools::Tools;
+
+/// Runs every session's turns.
+pub(crate) struct Agents {
+    store: Store,
+    models: Arc<dyn ModelSource>,
+    tools: Tools,
+    options: LoopOptions,
+    sessions: Mutex<HashMap<SessionId, Slot>>,
+}
+
+impl std::fmt::Debug for Agents {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Agents").finish_non_exhaustive()
+    }
+}
+
+/// A session's live output and controls. Kept for the daemon's lifetime once used, so
+/// subscribers and runners always share the same ones.
+struct Slot {
+    live: Arc<Live>,
+    control: Arc<Control>,
+    /// Whether a runner task is going.
+    running: bool,
+}
+
+impl Slot {
+    fn new() -> Self {
+        Self {
+            live: Arc::new(Live::new()),
+            control: Arc::new(Control::new()),
+            running: false,
+        }
+    }
+}
+
+impl Agents {
+    pub(crate) fn new(
+        store: Store,
+        models: Arc<dyn ModelSource>,
+        tools: Tools,
+        options: LoopOptions,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            store,
+            models,
+            tools,
+            options,
+            sessions: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Adds a message to a session's inbox and starts its runner if it's idle. A message
+    /// sent "now" interrupts the running turn and is delivered next.
+    pub(crate) async fn send(
+        self: &Arc<Self>,
+        session: SessionId,
+        text: String,
+        mode: SendMode,
+    ) -> Result<InputId, ErrorBody> {
+        let info = self
+            .store
+            .session(session)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| not_found(session))?;
+        if info.archived {
+            return Err(ErrorBody::new(
+                ErrorCode::InvalidParams,
+                "the session is archived; unarchive it first",
+            ));
+        }
+        let id = Uuid::now_v7();
+        let item = InboxItem {
+            id,
+            text,
+            mode: match mode {
+                SendMode::Steer => InputMode::Steer,
+                SendMode::Queue | SendMode::Now => InputMode::Queue,
+            },
+        };
+        self.store
+            .append(session, SessionEvent::InputAdded { item })
+            .await
+            .map_err(store_error)?;
+        let control = self.control(session);
+        if mode == SendMode::Now {
+            control.send_now(id);
+        }
+        self.wake(session);
+        Ok(id)
+    }
+
+    /// Stops the session's running turn, if any. Waiting messages stay in the inbox.
+    pub(crate) fn interrupt(&self, session: SessionId) {
+        self.control(session).interrupt();
+    }
+
+    /// The session's live output.
+    pub(crate) fn live(&self, session: SessionId) -> Arc<Live> {
+        Arc::clone(&self.slots().entry(session).or_insert_with(Slot::new).live)
+    }
+
+    fn control(&self, session: SessionId) -> Arc<Control> {
+        Arc::clone(
+            &self
+                .slots()
+                .entry(session)
+                .or_insert_with(Slot::new)
+                .control,
+        )
+    }
+
+    /// Starts the session's runner unless one is going; a going one notices the wake.
+    fn wake(self: &Arc<Self>, session: SessionId) {
+        let mut slots = self.slots();
+        let slot = slots.entry(session).or_insert_with(Slot::new);
+        slot.control.wake();
+        if slot.running {
+            return;
+        }
+        slot.running = true;
+        let runner = Runner {
+            session,
+            store: self.store.clone(),
+            models: Arc::clone(&self.models),
+            tools: self.tools.clone(),
+            live: Arc::clone(&slot.live),
+            control: Arc::clone(&slot.control),
+            options: self.options,
+            seen_wakes: 0,
+        };
+        let agents = Arc::clone(self);
+        tokio::spawn(agents.run(runner));
+    }
+
+    async fn run(self: Arc<Self>, mut runner: Runner) {
+        loop {
+            runner.drain().await;
+            // Stop only if no message arrived since the runner last looked; the check and
+            // the stop happen under the lock `wake` takes, so no wake is lost.
+            let mut slots = self.slots();
+            let slot = slots.get_mut(&runner.session).expect("slot exists");
+            if slot.control.wakes() != runner.seen_wakes {
+                continue;
+            }
+            slot.running = false;
+            return;
+        }
+    }
+
+    fn slots(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Slot>> {
+        self.sessions.lock().expect("agent sessions poisoned")
+    }
+
+    /// Finishes turns a stopped daemon left running (D73): the open response is marked
+    /// aborted, unfinished tool calls get an "interrupted" result, and the turn ends as
+    /// interrupted. Waiting messages stay in the inbox.
+    pub(crate) async fn recover(&self) -> Result<(), StoreError> {
+        for info in self.store.list_sessions(true).await? {
+            if info.state != SessionState::Running {
+                continue;
+            }
+            let events = runner::all_events(&self.store, info.id).await?;
+            let open = history::unfinished(events.iter().map(|r| &r.event));
+            if open.response {
+                self.store
+                    .append(
+                        info.id,
+                        SessionEvent::ResponseAborted {
+                            reason: AbortReason::Restart,
+                        },
+                    )
+                    .await?;
+            }
+            for id in open.tool_calls {
+                self.store
+                    .append(
+                        info.id,
+                        SessionEvent::ToolResult {
+                            tool_use_id: id,
+                            content: vec![harness_proto::conversation::Block::text(
+                                history::INTERRUPTED_TOOL,
+                            )],
+                            is_error: true,
+                        },
+                    )
+                    .await?;
+            }
+            self.store
+                .append(
+                    info.id,
+                    SessionEvent::TurnEnded {
+                        outcome: TurnOutcome::Interrupted,
+                    },
+                )
+                .await?;
+            info!(session = %info.id, "ended a turn the last daemon left running");
+        }
+        Ok(())
+    }
+}
+
+fn not_found(session: SessionId) -> ErrorBody {
+    ErrorBody::new(ErrorCode::NotFound, format!("session {session} not found"))
+}
+
+fn store_error(e: StoreError) -> ErrorBody {
+    match e {
+        StoreError::NotFound(id) => not_found(id),
+        StoreError::InputNotWaiting(id) => ErrorBody::new(
+            ErrorCode::InvalidParams,
+            format!("message {id} is no longer waiting"),
+        ),
+        StoreError::InvalidEvent(message) => ErrorBody::new(ErrorCode::InvalidParams, message),
+        other => {
+            warn!(error = %other, "store error");
+            ErrorBody::new(ErrorCode::Internal, other.to_string())
+        }
+    }
+}

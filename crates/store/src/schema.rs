@@ -53,6 +53,21 @@ const MIGRATIONS: &[&str] = &[
         added_at INTEGER NOT NULL
     ) STRICT;
     ",
+    // 4: the agent loop: each session's state (idle, running, error), and the messages
+    // waiting in its inbox, in the order they were added.
+    r"
+    ALTER TABLE sessions ADD COLUMN state TEXT NOT NULL DEFAULT 'idle';
+
+    CREATE TABLE inbox (
+        id       BLOB PRIMARY KEY,
+        session  BLOB    NOT NULL REFERENCES sessions(id),
+        position INTEGER NOT NULL,
+        text     TEXT    NOT NULL,
+        mode     TEXT    NOT NULL
+    ) STRICT;
+
+    CREATE INDEX inbox_by_session ON inbox (session, position);
+    ",
 ];
 
 /// The schema version this build writes.

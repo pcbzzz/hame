@@ -7,6 +7,7 @@
 //! 3. Open the session store (only the lock holder may write to it).
 //! 4. Bind the socket and serve connections until asked to stop.
 
+mod agent;
 mod config;
 mod connection;
 mod credentials;
@@ -78,8 +79,9 @@ pub(crate) struct Shared {
     /// The OS user allowed to connect. `None` where peer credentials aren't checked.
     pub owner_uid: Option<u32>,
     pub store: Store,
-    pub credentials: credentials::Credentials,
+    pub credentials: Arc<credentials::Credentials>,
     pub config: Arc<config::ConfigService>,
+    pub agents: Arc<agent::Agents>,
 }
 
 /// Runs the daemon until it receives SIGINT/SIGTERM or a `daemon.shutdown` call.
@@ -99,13 +101,28 @@ pub async fn run(paths: Paths) -> Result<(), RunError> {
     let secrets = secrets::open(&paths)?;
     let listener = socket::bind(&socket_path)?;
 
+    let credentials = Arc::new(credentials::Credentials::new(store.clone(), secrets));
+    let config = config::ConfigService::start(&paths, store.clone());
+    let agents = agent::Agents::new(
+        store.clone(),
+        Arc::new(agent::models::ConfiguredModels {
+            config: Arc::clone(&config),
+            credentials: Arc::clone(&credentials),
+        }),
+        agent::tools::Tools::default(),
+        agent::LoopOptions::default(),
+    );
+    // Turns the last daemon was in the middle of end as interrupted (D73).
+    agents.recover().await?;
+
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let shared = Arc::new(Shared {
         started: Instant::now(),
         shutdown: shutdown_tx,
         owner_uid: fs::owner_uid(&paths.runtime),
-        credentials: credentials::Credentials::new(store.clone(), secrets),
-        config: config::ConfigService::start(&paths, store.clone()),
+        credentials,
+        config,
+        agents,
         store,
     });
     info!(pid = std::process::id(), socket = %socket_path.display(), "daemon started");

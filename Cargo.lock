@@ -842,6 +842,7 @@ dependencies = [
  "tokio",
  "toml_edit",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -849,6 +850,7 @@ name = "harness-llm"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "harness-proto",
  "reqwest",
  "serde",
  "serde_json",

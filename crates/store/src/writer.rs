@@ -4,12 +4,17 @@
 
 use std::sync::Arc;
 
-use harness_proto::session::{EventRecord, SessionEvent, SessionId, SessionInfo};
+use harness_proto::session::{
+    EventRecord, InboxItem, InputId, SessionEvent, SessionId, SessionInfo, SessionState,
+    TurnOutcome,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use uuid::Uuid;
 
-use crate::read::{seq_param, session_from_row};
+use crate::read::{
+    SESSION_COLUMNS, inbox_item_from_row, mode_str, seq_param, session_from_row, state_str,
+};
 use crate::{StoreError, now_ms};
 
 pub(crate) type Reply = oneshot::Sender<Result<Written, StoreError>>;
@@ -31,6 +36,13 @@ pub(crate) enum Command {
     Append {
         session: SessionId,
         event: SessionEvent,
+        reply: Reply,
+    },
+    /// Moves an inbox item into the conversation as `input.delivered`, with its current
+    /// text and mode.
+    Deliver {
+        session: SessionId,
+        id: InputId,
         reply: Reply,
     },
     Credential(crate::credentials::Command),
@@ -63,6 +75,7 @@ pub(crate) fn run(
                 event,
                 reply,
             } => (append(&mut conn, session, event), reply),
+            Command::Deliver { session, id, reply } => (deliver(&mut conn, session, id), reply),
         };
         if let Ok(Written {
             record: Some(record),
@@ -157,6 +170,57 @@ fn append(
                 params![id_bytes],
             )?;
         }
+        SessionEvent::InputAdded { item } => {
+            tx.execute(
+                "INSERT INTO inbox (id, session, position, text, mode) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    item.id.as_bytes().as_slice(),
+                    id_bytes,
+                    seq_param(seq),
+                    item.text,
+                    mode_str(item.mode)
+                ],
+            )?;
+        }
+        SessionEvent::InputEdited { id: item, text } => {
+            waiting(&tx, id, *item)?;
+            tx.execute(
+                "UPDATE inbox SET text = ?2 WHERE id = ?1",
+                params![item.as_bytes().as_slice(), text],
+            )?;
+        }
+        SessionEvent::InputModeChanged { id: item, mode } => {
+            waiting(&tx, id, *item)?;
+            tx.execute(
+                "UPDATE inbox SET mode = ?2 WHERE id = ?1",
+                params![item.as_bytes().as_slice(), mode_str(*mode)],
+            )?;
+        }
+        SessionEvent::InputCancelled { id: item } => {
+            waiting(&tx, id, *item)?;
+            tx.execute(
+                "DELETE FROM inbox WHERE id = ?1",
+                params![item.as_bytes().as_slice()],
+            )?;
+        }
+        SessionEvent::InputDelivered { .. } => {
+            return Err(StoreError::InvalidEvent(
+                "inbox items are delivered with deliver, not appended".into(),
+            ));
+        }
+        SessionEvent::TurnStarted { .. } => set_state(&tx, id, SessionState::Running)?,
+        SessionEvent::TurnEnded { outcome } => {
+            let state = match outcome {
+                TurnOutcome::Failed { .. } => SessionState::Error,
+                TurnOutcome::Done | TurnOutcome::Interrupted => SessionState::Idle,
+            };
+            set_state(&tx, id, state)?;
+        }
+        SessionEvent::ResponseStarted { .. }
+        | SessionEvent::BlockCompleted { .. }
+        | SessionEvent::ResponseCompleted { .. }
+        | SessionEvent::ResponseAborted { .. }
+        | SessionEvent::ToolResult { .. } => {}
     }
     let record = insert_event(&tx, id, seq, now, event)?;
     tx.execute(
@@ -169,6 +233,57 @@ fn append(
         session,
         record: Some(Arc::new(record)),
     })
+}
+
+/// Delivers an inbox item: removes it and appends `input.delivered`, in one transaction.
+fn deliver(conn: &mut Connection, id: SessionId, item: InputId) -> Result<Written, StoreError> {
+    let tx = conn.transaction()?;
+    let session = load_session(&tx, id)?.ok_or(StoreError::NotFound(id))?;
+    let waiting = waiting(&tx, id, item)?;
+    tx.execute(
+        "DELETE FROM inbox WHERE id = ?1",
+        params![item.as_bytes().as_slice()],
+    )?;
+    let seq = session.last_seq + 1;
+    let event = SessionEvent::InputDelivered {
+        id: item,
+        text: waiting.text,
+        mode: waiting.mode,
+    };
+    let record = insert_event(&tx, id, seq, now_ms(), event)?;
+    tx.execute(
+        "UPDATE sessions SET last_seq = ?2 WHERE id = ?1",
+        params![id.as_bytes().as_slice(), seq_param(seq)],
+    )?;
+    let session = load_session(&tx, id)?.ok_or(StoreError::NotFound(id))?;
+    tx.commit()?;
+    Ok(Written {
+        session,
+        record: Some(Arc::new(record)),
+    })
+}
+
+/// The inbox item, if it's still waiting in this session.
+fn waiting(
+    tx: &Transaction<'_>,
+    session: SessionId,
+    item: InputId,
+) -> Result<InboxItem, StoreError> {
+    tx.query_row(
+        "SELECT id, text, mode FROM inbox WHERE id = ?1 AND session = ?2",
+        params![item.as_bytes().as_slice(), session.as_bytes().as_slice()],
+        inbox_item_from_row,
+    )
+    .optional()?
+    .ok_or(StoreError::InputNotWaiting(item))
+}
+
+fn set_state(tx: &Transaction<'_>, id: SessionId, state: SessionState) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE sessions SET state = ?2 WHERE id = ?1",
+        params![id.as_bytes().as_slice(), state_str(state)],
+    )?;
+    Ok(())
 }
 
 fn insert_event(
@@ -206,7 +321,7 @@ fn insert_event(
 
 fn load_session(tx: &Transaction<'_>, id: SessionId) -> Result<Option<SessionInfo>, StoreError> {
     tx.query_row(
-        "SELECT id, title, working_dir, created_at, archived_at, last_seq FROM sessions WHERE id = ?1",
+        &format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE id = ?1"),
         params![id.as_bytes().as_slice()],
         session_from_row,
     )

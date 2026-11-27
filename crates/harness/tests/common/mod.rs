@@ -107,7 +107,8 @@ pub struct FakeHttp {
 }
 
 impl FakeHttp {
-    pub fn start(status: u16, body: &'static str) -> Self {
+    pub fn start(status: u16, body: impl Into<String>) -> Self {
+        let body: String = body.into();
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());

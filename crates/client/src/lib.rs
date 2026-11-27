@@ -18,13 +18,14 @@ use harness_proto::frame::{self, FrameError};
 use harness_proto::handshake::{Hello, HelloReply, Rejected, Welcome};
 use harness_proto::message::{
     Call, ClientMessage, ConfigResult, CredentialAddParams, CredentialListResult, CredentialRef,
-    CredentialResult, ErrorBody, FolderRef, Outcome, ProjectListResult, ProjectResult, RequestId,
-    ServerMessage, SessionCreateParams, SessionListParams, SessionListResult, SessionRef,
+    CredentialResult, Done, ErrorBody, FolderRef, InputEditParams, InputRef, InputSendParams,
+    InputSendResult, InputSetModeParams, Outcome, ProjectListResult, ProjectResult, RequestId,
+    SendMode, ServerMessage, SessionCreateParams, SessionListParams, SessionListResult, SessionRef,
     SessionRenameParams, SessionResult, SessionSubscribeParams, ShutdownResult, StatusResult,
     WorkspaceListResult, decode_result,
 };
 use harness_proto::paths::Paths;
-use harness_proto::session::{Seq, SessionId, SessionInfo, SubscriptionItem};
+use harness_proto::session::{InputId, InputMode, Seq, SessionId, SessionInfo, SubscriptionItem};
 use interprocess::local_socket::tokio::Stream;
 use serde::de::DeserializeOwned;
 use tokio::io::WriteHalf;
@@ -300,6 +301,70 @@ impl Client {
             after_seq,
         }))
         .await
+    }
+
+    /// Sends a message to a session: queued for after the agent stops, a steer for the
+    /// running turn, or "now" (interrupts and goes next). Returns the inbox item's id.
+    pub async fn send_input(
+        &self,
+        session: SessionId,
+        text: impl Into<String>,
+        mode: SendMode,
+    ) -> Result<InputId, ClientError> {
+        let result: InputSendResult = self
+            .call(Call::InputSend(InputSendParams {
+                session,
+                text: text.into(),
+                mode,
+            }))
+            .await?;
+        Ok(result.id)
+    }
+
+    /// Changes a waiting message's text.
+    pub async fn edit_input(
+        &self,
+        session: SessionId,
+        id: InputId,
+        text: impl Into<String>,
+    ) -> Result<(), ClientError> {
+        let _: Done = self
+            .call(Call::InputEdit(InputEditParams {
+                session,
+                id,
+                text: text.into(),
+            }))
+            .await?;
+        Ok(())
+    }
+
+    /// Switches a waiting message between queue and steer.
+    pub async fn set_input_mode(
+        &self,
+        session: SessionId,
+        id: InputId,
+        mode: InputMode,
+    ) -> Result<(), ClientError> {
+        let _: Done = self
+            .call(Call::InputSetMode(InputSetModeParams { session, id, mode }))
+            .await?;
+        Ok(())
+    }
+
+    /// Removes a waiting message.
+    pub async fn cancel_input(&self, session: SessionId, id: InputId) -> Result<(), ClientError> {
+        let _: Done = self
+            .call(Call::InputCancel(InputRef { session, id }))
+            .await?;
+        Ok(())
+    }
+
+    /// Stops the session's running turn. Waiting messages stay.
+    pub async fn interrupt(&self, session: SessionId) -> Result<(), ClientError> {
+        let _: Done = self
+            .call(Call::SessionInterrupt(SessionRef { session }))
+            .await?;
+        Ok(())
     }
 
     /// The effective config for a folder: settings with where each came from, the

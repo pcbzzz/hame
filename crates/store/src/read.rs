@@ -4,7 +4,9 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use harness_proto::session::{EventRecord, Seq, SessionEvent, SessionId, SessionInfo};
+use harness_proto::session::{
+    EventRecord, InboxItem, InputMode, Seq, SessionEvent, SessionId, SessionInfo, SessionState,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use uuid::Uuid;
 
@@ -51,9 +53,14 @@ impl Readers {
     }
 }
 
+/// The `sessions` columns [`session_from_row`] reads, in order.
+pub(crate) const SESSION_COLUMNS: &str =
+    "id, title, working_dir, created_at, archived_at, last_seq, state";
+
 pub(crate) fn session_from_row(row: &Row<'_>) -> rusqlite::Result<SessionInfo> {
     let id: Vec<u8> = row.get(0)?;
     let archived_at: Option<i64> = row.get(4)?;
+    let state: String = row.get(6)?;
     Ok(SessionInfo {
         id: uuid_from(&id, 0)?,
         title: row.get(1)?,
@@ -61,7 +68,66 @@ pub(crate) fn session_from_row(row: &Row<'_>) -> rusqlite::Result<SessionInfo> {
         created_at: row.get(3)?,
         archived: archived_at.is_some(),
         last_seq: get_seq(row, 5)?,
+        state: state_from_str(&state).ok_or_else(|| text_error(6, "session state", &state))?,
     })
+}
+
+pub(crate) fn state_str(state: SessionState) -> &'static str {
+    match state {
+        SessionState::Idle => "idle",
+        SessionState::Running => "running",
+        SessionState::Error => "error",
+    }
+}
+
+fn state_from_str(s: &str) -> Option<SessionState> {
+    Some(match s {
+        "idle" => SessionState::Idle,
+        "running" => SessionState::Running,
+        "error" => SessionState::Error,
+        _ => return None,
+    })
+}
+
+pub(crate) fn mode_str(mode: InputMode) -> &'static str {
+    match mode {
+        InputMode::Queue => "queue",
+        InputMode::Steer => "steer",
+    }
+}
+
+fn mode_from_str(s: &str) -> Option<InputMode> {
+    Some(match s {
+        "queue" => InputMode::Queue,
+        "steer" => InputMode::Steer,
+        _ => return None,
+    })
+}
+
+fn text_error(column: usize, what: &str, value: &str) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        column,
+        rusqlite::types::Type::Text,
+        format!("unknown {what} `{value}`").into(),
+    )
+}
+
+pub(crate) fn inbox_item_from_row(row: &Row<'_>) -> rusqlite::Result<InboxItem> {
+    let id: Vec<u8> = row.get(0)?;
+    let mode: String = row.get(2)?;
+    Ok(InboxItem {
+        id: uuid_from(&id, 0)?,
+        text: row.get(1)?,
+        mode: mode_from_str(&mode).ok_or_else(|| text_error(2, "input mode", &mode))?,
+    })
+}
+
+/// The messages waiting in a session's inbox, oldest first.
+pub(crate) fn inbox(conn: &Connection, session: SessionId) -> Result<Vec<InboxItem>, StoreError> {
+    let mut stmt = conn
+        .prepare_cached("SELECT id, text, mode FROM inbox WHERE session = ?1 ORDER BY position")?;
+    let rows = stmt.query_map(params![session.as_bytes().as_slice()], inbox_item_from_row)?;
+    rows.collect::<Result<_, _>>().map_err(Into::into)
 }
 
 /// Reads a sequence number. SQLite integers are signed; a negative one means corruption.
@@ -89,7 +155,7 @@ fn uuid_from(bytes: &[u8], column: usize) -> rusqlite::Result<Uuid> {
 
 pub(crate) fn session(conn: &Connection, id: SessionId) -> Result<Option<SessionInfo>, StoreError> {
     conn.query_row(
-        "SELECT id, title, working_dir, created_at, archived_at, last_seq FROM sessions WHERE id = ?1",
+        &format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE id = ?1"),
         params![id.as_bytes().as_slice()],
         session_from_row,
     )
@@ -101,11 +167,11 @@ pub(crate) fn list_sessions(
     conn: &Connection,
     include_archived: bool,
 ) -> Result<Vec<SessionInfo>, StoreError> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT id, title, working_dir, created_at, archived_at, last_seq FROM sessions
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {SESSION_COLUMNS} FROM sessions
          WHERE ?1 OR archived_at IS NULL
-         ORDER BY created_at DESC, id DESC",
-    )?;
+         ORDER BY created_at DESC, id DESC"
+    ))?;
     let rows = stmt.query_map(params![include_archived], session_from_row)?;
     rows.collect::<Result<_, _>>().map_err(Into::into)
 }

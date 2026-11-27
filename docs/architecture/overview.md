@@ -71,7 +71,7 @@ apps/
 service/            # later: self-hostable service node (relay, push gateway, store-and-forward)
 ```
 
-Dependency direction: `proto` ← `identity` ← `net` ← `daemon` / `client` ← `ffi` / `harness`. The daemon also depends on `llm`, which depends on nothing else in the Cargo workspace. Client code never depends on the daemon crate; only the binary's entry point links it.
+Dependency direction: `proto` ← `identity` ← `net` ← `daemon` / `client` ← `ffi` / `harness`. The daemon also depends on `llm`, which depends only on `proto`, where the canonical conversation types live (session events store them). Client code never depends on the daemon crate; only the binary's entry point links it.
 
 ## Where things live
 

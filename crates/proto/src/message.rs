@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::config::{ProjectInfo, Resolution, WorkspaceInfo};
 use crate::credential::{CredentialId, CredentialInfo, Secret};
-use crate::session::{Seq, SessionId, SessionInfo};
+use crate::session::{InputId, InputMode, Seq, SessionId, SessionInfo};
 
 /// A message from client to daemon.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -148,6 +148,55 @@ pub enum Call {
     WorkspaceList,
     /// `session.subscribe`: a stream of [`SubscriptionItem`](crate::session::SubscriptionItem)s.
     SessionSubscribe(SessionSubscribeParams),
+    /// `session.interrupt`: stop the running turn (stream and tools); the inbox is kept.
+    SessionInterrupt(SessionRef),
+    /// `input.send`: add a message to a session's inbox (or deliver it now).
+    InputSend(InputSendParams),
+    /// `input.edit`: change a waiting message's text.
+    InputEdit(InputEditParams),
+    /// `input.set_mode`: switch a waiting message between queue and steer.
+    InputSetMode(InputSetModeParams),
+    /// `input.cancel`: remove a waiting message.
+    InputCancel(InputRef),
+}
+
+/// How a sent message is delivered (docs/architecture/agent-loop.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendMode {
+    /// After the agent fully stops, as a new turn.
+    Queue,
+    /// At the next safe point inside the current turn.
+    Steer,
+    /// Interrupt the running turn and deliver it immediately.
+    Now,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputSendParams {
+    pub session: SessionId,
+    pub text: String,
+    pub mode: SendMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputEditParams {
+    pub session: SessionId,
+    pub id: InputId,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputSetModeParams {
+    pub session: SessionId,
+    pub id: InputId,
+    pub mode: InputMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputRef {
+    pub session: SessionId,
+    pub id: InputId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,6 +280,11 @@ impl Call {
     pub const CREDENTIAL_LIST: &str = "credential.list";
     pub const CREDENTIAL_REMOVE: &str = "credential.remove";
     pub const CREDENTIAL_SET_DEFAULT: &str = "credential.set_default";
+    pub const SESSION_INTERRUPT: &str = "session.interrupt";
+    pub const INPUT_SEND: &str = "input.send";
+    pub const INPUT_EDIT: &str = "input.edit";
+    pub const INPUT_SET_MODE: &str = "input.set_mode";
+    pub const INPUT_CANCEL: &str = "input.cancel";
 
     pub fn method(&self) -> &'static str {
         match self {
@@ -254,6 +308,11 @@ impl Call {
             Call::CredentialList => Self::CREDENTIAL_LIST,
             Call::CredentialRemove(_) => Self::CREDENTIAL_REMOVE,
             Call::CredentialSetDefault(_) => Self::CREDENTIAL_SET_DEFAULT,
+            Call::SessionInterrupt(_) => Self::SESSION_INTERRUPT,
+            Call::InputSend(_) => Self::INPUT_SEND,
+            Call::InputEdit(_) => Self::INPUT_EDIT,
+            Call::InputSetMode(_) => Self::INPUT_SET_MODE,
+            Call::InputCancel(_) => Self::INPUT_CANCEL,
         }
     }
 
@@ -273,7 +332,13 @@ impl Call {
             Call::SessionCreate(p) => serde_json::to_value(p),
             Call::SessionList(p) => serde_json::to_value(p),
             Call::SessionRename(p) => serde_json::to_value(p),
-            Call::SessionArchive(p) | Call::SessionUnarchive(p) => serde_json::to_value(p),
+            Call::SessionArchive(p) | Call::SessionUnarchive(p) | Call::SessionInterrupt(p) => {
+                serde_json::to_value(p)
+            }
+            Call::InputSend(p) => serde_json::to_value(p),
+            Call::InputEdit(p) => serde_json::to_value(p),
+            Call::InputSetMode(p) => serde_json::to_value(p),
+            Call::InputCancel(p) => serde_json::to_value(p),
             Call::SessionSubscribe(p) => serde_json::to_value(p),
             Call::CredentialAdd(p) => serde_json::to_value(p),
             Call::CredentialRemove(p) | Call::CredentialSetDefault(p) => serde_json::to_value(p),
@@ -324,6 +389,11 @@ impl Call {
             Self::CREDENTIAL_LIST => Call::CredentialList,
             Self::CREDENTIAL_REMOVE => Call::CredentialRemove(params(request)?),
             Self::CREDENTIAL_SET_DEFAULT => Call::CredentialSetDefault(params(request)?),
+            Self::SESSION_INTERRUPT => Call::SessionInterrupt(params(request)?),
+            Self::INPUT_SEND => Call::InputSend(params(request)?),
+            Self::INPUT_EDIT => Call::InputEdit(params(request)?),
+            Self::INPUT_SET_MODE => Call::InputSetMode(params(request)?),
+            Self::INPUT_CANCEL => Call::InputCancel(params(request)?),
             other => {
                 return Err(ErrorBody::new(
                     ErrorCode::UnknownMethod,
@@ -333,6 +403,16 @@ impl Call {
         })
     }
 }
+
+/// Result of `input.send`: the new item's id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputSendResult {
+    pub id: InputId,
+}
+
+/// Result of calls that return nothing but success.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Done {}
 
 /// Result of `daemon.status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -559,6 +639,26 @@ mod tests {
             Call::SessionSubscribe(SessionSubscribeParams {
                 session,
                 after_seq: 5,
+            }),
+            Call::SessionInterrupt(SessionRef { session }),
+            Call::InputSend(InputSendParams {
+                session,
+                text: "hi".into(),
+                mode: SendMode::Now,
+            }),
+            Call::InputEdit(InputEditParams {
+                session,
+                id: session,
+                text: "hello".into(),
+            }),
+            Call::InputSetMode(InputSetModeParams {
+                session,
+                id: session,
+                mode: InputMode::Steer,
+            }),
+            Call::InputCancel(InputRef {
+                session,
+                id: session,
             }),
         ] {
             let request = call.clone().into_request(1);

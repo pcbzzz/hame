@@ -42,6 +42,7 @@ fn weather_tool() -> ToolDef {
         name: "get_weather".into(),
         description: "Weather".into(),
         input_schema: json!({"type": "object", "properties": {"city": {"type": "string"}}}),
+        deferred: false,
     }
 }
 

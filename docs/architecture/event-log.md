@@ -43,6 +43,28 @@ events(
 - **`BlockCompleted` holds the provider's exact payload:** thinking text with its signature, compaction blocks, and the tool input string exactly as it arrived (not re-serialized JSON).
 - **Requests are rebuilt by concatenating stored raw blocks in order,** never by re-encoding parsed structs. That keeps them byte-identical, which preserved reasoning blocks need and which keeps prompt caches warm ([models.md](models.md)).
 
+## Phase 1 event types
+
+**Decided:** the agent loop's events. Conversation blocks are the canonical blocks from [models.md](models.md), raw provider payload included.
+
+| Type | Holds | Notes |
+|---|---|---|
+| `input.added` | inbox item: id, text, mode (queue or steer) | |
+| `input.edited` | item id, new text | only while it's in the inbox |
+| `input.mode_changed` | item id, mode | only while it's in the inbox |
+| `input.cancelled` | item id | only while it's in the inbox |
+| `input.delivered` | item id, text, mode | leaves the inbox and enters the conversation in one event, so delivery is atomic |
+| `turn.started` | model, reasoning level | the session is running |
+| `response.started` | model | one model response; its `seq` identifies it to live deltas |
+| `block.completed` | index, block | a finished block of the current response |
+| `response.completed` | stop reason, usage | |
+| `response.aborted` | reason: interrupted, restart or error | interrupted and restart keep the completed blocks; an errored response is left out of later requests |
+| `tool.result` | tool use id, content, error flag | |
+| `turn.ended` | outcome: done, interrupted or failed (with the reason) | failed puts the session in the error state |
+
+- The `sessions` table gains the session's **state** (idle, running, error), and an `inbox` table holds the items waiting, both updated in the same transaction as their events. The store refuses edits, mode changes, cancellations and deliveries of items no longer in the inbox.
+- What the model sees is rendered from these events when each request is built (steers wrapped as messages sent while the agent was working, interrupted tool calls answered, the continue note after a cut-off; [agent-loop.md](agent-loop.md)), so events hold facts, not prompt text.
+
 ## Live subscriptions and reconnecting
 
 SQLite can't notify other processes of changes, but the daemon is the only writer, so it just broadcasts each commit in-process.
@@ -56,7 +78,7 @@ Catching up without gaps:
 
 If a subscriber falls behind the broadcast buffer, re-query from its cursor. The database is the source of truth; the broadcast is only a wake-up signal.
 
-**Reconnecting mid-stream:** the daemon keeps an in-memory accumulator for each block that's still streaming. After `CaughtUp`, it sends `PartialSnapshot{message, block, text_so_far, delta_seq}`, then live deltas. A phone that reconnects halfway through a long answer sees everything so far, with no delta rows ever stored.
+**Reconnecting mid-stream:** the daemon keeps an in-memory accumulator for each block that's still streaming. After `CaughtUp`, it sends a `snapshot` (the response's `seq` and, per streaming block, its index, kind, text so far and `delta_seq`), then live `delta` items. A client ignores a delta whose `delta_seq` the snapshot already covers, and any delta for a block that's already completed. A phone that reconnects halfway through a long answer sees everything so far, with no delta rows ever stored.
 
 ## Crashes
 
@@ -83,7 +105,6 @@ WAL mode, `synchronous=NORMAL`, a busy timeout, one writer task and a small pool
 ## Open
 
 - Whether to write `BlockCheckpoint`s at all, and how often.
-- Exact event type list for phase 1.
 - Snapshots: whether loading a long session needs periodic snapshots, or replay from the last compaction is fast enough.
 
 ## Sources

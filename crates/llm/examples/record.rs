@@ -45,6 +45,7 @@ fn weather_tool() -> ToolDef {
             "required": ["city"],
             "additionalProperties": false,
         }),
+        deferred: false,
     }
 }
 
@@ -58,6 +59,7 @@ fn write_file_tool() -> ToolDef {
             "required": ["path", "content"],
             "additionalProperties": false,
         }),
+        deferred: false,
     }
 }
 

@@ -105,11 +105,26 @@ The loop that runs a session's turns: call the model, run the tools it asks for,
 
 Idle, running and error are stored as events, so a client that connects later sees them. Retrying (and its countdown) is live only: it's gone the moment the retry starts or gives up.
 
+## What the model sees
+
+**Decided**, following Claude Code (checked against its binary), in our own words:
+
+- **A steer** is a text block after the tool results, saying the user sent it while the agent was working and that it should be addressed as the turn continues.
+- **An interrupt** answers each unfinished tool call with a result saying the user interrupted it, and adds a short user note that the request was interrupted. A response cut off mid-text keeps the text streamed so far.
+- **A max-tokens cut-off** gets a note asking the model to resume directly, without apologizing or recapping; a cut-off before any text or tool call says the reasoning wasn't kept. A cut-off tool call is dropped. At most three continuations per turn.
+
+## How it runs
+
+- **One runner per active session** in the daemon. It owns the session's conversation events; clients only add to and change the inbox.
+- **Turns start** when a message is sent to an idle session. After an interrupt, a failure or a restart, waiting items stay in the inbox until the next message is sent (or one is sent "now").
+- **Providers and tools are interfaces,** so tests drive the loop with a scripted model and fake tools. The real tools come with [tools.md](tools.md); a session has none until then.
+- **Calls:** `input.send` (queue, steer or now; returns the item id), `input.edit`, `input.set_mode`, `input.cancel`, `session.interrupt` ([protocol.md](protocol.md)).
+
 ## Open
 
 - Whether queued items can optionally be delivered all at once instead of one per turn.
 - Key bindings in the TUI for steer, queue and send now.
-- How "continue" is worded after a max-tokens cut-off, following what the big harnesses do (D40).
+- Retrying a failed turn from the same point without sending a new message.
 
 ## Sources
 

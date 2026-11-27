@@ -62,6 +62,8 @@ fn fold(
             SessionEvent::Archived => state.2 = true,
             SessionEvent::Unarchived => state.2 = false,
             SessionEvent::Unknown => panic!("unknown event in store"),
+            // Agent loop events don't touch these columns (tests/inbox.rs covers theirs).
+            _ => {}
         }
         state.3 = record.seq;
     }

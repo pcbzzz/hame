@@ -13,10 +13,10 @@ use std::time::Duration;
 use harness_proto::frame::{self, FrameError};
 use harness_proto::handshake::{self, DaemonInfo, Hello, HelloReply};
 use harness_proto::message::{
-    Call, ClientMessage, ConfigResult, CredentialListResult, CredentialResult, ErrorBody,
-    ErrorCode, ProjectListResult, ProjectResult, Request, RequestId, Response, ServerMessage,
-    SessionListResult, SessionResult, ShutdownResult, StatusResult, StreamEnded, StreamItem,
-    WorkspaceListResult, error_response, ok_response,
+    Call, ClientMessage, ConfigResult, CredentialListResult, CredentialResult, Done, ErrorBody,
+    ErrorCode, InputSendResult, ProjectListResult, ProjectResult, Request, RequestId, Response,
+    ServerMessage, SessionListResult, SessionResult, ShutdownResult, StatusResult, StreamEnded,
+    StreamItem, WorkspaceListResult, error_response, ok_response,
 };
 use harness_proto::session::{SessionEvent, SubscriptionItem};
 use harness_store::{Item, StoreError};
@@ -335,6 +335,50 @@ async fn handle(
         Call::SessionSubscribe(params) => {
             return Some(subscribe(ctx, id, params.session, params.after_seq, cancel).await);
         }
+        Call::SessionInterrupt(params) => match store.session(params.session).await {
+            Ok(Some(_)) => {
+                ctx.shared.agents.interrupt(params.session);
+                Ok(to_result(&Done {}))
+            }
+            Ok(None) => Err(store_error(StoreError::NotFound(params.session))),
+            Err(e) => Err(store_error(e)),
+        },
+        Call::InputSend(params) => ctx
+            .shared
+            .agents
+            .send(params.session, params.text, params.mode)
+            .await
+            .map(|id| to_result(&InputSendResult { id })),
+        Call::InputEdit(params) => store
+            .append(
+                params.session,
+                SessionEvent::InputEdited {
+                    id: params.id,
+                    text: params.text,
+                },
+            )
+            .await
+            .map(|_| to_result(&Done {}))
+            .map_err(store_error),
+        Call::InputSetMode(params) => store
+            .append(
+                params.session,
+                SessionEvent::InputModeChanged {
+                    id: params.id,
+                    mode: params.mode,
+                },
+            )
+            .await
+            .map(|_| to_result(&Done {}))
+            .map_err(store_error),
+        Call::InputCancel(params) => store
+            .append(
+                params.session,
+                SessionEvent::InputCancelled { id: params.id },
+            )
+            .await
+            .map(|_| to_result(&Done {}))
+            .map_err(store_error),
     };
     Some(match result {
         Ok(outcome) => Response { id, outcome },
@@ -385,6 +429,8 @@ async fn subscribe_config(
     }
 }
 
+/// Streams a session: stored history, `CaughtUp`, a snapshot of any response still
+/// streaming, then stored events and live output as they happen.
 async fn subscribe(
     ctx: &RequestContext,
     id: RequestId,
@@ -392,41 +438,66 @@ async fn subscribe(
     after: harness_proto::session::Seq,
     mut cancel: oneshot::Receiver<()>,
 ) -> Response {
+    // Live output first, so nothing streamed while history is read is missed.
+    let live = ctx.shared.agents.live(session);
+    let mut live_rx = live.subscribe();
     let mut subscription = match ctx.shared.store.subscribe(session, after).await {
         Ok(subscription) => subscription,
         Err(e) => return error_response(id, store_error(e)),
     };
+    let mut caught_up = false;
     loop {
         let item = tokio::select! {
             _ = &mut cancel => {
                 return error_response(id, ErrorBody::new(ErrorCode::Cancelled, "subscription cancelled"));
             }
-            item = subscription.next() => item,
-        };
-        let item = match item {
-            Ok(Some(Item::Event(record))) => SubscriptionItem::Event {
-                record: (*record).clone(),
+            item = subscription.next() => match item {
+                Ok(Some(Item::Event(record))) => SubscriptionItem::Event {
+                    record: Box::new((*record).clone()),
+                },
+                Ok(Some(Item::CaughtUp(seq))) => {
+                    caught_up = true;
+                    if !send_item(ctx, id, &SubscriptionItem::CaughtUp { seq }).await {
+                        return ok_response(id, &StreamEnded {});
+                    }
+                    match live.snapshot() {
+                        Some(snapshot) => snapshot,
+                        None => continue,
+                    }
+                }
+                Ok(None) => return ok_response(id, &StreamEnded {}),
+                Err(e) => return error_response(id, store_error(e)),
             },
-            Ok(Some(Item::CaughtUp(seq))) => SubscriptionItem::CaughtUp { seq },
-            Ok(None) => return ok_response(id, &StreamEnded {}),
-            Err(e) => return error_response(id, store_error(e)),
+            live_item = live_rx.recv(), if caught_up => match live_item {
+                Ok(item) => item,
+                // Fell behind: a fresh snapshot replaces the missed deltas.
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => match live.snapshot() {
+                    Some(snapshot) => snapshot,
+                    None => continue,
+                },
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => continue,
+            },
         };
-        let item = match serde_json::to_value(&item) {
-            Ok(item) => item,
-            Err(e) => {
-                return error_response(id, ErrorBody::new(ErrorCode::Internal, e.to_string()));
-            }
-        };
-        if ctx
-            .out
-            .send((ServerMessage::StreamItem(StreamItem { id, item }), None))
-            .await
-            .is_err()
-        {
+        if !send_item(ctx, id, &item).await {
             // The connection is closing; nobody is left to answer.
             return ok_response(id, &StreamEnded {});
         }
     }
+}
+
+/// Sends one stream item. False if the connection is closing.
+async fn send_item(ctx: &RequestContext, id: RequestId, item: &SubscriptionItem) -> bool {
+    let item = match serde_json::to_value(item) {
+        Ok(item) => item,
+        Err(e) => {
+            warn!(error = %e, "can't encode a stream item");
+            return true;
+        }
+    };
+    ctx.out
+        .send((ServerMessage::StreamItem(StreamItem { id, item }), None))
+        .await
+        .is_ok()
 }
 
 fn to_result<T: serde::Serialize>(value: &T) -> harness_proto::message::Outcome {
@@ -452,6 +523,10 @@ fn store_error(e: StoreError) -> ErrorBody {
             ErrorBody::new(ErrorCode::NotFound, format!("session {id} not found"))
         }
         StoreError::InvalidEvent(message) => ErrorBody::new(ErrorCode::InvalidParams, message),
+        StoreError::InputNotWaiting(id) => ErrorBody::new(
+            ErrorCode::InvalidParams,
+            format!("message {id} is no longer waiting"),
+        ),
         other => {
             warn!(error = %other, "store error");
             ErrorBody::new(ErrorCode::Internal, other.to_string())
