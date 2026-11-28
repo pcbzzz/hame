@@ -384,10 +384,7 @@ async fn a_newer_schema_is_refused() {
             .unwrap();
     }
 
-    assert!(matches!(
-        Store::open(&path),
-        Err(StoreError::NewerSchema)
-    ));
+    assert!(matches!(Store::open(&path), Err(StoreError::NewerSchema)));
 }
 
 #[tokio::test]

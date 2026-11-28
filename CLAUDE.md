@@ -9,7 +9,7 @@ Tests run with `cargo nextest run --workspace`. Commit directly to `main`.
 ## Code
 
 - Check only for conditions that can actually happen. No speculative fallbacks or defensive checks.
-- Put logic on domain types, not in free-floating helper functions.
+- Put logic on the type whose data it works on, not in free-floating helpers. A function with no such type of ours (e.g. running migrations on a rusqlite `Connection`) is a plain function in the module that owns its concern: don't attach it to an unrelated type or invent a type to hold it.
 - Use scoping and ownership rather than manual `drop()`.
 - Respect crate boundaries (lib vs. bin). Shared data types live in the lib.
 - Keep it simple and consolidated: one way to do a thing, no scaffolding for cases that don't exist.

@@ -1,10 +1,10 @@
 //! Connections: the single writing connection (which also runs migrations and broadcasts
 //! committed events) and a small pool of read-only ones.
 
-mod migrations;
+mod schema;
 pub(crate) mod sql;
 
-pub use migrations::SCHEMA_VERSION;
+pub use schema::SCHEMA_VERSION;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -39,7 +39,7 @@ impl Writer {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        Self::migrate(&mut conn)?;
+        schema::migrate(&mut conn)?;
 
         Ok(Self {
             conn: Mutex::new(conn),
