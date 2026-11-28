@@ -9,60 +9,77 @@ use crate::credential::{CredentialId, CredentialInfo, Secret};
 use crate::message::{ErrorBody, ErrorCode, Request, RequestId};
 use crate::session::{InputId, InputMode, PermissionAnswer, PromptId, Seq, SessionId, SessionInfo};
 
-/// Every call the daemon understands, with typed params.
-#[derive(Debug, Clone, PartialEq)]
+/// Every call the daemon understands, with typed params. Serialized as its method name and
+/// params.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "method", content = "params")]
 pub enum Call {
-    /// `daemon.status`: version, pid and uptime.
+    /// Version, pid and uptime.
+    #[serde(rename = "daemon.status")]
     DaemonStatus,
-    /// `daemon.shutdown`: stop the daemon after replying.
+    /// Stop the daemon after replying.
+    #[serde(rename = "daemon.shutdown")]
     DaemonShutdown,
-    /// `session.create`
+    #[serde(rename = "session.create")]
     SessionCreate(SessionCreateParams),
-    /// `session.list`
+    #[serde(rename = "session.list")]
     SessionList(SessionListParams),
-    /// `session.rename`
+    #[serde(rename = "session.rename")]
     SessionRename(SessionRenameParams),
-    /// `session.archive`
+    #[serde(rename = "session.archive")]
     SessionArchive(SessionRef),
-    /// `session.unarchive`
+    #[serde(rename = "session.unarchive")]
     SessionUnarchive(SessionRef),
-    /// `credential.add` (local clients only)
+    /// Local clients only.
+    #[serde(rename = "credential.add")]
     CredentialAdd(CredentialAddParams),
-    /// `credential.list`
+    #[serde(rename = "credential.list")]
     CredentialList,
-    /// `credential.remove`
+    #[serde(rename = "credential.remove")]
     CredentialRemove(CredentialRef),
-    /// `credential.set_default`
+    #[serde(rename = "credential.set_default")]
     CredentialSetDefault(CredentialRef),
-    /// `config.resolve`: the settings that apply in a folder.
+    /// The settings that apply in a folder.
+    #[serde(rename = "config.resolve")]
     ConfigResolve(FolderRef),
-    /// `config.subscribe`: a stream of [`Resolution`]s, a fresh one whenever config changes.
+    /// A stream of [`Resolution`]s, a fresh one whenever config changes.
+    #[serde(rename = "config.subscribe")]
     ConfigSubscribe(FolderRef),
-    /// `project.add`: add (and so trust) a project folder.
+    /// Add (and so trust) a project folder.
+    #[serde(rename = "project.add")]
     ProjectAdd(FolderRef),
-    /// `project.remove`: stop trusting a project.
+    /// Stop trusting a project.
+    #[serde(rename = "project.remove")]
     ProjectRemove(FolderRef),
-    /// `project.list`
+    #[serde(rename = "project.list")]
     ProjectList,
-    /// `workspace.add`: register a workspace in the global config.
+    /// Register a workspace in the global config.
+    #[serde(rename = "workspace.add")]
     WorkspaceAdd(FolderRef),
-    /// `workspace.remove`
+    #[serde(rename = "workspace.remove")]
     WorkspaceRemove(FolderRef),
-    /// `workspace.list`
+    #[serde(rename = "workspace.list")]
     WorkspaceList,
-    /// `session.subscribe`: a stream of [`SubscriptionItem`](crate::session::SubscriptionItem)s.
+    /// A stream of [`SubscriptionItem`](crate::session::SubscriptionItem)s.
+    #[serde(rename = "session.subscribe")]
     SessionSubscribe(SessionSubscribeParams),
-    /// `session.interrupt`: stop the running turn (stream and tools); the inbox is kept.
+    /// Stop the running turn (stream and tools); the inbox is kept.
+    #[serde(rename = "session.interrupt")]
     SessionInterrupt(SessionRef),
-    /// `input.send`: add a message to a session's inbox (or deliver it now).
+    /// Add a message to a session's inbox (or deliver it now).
+    #[serde(rename = "input.send")]
     InputSend(InputSendParams),
-    /// `input.edit`: change a waiting message's text.
+    /// Change a waiting message's text.
+    #[serde(rename = "input.edit")]
     InputEdit(InputEditParams),
-    /// `input.set_mode`: switch a waiting message between queue and steer.
+    /// Switch a waiting message between queue and steer.
+    #[serde(rename = "input.set_mode")]
     InputSetMode(InputSetModeParams),
-    /// `input.cancel`: remove a waiting message.
+    /// Remove a waiting message.
+    #[serde(rename = "input.cancel")]
     InputCancel(InputRef),
-    /// `permission.answer`: allow or decline a tool call waiting for approval.
+    /// Allow or decline a tool call waiting for approval.
+    #[serde(rename = "permission.answer")]
     PermissionAnswer(PermissionAnswerParams),
 }
 
@@ -175,101 +192,17 @@ pub struct CredentialRef {
 }
 
 impl Call {
-    pub const DAEMON_STATUS: &str = "daemon.status";
-    pub const DAEMON_SHUTDOWN: &str = "daemon.shutdown";
-    pub const SESSION_CREATE: &str = "session.create";
-    pub const SESSION_LIST: &str = "session.list";
-    pub const SESSION_RENAME: &str = "session.rename";
-    pub const SESSION_ARCHIVE: &str = "session.archive";
-    pub const SESSION_UNARCHIVE: &str = "session.unarchive";
-    pub const SESSION_SUBSCRIBE: &str = "session.subscribe";
-    pub const CONFIG_RESOLVE: &str = "config.resolve";
-    pub const CONFIG_SUBSCRIBE: &str = "config.subscribe";
-    pub const PROJECT_ADD: &str = "project.add";
-    pub const PROJECT_REMOVE: &str = "project.remove";
-    pub const PROJECT_LIST: &str = "project.list";
-    pub const WORKSPACE_ADD: &str = "workspace.add";
-    pub const WORKSPACE_REMOVE: &str = "workspace.remove";
-    pub const WORKSPACE_LIST: &str = "workspace.list";
-    pub const CREDENTIAL_ADD: &str = "credential.add";
-    pub const CREDENTIAL_LIST: &str = "credential.list";
-    pub const CREDENTIAL_REMOVE: &str = "credential.remove";
-    pub const CREDENTIAL_SET_DEFAULT: &str = "credential.set_default";
-    pub const SESSION_INTERRUPT: &str = "session.interrupt";
-    pub const INPUT_SEND: &str = "input.send";
-    pub const INPUT_EDIT: &str = "input.edit";
-    pub const INPUT_SET_MODE: &str = "input.set_mode";
-    pub const INPUT_CANCEL: &str = "input.cancel";
-    pub const PERMISSION_ANSWER: &str = "permission.answer";
-
-    pub fn method(&self) -> &'static str {
-        match self {
-            Call::DaemonStatus => Self::DAEMON_STATUS,
-            Call::DaemonShutdown => Self::DAEMON_SHUTDOWN,
-            Call::SessionCreate(_) => Self::SESSION_CREATE,
-            Call::SessionList(_) => Self::SESSION_LIST,
-            Call::SessionRename(_) => Self::SESSION_RENAME,
-            Call::SessionArchive(_) => Self::SESSION_ARCHIVE,
-            Call::SessionUnarchive(_) => Self::SESSION_UNARCHIVE,
-            Call::SessionSubscribe(_) => Self::SESSION_SUBSCRIBE,
-            Call::ConfigResolve(_) => Self::CONFIG_RESOLVE,
-            Call::ConfigSubscribe(_) => Self::CONFIG_SUBSCRIBE,
-            Call::ProjectAdd(_) => Self::PROJECT_ADD,
-            Call::ProjectRemove(_) => Self::PROJECT_REMOVE,
-            Call::ProjectList => Self::PROJECT_LIST,
-            Call::WorkspaceAdd(_) => Self::WORKSPACE_ADD,
-            Call::WorkspaceRemove(_) => Self::WORKSPACE_REMOVE,
-            Call::WorkspaceList => Self::WORKSPACE_LIST,
-            Call::CredentialAdd(_) => Self::CREDENTIAL_ADD,
-            Call::CredentialList => Self::CREDENTIAL_LIST,
-            Call::CredentialRemove(_) => Self::CREDENTIAL_REMOVE,
-            Call::CredentialSetDefault(_) => Self::CREDENTIAL_SET_DEFAULT,
-            Call::SessionInterrupt(_) => Self::SESSION_INTERRUPT,
-            Call::InputSend(_) => Self::INPUT_SEND,
-            Call::InputEdit(_) => Self::INPUT_EDIT,
-            Call::InputSetMode(_) => Self::INPUT_SET_MODE,
-            Call::InputCancel(_) => Self::INPUT_CANCEL,
-            Call::PermissionAnswer(_) => Self::PERMISSION_ANSWER,
-        }
-    }
-
-    pub fn params(&self) -> Value {
-        let value = match self {
-            Call::DaemonStatus
-            | Call::DaemonShutdown
-            | Call::CredentialList
-            | Call::ProjectList
-            | Call::WorkspaceList => return Value::Null,
-            Call::ConfigResolve(p)
-            | Call::ConfigSubscribe(p)
-            | Call::ProjectAdd(p)
-            | Call::ProjectRemove(p)
-            | Call::WorkspaceAdd(p)
-            | Call::WorkspaceRemove(p) => serde_json::to_value(p),
-            Call::SessionCreate(p) => serde_json::to_value(p),
-            Call::SessionList(p) => serde_json::to_value(p),
-            Call::SessionRename(p) => serde_json::to_value(p),
-            Call::SessionArchive(p) | Call::SessionUnarchive(p) | Call::SessionInterrupt(p) => {
-                serde_json::to_value(p)
-            }
-            Call::InputSend(p) => serde_json::to_value(p),
-            Call::InputEdit(p) => serde_json::to_value(p),
-            Call::InputSetMode(p) => serde_json::to_value(p),
-            Call::InputCancel(p) => serde_json::to_value(p),
-            Call::PermissionAnswer(p) => serde_json::to_value(p),
-            Call::SessionSubscribe(p) => serde_json::to_value(p),
-            Call::CredentialAdd(p) => serde_json::to_value(p),
-            Call::CredentialRemove(p) | Call::CredentialSetDefault(p) => serde_json::to_value(p),
-        };
-
-        value.expect("params serialize to JSON")
-    }
-
     pub fn into_request(self, id: RequestId) -> Request {
+        let mut call = serde_json::to_value(self).expect("calls serialize to JSON");
+        let method = call["method"]
+            .as_str()
+            .expect("every call has a method")
+            .to_string();
+
         Request {
             id,
-            method: self.method().to_string(),
-            params: self.params(),
+            method,
+            params: call["params"].take(),
         }
     }
 
@@ -289,32 +222,32 @@ impl Call {
         }
 
         Ok(match request.method.as_str() {
-            Self::DAEMON_STATUS => Call::DaemonStatus,
-            Self::DAEMON_SHUTDOWN => Call::DaemonShutdown,
-            Self::SESSION_CREATE => Call::SessionCreate(params(request)?),
-            Self::SESSION_LIST => Call::SessionList(params(request)?),
-            Self::SESSION_RENAME => Call::SessionRename(params(request)?),
-            Self::SESSION_ARCHIVE => Call::SessionArchive(params(request)?),
-            Self::SESSION_UNARCHIVE => Call::SessionUnarchive(params(request)?),
-            Self::SESSION_SUBSCRIBE => Call::SessionSubscribe(params(request)?),
-            Self::CONFIG_RESOLVE => Call::ConfigResolve(params(request)?),
-            Self::CONFIG_SUBSCRIBE => Call::ConfigSubscribe(params(request)?),
-            Self::PROJECT_ADD => Call::ProjectAdd(params(request)?),
-            Self::PROJECT_REMOVE => Call::ProjectRemove(params(request)?),
-            Self::PROJECT_LIST => Call::ProjectList,
-            Self::WORKSPACE_ADD => Call::WorkspaceAdd(params(request)?),
-            Self::WORKSPACE_REMOVE => Call::WorkspaceRemove(params(request)?),
-            Self::WORKSPACE_LIST => Call::WorkspaceList,
-            Self::CREDENTIAL_ADD => Call::CredentialAdd(params(request)?),
-            Self::CREDENTIAL_LIST => Call::CredentialList,
-            Self::CREDENTIAL_REMOVE => Call::CredentialRemove(params(request)?),
-            Self::CREDENTIAL_SET_DEFAULT => Call::CredentialSetDefault(params(request)?),
-            Self::SESSION_INTERRUPT => Call::SessionInterrupt(params(request)?),
-            Self::INPUT_SEND => Call::InputSend(params(request)?),
-            Self::INPUT_EDIT => Call::InputEdit(params(request)?),
-            Self::INPUT_SET_MODE => Call::InputSetMode(params(request)?),
-            Self::INPUT_CANCEL => Call::InputCancel(params(request)?),
-            Self::PERMISSION_ANSWER => Call::PermissionAnswer(params(request)?),
+            "daemon.status" => Call::DaemonStatus,
+            "daemon.shutdown" => Call::DaemonShutdown,
+            "session.create" => Call::SessionCreate(params(request)?),
+            "session.list" => Call::SessionList(params(request)?),
+            "session.rename" => Call::SessionRename(params(request)?),
+            "session.archive" => Call::SessionArchive(params(request)?),
+            "session.unarchive" => Call::SessionUnarchive(params(request)?),
+            "session.subscribe" => Call::SessionSubscribe(params(request)?),
+            "config.resolve" => Call::ConfigResolve(params(request)?),
+            "config.subscribe" => Call::ConfigSubscribe(params(request)?),
+            "project.add" => Call::ProjectAdd(params(request)?),
+            "project.remove" => Call::ProjectRemove(params(request)?),
+            "project.list" => Call::ProjectList,
+            "workspace.add" => Call::WorkspaceAdd(params(request)?),
+            "workspace.remove" => Call::WorkspaceRemove(params(request)?),
+            "workspace.list" => Call::WorkspaceList,
+            "credential.add" => Call::CredentialAdd(params(request)?),
+            "credential.list" => Call::CredentialList,
+            "credential.remove" => Call::CredentialRemove(params(request)?),
+            "credential.set_default" => Call::CredentialSetDefault(params(request)?),
+            "session.interrupt" => Call::SessionInterrupt(params(request)?),
+            "input.send" => Call::InputSend(params(request)?),
+            "input.edit" => Call::InputEdit(params(request)?),
+            "input.set_mode" => Call::InputSetMode(params(request)?),
+            "input.cancel" => Call::InputCancel(params(request)?),
+            "permission.answer" => Call::PermissionAnswer(params(request)?),
             other => {
                 return Err(ErrorBody::new(
                     ErrorCode::UnknownMethod,

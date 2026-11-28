@@ -20,7 +20,7 @@ fn rename(title: &str) -> SessionEvent {
 
 async fn new_session(store: &Store) -> SessionId {
     store
-        .create_session(Some("test".into()), Some("/work".into()))
+        .create_session(Some("test".into()), "/work".into())
         .await
         .unwrap()
         .session
@@ -48,10 +48,8 @@ async fn catch_up(sub: &mut Subscription) -> (Vec<Seq>, Seq) {
 }
 
 /// Rebuilds a session's state from its events, to check the derived table.
-fn fold(
-    events: &[harness_proto::session::EventRecord],
-) -> (Option<String>, Option<String>, bool, Seq) {
-    let mut state = (None, None, false, 0);
+fn fold(events: &[harness_proto::session::EventRecord]) -> (Option<String>, String, bool, Seq) {
+    let mut state = (None, String::new(), false, 0);
     for record in events {
         match &record.event {
             SessionEvent::Created { title, working_dir } => {
@@ -70,7 +68,7 @@ fn fold(
     state
 }
 
-fn projection(info: &SessionInfo) -> (Option<String>, Option<String>, bool, Seq) {
+fn projection(info: &SessionInfo) -> (Option<String>, String, bool, Seq) {
     (
         info.title.clone(),
         info.working_dir.clone(),
@@ -84,7 +82,7 @@ async fn create_append_and_list() {
     let (_dir, path) = temp_db();
     let store = Store::open(&path).unwrap();
 
-    let created = store.create_session(None, Some("/a".into())).await.unwrap();
+    let created = store.create_session(None, "/a".into()).await.unwrap();
     assert_eq!(created.session.last_seq, 1);
     assert_eq!(created.record.as_ref().unwrap().seq, 1);
 
@@ -158,7 +156,7 @@ async fn invalid_appends_are_rejected() {
 
     let created_again = SessionEvent::Created {
         title: None,
-        working_dir: None,
+        working_dir: "/work".into(),
     };
     assert!(matches!(
         store.append(id, created_again).await,

@@ -172,7 +172,7 @@ impl Store {
     pub async fn create_session(
         &self,
         title: Option<String>,
-        working_dir: Option<String>,
+        working_dir: String,
     ) -> Result<Written, StoreError> {
         self.write(|reply| writer::Command::CreateSession {
             title,

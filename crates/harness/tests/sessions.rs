@@ -53,7 +53,7 @@ async fn sessions_are_created_renamed_and_archived() {
     assert_eq!(session.title.as_deref(), Some("first"));
     assert_eq!(
         session.working_dir,
-        Some(home.folder("project").display().to_string())
+        home.folder("project").display().to_string()
     );
     assert_eq!(session.last_seq, 1);
 

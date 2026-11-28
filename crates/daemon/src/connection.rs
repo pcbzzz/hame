@@ -232,7 +232,7 @@ async fn handle(
                 ));
             }
             store
-                .create_session(params.title, Some(canonical.display().to_string()))
+                .create_session(params.title, canonical.display().to_string())
                 .await
                 .map(|w| Outcome::result(&SessionResult { session: w.session }))
                 .map_err(ErrorBody::from)

@@ -87,10 +87,12 @@ pub enum ProcessState {
         code: Option<i32>,
         /// The signal that ended it, if one did.
         signal: Option<i32>,
+        /// Milliseconds since the Unix epoch.
         ended_at: i64,
     },
     /// Its supervisor died while it ran; a later supervisor stopped it (or found it gone).
     Lost {
+        /// Milliseconds since the Unix epoch.
         ended_at: i64,
     },
 }

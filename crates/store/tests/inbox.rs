@@ -11,7 +11,7 @@ async fn setup() -> (tempfile::TempDir, Store, SessionId) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("harness.db")).unwrap();
     let session = store
-        .create_session(None, Some("/work".into()))
+        .create_session(None, "/work".into())
         .await
         .unwrap()
         .session
@@ -153,7 +153,12 @@ async fn delivery_takes_the_current_text_and_ends_waiting() {
 #[tokio::test]
 async fn items_belong_to_their_session() {
     let (_dir, store, session) = setup().await;
-    let other = store.create_session(None, None).await.unwrap().session.id;
+    let other = store
+        .create_session(None, "/work".into())
+        .await
+        .unwrap()
+        .session
+        .id;
     let id = add(&store, session, "mine", InputMode::Queue).await;
     assert!(store.inbox(other).await.unwrap().is_empty());
     assert!(matches!(

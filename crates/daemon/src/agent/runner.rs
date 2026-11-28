@@ -229,7 +229,7 @@ impl Runner {
             .store
             .session(self.session)
             .await?
-            .and_then(|s| s.working_dir)
+            .map(|s| s.working_dir)
             .unwrap_or_default();
         let choice = self.models.choose(&working_dir).await;
         let (model, reasoning) = match &choice {

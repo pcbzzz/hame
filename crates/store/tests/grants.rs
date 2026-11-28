@@ -8,8 +8,18 @@ use uuid::Uuid;
 async fn grants_apply_by_session_project_and_workspace() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("harness.db")).unwrap();
-    let a = store.create_session(None, None).await.unwrap().session.id;
-    let b = store.create_session(None, None).await.unwrap().session.id;
+    let a = store
+        .create_session(None, "/work".into())
+        .await
+        .unwrap()
+        .session
+        .id;
+    let b = store
+        .create_session(None, "/work".into())
+        .await
+        .unwrap()
+        .session
+        .id;
     let grant = |scope, key: &str, rule: &str| Grant {
         scope,
         key: key.into(),
@@ -50,7 +60,12 @@ async fn grants_apply_by_session_project_and_workspace() {
 async fn prompts_set_the_waiting_state() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("harness.db")).unwrap();
-    let s = store.create_session(None, None).await.unwrap().session.id;
+    let s = store
+        .create_session(None, "/work".into())
+        .await
+        .unwrap()
+        .session
+        .id;
     let state = || async { store.session(s).await.unwrap().unwrap().state };
     store
         .append(

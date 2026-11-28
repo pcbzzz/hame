@@ -54,7 +54,7 @@ async fn sessions_run_only_in_projects_you_have_added() {
     assert_eq!(client.list_projects().await.unwrap(), vec![added]);
     // Anywhere inside the project works; the session keeps the canonical folder.
     let session = client.create_session(None, s(&src)).await.unwrap();
-    assert_eq!(session.working_dir, Some(s(&src)));
+    assert_eq!(session.working_dir, s(&src));
 
     client.remove_project(s(&app)).await.unwrap();
     assert!(client.list_projects().await.unwrap().is_empty());

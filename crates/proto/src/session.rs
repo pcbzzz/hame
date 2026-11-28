@@ -113,7 +113,7 @@ pub enum TurnOutcome {
 pub struct SessionInfo {
     pub id: SessionId,
     pub title: Option<String>,
-    pub working_dir: Option<String>,
+    pub working_dir: String,
     /// Milliseconds since the Unix epoch.
     pub created_at: i64,
     pub archived: bool,
@@ -141,7 +141,7 @@ pub enum SessionEvent {
     #[serde(rename = "session.created")]
     Created {
         title: Option<String>,
-        working_dir: Option<String>,
+        working_dir: String,
     },
     #[serde(rename = "session.renamed")]
     Renamed { title: Option<String> },
@@ -208,149 +208,59 @@ pub enum SessionEvent {
     Unknown,
 }
 
+/// The schema version of every stored event type.
+pub const EVENT_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EventDecodeError {
     #[error("event type `{0}` is unknown")]
     UnknownType(String),
-    #[error("event `{kind}` version {version} is newer than this build supports ({current})")]
-    TooNew {
-        kind: String,
-        version: u32,
-        current: u32,
-    },
-    #[error("event `{kind}` v{version} has no upgrade path")]
-    NoUpgrade { kind: String, version: u32 },
+    #[error("event `{kind}` is version {version}; this build reads version {EVENT_VERSION}")]
+    Version { kind: String, version: u32 },
     #[error("invalid `{kind}` payload: {message}")]
     Invalid { kind: String, message: String },
 }
 
-/// Upgrades a payload of `kind` at `from_version` to `from_version + 1`.
-pub type Upcaster = fn(Value) -> Result<Value, String>;
-
-/// One step in an event type's upgrade chain.
-#[derive(Debug, Clone, Copy)]
-pub struct UpcastStep {
-    pub kind: &'static str,
-    pub from_version: u32,
-    pub upcast: Upcaster,
-}
-
-/// Upgrade steps for stored events. Empty while every type is at version 1; a type that
-/// changes shape gets a step here instead of a migration of stored rows.
-pub const UPCASTS: &[UpcastStep] = &[];
-
 impl SessionEvent {
-    /// The stored type name, e.g. `session.renamed`. `None` for [`SessionEvent::Unknown`].
-    pub fn kind(&self) -> Option<&'static str> {
-        Some(match self {
-            SessionEvent::Created { .. } => "session.created",
-            SessionEvent::Renamed { .. } => "session.renamed",
-            SessionEvent::Archived => "session.archived",
-            SessionEvent::Unarchived => "session.unarchived",
-            SessionEvent::InputAdded { .. } => "input.added",
-            SessionEvent::InputEdited { .. } => "input.edited",
-            SessionEvent::InputModeChanged { .. } => "input.mode_changed",
-            SessionEvent::InputCancelled { .. } => "input.cancelled",
-            SessionEvent::InputDelivered { .. } => "input.delivered",
-            SessionEvent::TurnStarted { .. } => "turn.started",
-            SessionEvent::ResponseStarted { .. } => "response.started",
-            SessionEvent::BlockCompleted { .. } => "block.completed",
-            SessionEvent::ResponseCompleted { .. } => "response.completed",
-            SessionEvent::ResponseAborted { .. } => "response.aborted",
-            SessionEvent::ToolResult { .. } => "tool.result",
-            SessionEvent::TurnEnded { .. } => "turn.ended",
-            SessionEvent::PermissionRequested { .. } => "permission.requested",
-            SessionEvent::PermissionAnswered { .. } => "permission.answered",
-            SessionEvent::Unknown => return None,
-        })
-    }
-
-    /// The current schema version of each known type.
-    pub fn current_version(kind: &str) -> Option<u32> {
-        match kind {
-            "session.created"
-            | "session.renamed"
-            | "session.archived"
-            | "session.unarchived"
-            | "input.added"
-            | "input.edited"
-            | "input.mode_changed"
-            | "input.cancelled"
-            | "input.delivered"
-            | "turn.started"
-            | "response.started"
-            | "block.completed"
-            | "response.completed"
-            | "response.aborted"
-            | "tool.result"
-            | "turn.ended"
-            | "permission.requested"
-            | "permission.answered" => Some(1),
-            _ => None,
+    /// Splits an event into `(type, version, payload)` for storage. `None` for
+    /// [`SessionEvent::Unknown`], which has no stored form.
+    pub fn encode(&self) -> Option<(String, u32, Value)> {
+        if *self == SessionEvent::Unknown {
+            return None;
         }
+        let mut payload = serde_json::to_value(self).expect("events serialize to JSON");
+        let kind = payload
+            .as_object_mut()
+            .and_then(|object| object.remove("type"))
+            .expect("events serialize to objects tagged with their type");
+
+        let kind = kind.as_str().expect("event types are strings").to_string();
+
+        Some((kind, EVENT_VERSION, payload))
     }
 
-    /// Splits an event into `(type, version, payload)` for storage.
-    pub fn encode(&self) -> Option<(&'static str, u32, Value)> {
-        let kind = self.kind()?;
-        let mut value = serde_json::to_value(self).ok()?;
-        if let Value::Object(map) = &mut value {
-            map.remove("type");
-        }
-
-        Some((kind, Self::current_version(kind)?, value))
-    }
-
-    /// Rebuilds an event from storage, upgrading old versions with [`UPCASTS`].
+    /// Rebuilds an event from storage.
     pub fn decode(kind: &str, version: u32, payload: Value) -> Result<Self, EventDecodeError> {
-        Self::decode_with(UPCASTS, kind, version, payload)
-    }
-
-    /// Like [`SessionEvent::decode`] with an explicit upgrade table.
-    pub fn decode_with(
-        upcasts: &[UpcastStep],
-        kind: &str,
-        mut version: u32,
-        mut payload: Value,
-    ) -> Result<Self, EventDecodeError> {
-        let current = Self::current_version(kind)
-            .ok_or_else(|| EventDecodeError::UnknownType(kind.to_string()))?;
-        if version > current {
-            return Err(EventDecodeError::TooNew {
+        let invalid = |message: String| EventDecodeError::Invalid {
+            kind: kind.to_string(),
+            message,
+        };
+        if version != EVENT_VERSION {
+            return Err(EventDecodeError::Version {
                 kind: kind.to_string(),
                 version,
-                current,
             });
         }
-        while version < current {
-            let step = upcasts
-                .iter()
-                .find(|s| s.kind == kind && s.from_version == version)
-                .ok_or_else(|| EventDecodeError::NoUpgrade {
-                    kind: kind.to_string(),
-                    version,
-                })?;
-            payload = (step.upcast)(payload).map_err(|message| EventDecodeError::Invalid {
-                kind: kind.to_string(),
-                message,
-            })?;
-            version += 1;
-        }
-        let mut object = match payload {
-            Value::Object(map) => map,
-            other => {
-                return Err(EventDecodeError::Invalid {
-                    kind: kind.to_string(),
-                    message: format!("expected an object, got {other}"),
-                });
-            }
+        let Value::Object(mut object) = payload else {
+            return Err(invalid(format!("expected an object, got {payload}")));
         };
         object.insert("type".into(), Value::String(kind.to_string()));
 
-        serde_json::from_value(Value::Object(object)).map_err(|e| EventDecodeError::Invalid {
-            kind: kind.to_string(),
-            message: e.to_string(),
-        })
+        match serde_json::from_value(Value::Object(object)) {
+            Ok(SessionEvent::Unknown) => Err(EventDecodeError::UnknownType(kind.to_string())),
+            Ok(event) => Ok(event),
+            Err(e) => Err(invalid(e.to_string())),
+        }
     }
 }
 
@@ -433,7 +343,7 @@ mod tests {
         for event in [
             SessionEvent::Created {
                 title: Some("t".into()),
-                working_dir: Some("/w".into()),
+                working_dir: "/w".into(),
             },
             SessionEvent::Renamed { title: None },
             SessionEvent::Archived,
@@ -505,42 +415,18 @@ mod tests {
         ] {
             let (kind, version, payload) = event.encode().unwrap();
             assert!(payload.get("type").is_none(), "type is stored separately");
-            assert_eq!(SessionEvent::decode(kind, version, payload).unwrap(), event);
+            assert_eq!(
+                SessionEvent::decode(&kind, version, payload).unwrap(),
+                event
+            );
         }
-    }
-
-    #[test]
-    fn an_old_stored_event_is_upgraded_on_read() {
-        // A pretend history: `session.renamed` v0 called the field `name`.
-        fn rename_name_to_title(mut v: Value) -> Result<Value, String> {
-            let obj = v.as_object_mut().ok_or("not an object")?;
-            let name = obj.remove("name").ok_or("missing name")?;
-            obj.insert("title".into(), name);
-            Ok(v)
-        }
-        let table = [UpcastStep {
-            kind: "session.renamed",
-            from_version: 0,
-            upcast: rename_name_to_title,
-        }];
-        let event = SessionEvent::decode_with(&table, "session.renamed", 0, json!({"name": "old"}))
-            .unwrap();
-        assert_eq!(
-            event,
-            SessionEvent::Renamed {
-                title: Some("old".into())
-            }
-        );
-
-        let missing = SessionEvent::decode_with(&[], "session.renamed", 0, json!({"name": "old"}));
-        assert!(matches!(missing, Err(EventDecodeError::NoUpgrade { .. })));
     }
 
     #[test]
     fn a_stored_event_this_build_cant_read_is_an_error_not_a_guess() {
         assert!(matches!(
             SessionEvent::decode("session.renamed", 7, json!({})),
-            Err(EventDecodeError::TooNew { .. })
+            Err(EventDecodeError::Version { .. })
         ));
         assert!(matches!(
             SessionEvent::decode("session.teleported", 1, json!({})),

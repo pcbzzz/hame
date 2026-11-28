@@ -486,7 +486,7 @@ async fn fixture_with(
         dir.path().join("results"),
     );
     let session = store
-        .create_session(None, Some(dir.path().display().to_string()))
+        .create_session(None, dir.path().display().to_string())
         .await
         .unwrap()
         .session
@@ -561,8 +561,11 @@ impl Fixture {
     }
 }
 
-fn kinds(events: &[SessionEvent]) -> Vec<&'static str> {
-    events.iter().filter_map(SessionEvent::kind).collect()
+fn kinds(events: &[SessionEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| event.encode().map(|(kind, _, _)| kind))
+        .collect()
 }
 
 fn outcomes(events: &[SessionEvent]) -> Vec<TurnOutcome> {
@@ -668,8 +671,7 @@ async fn tools_run_in_the_session_folder() {
         .await
         .unwrap()
         .unwrap()
-        .working_dir
-        .unwrap();
+        .working_dir;
     assert_eq!(
         last_user_texts(&f.model.requests()[1]),
         [format!("result a: {} in {folder}", f.session)]

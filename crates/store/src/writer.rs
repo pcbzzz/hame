@@ -30,7 +30,7 @@ pub struct Written {
 pub(crate) enum Command {
     CreateSession {
         title: Option<String>,
-        working_dir: Option<String>,
+        working_dir: String,
         reply: Reply,
     },
     Append {
@@ -102,7 +102,7 @@ pub(crate) fn run(
 fn create_session(
     conn: &mut Connection,
     title: Option<String>,
-    working_dir: Option<String>,
+    working_dir: String,
 ) -> Result<Written, StoreError> {
     let id = Uuid::now_v7();
     let now = now_ms();
