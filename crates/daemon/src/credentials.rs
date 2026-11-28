@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use harness_llm::anthropic::{Anthropic, AnthropicConfig, ApiKey};
+use harness_llm::anthropic::{Anthropic, AnthropicConfig};
 use harness_proto::control::credential::CredentialAdd;
 use harness_proto::control::credential::{CredentialId, CredentialInfo, Secret};
 use harness_proto::rpc::message::{ErrorBody, ErrorCode};
@@ -157,7 +157,7 @@ impl Credentials {
 
     async fn verify(&self, provider: &str, secret: &Secret) -> Result<(), ErrorBody> {
         debug_assert_eq!(provider, "anthropic");
-        let mut config = AnthropicConfig::new(ApiKey::new(secret.expose()), "verify");
+        let mut config = AnthropicConfig::new(secret.clone(), "verify");
         config.base_url.clone_from(&self.anthropic_base_url);
         let adapter =
             Anthropic::new(config).map_err(|e| ErrorBody::new(ErrorCode::Internal, e.message))?;

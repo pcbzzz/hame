@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use harness_llm::Provider;
-use harness_llm::anthropic::{Anthropic, AnthropicConfig, ApiKey};
+use harness_llm::anthropic::{Anthropic, AnthropicConfig};
 use harness_llm::catalog;
 use harness_proto::conversation::ProviderId;
 
@@ -57,7 +57,7 @@ impl ModelSource for ConfiguredModels {
             };
             let chosen = settings.credentials.get(provider).map(|c| c.value.as_str());
             let (credential, secret) = self.credentials.for_provider(provider, chosen).await?;
-            let mut config = AnthropicConfig::new(ApiKey::new(secret.expose()), credential.id);
+            let mut config = AnthropicConfig::new(secret, credential.id);
             config.base_url = self.credentials.anthropic_base_url().to_string();
             let adapter = Anthropic::new(config).map_err(|e| e.message)?;
             Ok(ModelChoice {

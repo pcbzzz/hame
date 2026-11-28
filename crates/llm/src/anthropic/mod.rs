@@ -4,11 +4,12 @@ mod error;
 pub mod request;
 mod stream;
 
-use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
+use harness_proto::control::credential::Secret;
+use reqwest::header::HeaderValue;
 use tokio::sync::mpsc;
 
 use crate::provider::{ErrorKind, EventStream, LlmError, Provider};
@@ -40,36 +41,16 @@ pub fn assemble(body: &[u8], model: &str, credential: &str) -> Result<Completion
     ))
 }
 
-/// An API key. Its `Debug` output never shows the key.
-#[derive(Clone)]
-pub struct ApiKey(String);
-
-impl ApiKey {
-    pub fn new(key: impl Into<String>) -> Self {
-        Self(key.into())
-    }
-
-    fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for ApiKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ApiKey(<redacted>)")
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct AnthropicConfig {
-    pub api_key: ApiKey,
+    pub api_key: Secret,
     /// Which credential this is, recorded on every block it produces.
     pub credential: String,
     pub base_url: String,
 }
 
 impl AnthropicConfig {
-    pub fn new(api_key: ApiKey, credential: impl Into<String>) -> Self {
+    pub fn new(api_key: Secret, credential: impl Into<String>) -> Self {
         Self {
             api_key,
             credential: credential.into(),
@@ -82,6 +63,9 @@ impl AnthropicConfig {
 pub struct Anthropic {
     client: reqwest::Client,
     config: AnthropicConfig,
+    /// The key as a header marked sensitive: left out of debug output and of HTTP/2's
+    /// header compression tables.
+    api_key: HeaderValue,
 }
 
 impl Anthropic {
@@ -93,7 +77,19 @@ impl Anthropic {
             .read_timeout(Duration::from_secs(300))
             .build()
             .map_err(|e| LlmError::new(ErrorKind::Network, format!("building HTTP client: {e}")))?;
-        Ok(Self { client, config })
+        let mut api_key = HeaderValue::from_str(config.api_key.expose()).map_err(|_| {
+            LlmError::new(
+                ErrorKind::Authentication,
+                "the API key has characters a header can't carry",
+            )
+        })?;
+        api_key.set_sensitive(true);
+
+        Ok(Self {
+            client,
+            config,
+            api_key,
+        })
     }
 
     /// Checks that the key works, with a call that costs nothing (listing one model).
@@ -105,7 +101,7 @@ impl Anthropic {
         let response = self
             .client
             .get(url)
-            .header("x-api-key", self.config.api_key.expose())
+            .header("x-api-key", self.api_key.clone())
             .header("anthropic-version", API_VERSION)
             .send()
             .await
@@ -125,7 +121,7 @@ impl Anthropic {
         let response = self
             .client
             .post(url)
-            .header("x-api-key", self.config.api_key.expose())
+            .header("x-api-key", self.api_key.clone())
             .header("anthropic-version", API_VERSION)
             .header("content-type", "application/json")
             .header("accept", "text/event-stream")

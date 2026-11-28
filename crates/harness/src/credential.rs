@@ -12,6 +12,7 @@ use harness_client::Client;
 use harness_proto::control::credential::{
     CredentialAdd, CredentialInfo, CredentialList, CredentialRemove, CredentialSetDefault, Secret,
 };
+use zeroize::Zeroizing;
 
 #[derive(Debug, Subcommand)]
 pub enum CredentialAction {
@@ -81,15 +82,18 @@ pub async fn run(client: &Client, action: CredentialAction) -> anyhow::Result<Ex
 }
 
 fn read_secret(provider: &str, force_stdin: bool) -> anyhow::Result<Secret> {
+    // Wiped once read: only the trimmed copy inside the `Secret` is kept.
     let value = if force_stdin || !std::io::stdin().is_terminal() {
-        let mut line = String::new();
+        let mut line = Zeroizing::new(String::new());
         std::io::stdin()
             .lock()
             .read_line(&mut line)
             .context("reading the key from stdin")?;
         line
     } else {
-        rpassword::prompt_password(format!("{provider} API key: ")).context("reading the key")?
+        let key = rpassword::prompt_password(format!("{provider} API key: "))
+            .context("reading the key")?;
+        Zeroizing::new(key)
     };
     let value = value.trim();
     if value.is_empty() {

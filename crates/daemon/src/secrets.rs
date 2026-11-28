@@ -13,6 +13,7 @@ use harness_platform::fs::PrivatePath;
 use harness_platform::paths::Paths;
 use harness_proto::control::credential::Secret;
 use tracing::warn;
+use zeroize::Zeroizing;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SecretError {
@@ -111,18 +112,18 @@ impl FileStore {
         }
     }
 
-    fn read(&self) -> Result<BTreeMap<String, String>, SecretError> {
+    fn read(&self) -> Result<BTreeMap<String, Secret>, SecretError> {
         match std::fs::read(&self.path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| self.err(e)),
+            Ok(bytes) => serde_json::from_slice(&Zeroizing::new(bytes)).map_err(|e| self.err(e)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
             Err(e) => Err(self.err(e)),
         }
     }
 
-    fn write(&self, map: &BTreeMap<String, String>) -> Result<(), SecretError> {
+    fn write(&self, map: &BTreeMap<String, Secret>) -> Result<(), SecretError> {
         let dir = self.path.parent().unwrap_or(Path::new("."));
         std::fs::create_dir_all(dir).map_err(|e| self.err(e))?;
-        let bytes = serde_json::to_vec_pretty(map).map_err(|e| self.err(e))?;
+        let bytes = Zeroizing::new(serde_json::to_vec_pretty(map).map_err(|e| self.err(e))?);
 
         self.path
             .write_private_atomic(&bytes)
@@ -134,13 +135,13 @@ impl SecretStore for FileStore {
     fn set(&self, id: &str, secret: &Secret) -> Result<(), SecretError> {
         let _guard = self.lock.lock().expect("secrets file lock poisoned");
         let mut map = self.read()?;
-        map.insert(id.to_string(), secret.expose().to_string());
+        map.insert(id.to_string(), secret.clone());
         self.write(&map)
     }
 
     fn get(&self, id: &str) -> Result<Option<Secret>, SecretError> {
         let _guard = self.lock.lock().expect("secrets file lock poisoned");
-        Ok(self.read()?.get(id).map(Secret::new))
+        Ok(self.read()?.remove(id))
     }
 
     fn delete(&self, id: &str) -> Result<(), SecretError> {

@@ -8,11 +8,12 @@ mod support;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use harness_llm::anthropic::{self, Anthropic, AnthropicConfig, ApiKey, request};
+use harness_llm::anthropic::{self, Anthropic, AnthropicConfig, request};
 use harness_llm::{
     Block, BlockKind, Completion, ErrorKind, Event, LlmError, Message, Provider, Request, Role,
     StopReason, ToolDef,
 };
+use harness_proto::control::credential::Secret;
 use serde_json::{Value, json};
 use support::{FakeServer, Reply};
 
@@ -32,7 +33,7 @@ fn fixture(name: &str) -> Vec<u8> {
 }
 
 fn adapter(server: &FakeServer) -> Anthropic {
-    let mut config = AnthropicConfig::new(ApiKey::new("sk-test"), CREDENTIAL);
+    let mut config = AnthropicConfig::new(Secret::new("sk-test"), CREDENTIAL);
     config.base_url = server.base_url.clone();
     Anthropic::new(config).unwrap()
 }
@@ -607,7 +608,7 @@ async fn verifying_a_key_uses_the_free_models_call() {
 
 #[tokio::test]
 async fn api_keys_never_appear_in_debug_output() {
-    let config = AnthropicConfig::new(ApiKey::new("sk-secret-value"), "c");
+    let config = AnthropicConfig::new(Secret::new("sk-secret-value"), "c");
     assert!(!format!("{config:?}").contains("sk-secret-value"));
 }
 
@@ -617,7 +618,7 @@ async fn api_keys_never_appear_in_debug_output() {
 #[ignore = "calls the real Anthropic API"]
 async fn live_anthropic_round_trip() {
     let key = std::env::var("ANTHROPIC_API_KEY").expect("ANTHROPIC_API_KEY");
-    let adapter = Anthropic::new(AnthropicConfig::new(ApiKey::new(key), "live")).unwrap();
+    let adapter = Anthropic::new(AnthropicConfig::new(Secret::new(key), "live")).unwrap();
     let req = Request {
         model: "claude-haiku-5-5".into(),
         system: None,

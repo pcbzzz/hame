@@ -4,6 +4,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::control::Control;
 use crate::rpc::Method;
@@ -12,14 +13,15 @@ use crate::rpc::Method;
 /// block a model produces with it.
 pub type CredentialId = String;
 
-/// A secret value. Its `Debug` output never shows it.
+/// A secret value: its memory is wiped when it's dropped, and its `Debug` output never shows
+/// it. Copies made outside it (a frame's bytes, an HTTP library's header) aren't wiped.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct Secret(String);
+pub struct Secret(Zeroizing<String>);
 
 impl Secret {
     pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
+        Self(Zeroizing::new(value.into()))
     }
 
     pub fn expose(&self) -> &str {
@@ -28,8 +30,9 @@ impl Secret {
 
     /// The last four characters, for telling keys apart in lists.
     pub fn hint(&self) -> String {
-        let chars: Vec<char> = self.0.chars().collect();
-        chars[chars.len().saturating_sub(4)..].iter().collect()
+        let start = self.0.char_indices().rev().nth(3).map_or(0, |(at, _)| at);
+
+        self.0[start..].to_string()
     }
 }
 
