@@ -9,9 +9,14 @@ use std::time::Duration;
 
 use common::{FakeHttp, Home};
 use harness_client::{Client, ConnectOptions, Subscription};
-use harness_proto::call::SendMode;
+use harness_proto::control::config::ProjectAdd;
+use harness_proto::control::session::SendMode;
+use harness_proto::control::session::{
+    InputCancel, InputEdit, InputSend, InputSetMode, PermissionAnswer, SessionCreate,
+    SessionInterrupt, SessionList, SessionSubscribe,
+};
+use harness_proto::control::session::{SessionEvent, SessionId, SubscriptionItem, TurnOutcome};
 use harness_proto::conversation::{Block, StopReason};
-use harness_proto::session::{SessionEvent, SessionId, SubscriptionItem, TurnOutcome};
 
 /// A real Anthropic response, recorded by `crates/llm/examples/record.rs`.
 const RECORDED_TEXT: &str = include_str!("../../llm/tests/fixtures/anthropic/text.sse");
@@ -52,13 +57,24 @@ async fn session(home: &Home) -> (Client, SessionId) {
         .await
         .unwrap();
     let project = home.folder("project").display().to_string();
-    client.add_project(project.clone()).await.unwrap();
-    let session = client.create_session(None, project).await.unwrap();
+    client
+        .call(ProjectAdd {
+            path: project.clone(),
+        })
+        .await
+        .unwrap();
+    let session = client
+        .call(SessionCreate {
+            title: None,
+            working_dir: project,
+        })
+        .await
+        .unwrap();
     (client, session.id)
 }
 
 /// Reads the subscription until a turn ends; returns everything seen.
-async fn until_turn_ends(sub: &mut Subscription) -> Vec<SubscriptionItem> {
+async fn until_turn_ends(sub: &mut Subscription<SubscriptionItem>) -> Vec<SubscriptionItem> {
     let mut items = Vec::new();
     loop {
         let item = tokio::time::timeout(Duration::from_secs(10), sub.next())
@@ -94,10 +110,20 @@ async fn a_message_streams_a_reply_from_the_provider() {
     start_daemon(&home, &api);
     add_key(&home);
     let (client, session) = session(&home).await;
-    let mut sub = client.subscribe(session, 0).await.unwrap();
+    let mut sub = client
+        .stream(SessionSubscribe {
+            session,
+            after_seq: 0,
+        })
+        .await
+        .unwrap();
 
     client
-        .send_input(session, "Say hello", SendMode::Queue)
+        .call(InputSend {
+            session,
+            text: "Say hello".into(),
+            mode: SendMode::Queue,
+        })
         .await
         .unwrap();
     let items = until_turn_ends(&mut sub).await;
@@ -148,10 +174,20 @@ async fn without_a_credential_the_turn_fails_with_how_to_fix_it() {
     let api = FakeHttp::start(200, RECORDED_TEXT);
     start_daemon(&home, &api);
     let (client, session) = session(&home).await;
-    let mut sub = client.subscribe(session, 0).await.unwrap();
+    let mut sub = client
+        .stream(SessionSubscribe {
+            session,
+            after_seq: 0,
+        })
+        .await
+        .unwrap();
 
     client
-        .send_input(session, "hi", SendMode::Queue)
+        .call(InputSend {
+            session,
+            text: "hi".into(),
+            mode: SendMode::Queue,
+        })
         .await
         .unwrap();
     let events = events(&until_turn_ends(&mut sub).await);
@@ -165,8 +201,17 @@ async fn without_a_credential_the_turn_fails_with_how_to_fix_it() {
         other => panic!("expected a failed turn, got {other:?}"),
     }
     assert!(api.requests.lock().unwrap().is_empty());
-    let info = client.list_sessions(false).await.unwrap();
-    assert_eq!(info[0].state, harness_proto::session::SessionState::Error);
+    let info = client
+        .call(SessionList {
+            include_archived: false,
+        })
+        .await
+        .unwrap()
+        .sessions;
+    assert_eq!(
+        info[0].state,
+        harness_proto::control::session::SessionState::Error
+    );
 }
 
 /// The inbox calls through the daemon. (Changing messages that are really waiting is
@@ -179,35 +224,56 @@ async fn interrupt_and_inbox_calls_reach_the_daemon() {
     let (client, session) = session(&home).await;
 
     // Interrupting an idle session is harmless.
-    client.interrupt(session).await.unwrap();
+    client.call(SessionInterrupt { session }).await.unwrap();
 
     // Messages that aren't waiting can't be changed.
     let missing = uuid::Uuid::now_v7();
     for error in [
-        client.edit_input(session, missing, "x").await.unwrap_err(),
         client
-            .set_input_mode(session, missing, harness_proto::session::InputMode::Steer)
+            .call(InputEdit {
+                session,
+                id: missing,
+                text: "x".into(),
+            })
             .await
             .unwrap_err(),
-        client.cancel_input(session, missing).await.unwrap_err(),
+        client
+            .call(InputSetMode {
+                session,
+                id: missing,
+                mode: harness_proto::control::session::InputMode::Steer,
+            })
+            .await
+            .unwrap_err(),
+        client
+            .call(InputCancel {
+                session,
+                id: missing,
+            })
+            .await
+            .unwrap_err(),
     ] {
         assert!(error.to_string().contains("no longer waiting"), "{error}");
     }
 
     // So can't prompts that aren't waiting.
     let error = client
-        .answer_permission(
+        .call(PermissionAnswer {
             session,
-            missing,
-            harness_proto::session::PermissionAnswer::Allow { remember: None },
-        )
+            id: missing,
+            answer: harness_proto::control::session::Answer::Allow { remember: None },
+        })
         .await
         .unwrap_err();
     assert!(error.to_string().contains("no longer waiting"), "{error}");
 
     // Unknown sessions are reported as such.
     let error = client
-        .send_input(uuid::Uuid::now_v7(), "hi", SendMode::Queue)
+        .call(InputSend {
+            session: uuid::Uuid::now_v7(),
+            text: "hi".into(),
+            mode: SendMode::Queue,
+        })
         .await
         .unwrap_err();
     assert!(error.to_string().contains("not found"), "{error}");

@@ -19,12 +19,12 @@ mod writer;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use harness_proto::config::ProjectInfo;
-use harness_proto::credential::{CredentialId, CredentialInfo};
-use harness_proto::message::{ErrorBody, ErrorCode};
-use harness_proto::session::{
+use harness_proto::control::config::ProjectInfo;
+use harness_proto::control::credential::{CredentialId, CredentialInfo};
+use harness_proto::control::session::{
     EventDecodeError, EventRecord, InboxItem, InputId, Seq, SessionEvent, SessionId, SessionInfo,
 };
+use harness_proto::rpc::message::{ErrorBody, ErrorCode};
 use rusqlite::Connection;
 use tokio::sync::{broadcast, mpsc, oneshot};
 

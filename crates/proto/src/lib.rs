@@ -1,21 +1,13 @@
-//! Everything that crosses the wire between harness's processes: framing, the handshake, the
-//! message envelope and the calls, and the payloads they carry (conversations, session
-//! events, settings, credentials).
+//! Everything that crosses the wire between harness's processes: the RPC layer every service
+//! shares, and each service's methods with the data they carry.
 //!
-//! This crate opens no sockets and touches no files: framing is generic over async streams.
+//! This crate opens no sockets and touches no files: the RPC layer runs over any async
+//! stream it's given.
 
-pub mod call;
-pub mod config;
+pub mod control;
 pub mod conversation;
-pub mod credential;
-pub mod frame;
-pub mod handshake;
-pub mod message;
-pub mod session;
+pub mod rpc;
 pub mod supervisor;
-
-/// Protocol versions this build understands, newest last.
-pub const SUPPORTED_PROTOCOL_VERSIONS: &[u32] = &[1];
 
 /// Version of this build of harness.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

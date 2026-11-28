@@ -7,7 +7,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use harness_proto::session::SessionId;
+use harness_proto::control::session::SessionId;
 
 #[derive(Debug, Default)]
 pub(crate) struct FileStates {

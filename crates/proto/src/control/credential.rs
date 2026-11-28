@@ -5,6 +5,9 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::control::Control;
+use crate::rpc::Method;
+
 /// A stable credential id like `anthropic-3fa2c1`. Never reused, and recorded on every
 /// block a model produces with it.
 pub type CredentialId = String;
@@ -49,6 +52,70 @@ pub struct CredentialInfo {
     pub created_at: i64,
     /// The credential used for this provider when nothing else is chosen.
     pub is_default: bool,
+}
+
+/// Stores a provider credential. Local clients only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CredentialAdd {
+    /// e.g. `anthropic`.
+    pub provider: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    pub secret: Secret,
+    /// Check the credential with the provider before storing it.
+    #[serde(default = "CredentialAdd::verify_by_default")]
+    pub verify: bool,
+}
+
+impl Method for CredentialAdd {
+    type Service = Control;
+    const NAME: &'static str = "credential.add";
+    type Output = CredentialInfo;
+}
+
+impl CredentialAdd {
+    fn verify_by_default() -> bool {
+        true
+    }
+}
+
+/// The stored credentials, without their secrets.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CredentialList {}
+
+impl Method for CredentialList {
+    type Service = Control;
+    const NAME: &'static str = "credential.list";
+    type Output = Credentials;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Credentials {
+    pub credentials: Vec<CredentialInfo>,
+}
+
+/// Removes a credential. Local clients only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CredentialRemove {
+    pub id: CredentialId,
+}
+
+impl Method for CredentialRemove {
+    type Service = Control;
+    const NAME: &'static str = "credential.remove";
+    type Output = CredentialInfo;
+}
+
+/// Makes a credential its provider's default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CredentialSetDefault {
+    pub id: CredentialId,
+}
+
+impl Method for CredentialSetDefault {
+    type Service = Control;
+    const NAME: &'static str = "credential.set_default";
+    type Output = CredentialInfo;
 }
 
 #[cfg(test)]

@@ -13,8 +13,10 @@ use std::sync::{Arc, Mutex, Weak};
 
 use harness_config::{Layer, Location, expand_home, files, locate, merge};
 use harness_platform::paths::Paths;
-use harness_proto::config::{ConfigProblem, ProblemKind, ProjectInfo, Resolution, WorkspaceInfo};
-use harness_proto::message::{ErrorBody, ErrorCode};
+use harness_proto::control::config::{
+    ConfigProblem, ProblemKind, ProjectInfo, Resolution, WorkspaceInfo,
+};
+use harness_proto::rpc::message::{ErrorBody, ErrorCode};
 use harness_store::Store;
 use tokio::sync::mpsc;
 use tracing::warn;
@@ -379,7 +381,7 @@ fn internal(message: String) -> ErrorBody {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use harness_proto::config::{Level, PermissionMode};
+    use harness_proto::control::config::{Level, PermissionMode};
     use std::time::Duration;
 
     struct Env {

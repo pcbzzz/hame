@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use harness_permissions::{Anchors, Context, Decision, Request, Rule, RuleSet};
 use harness_platform::paths::Paths;
-use harness_proto::config::{Level, Sourced};
-use harness_proto::session::{GrantScope, Remember, SessionId};
+use harness_proto::control::config::{Level, Sourced};
+use harness_proto::control::session::{GrantScope, Remember, SessionId};
 use harness_shell::{SearchPath, Shell};
 use harness_store::{Grant, Store};
 use tracing::warn;

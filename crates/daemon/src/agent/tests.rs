@@ -9,19 +9,19 @@ use std::time::Duration;
 use harness_llm::{
     BlockKind, Completion, ErrorKind, Event, EventStream, LlmError, Provider, Request,
 };
-use harness_proto::call::SendMode;
-use harness_proto::conversation::{Block, Message, ProviderId, Role, StopReason, ToolDef, Usage};
-use harness_proto::session::{
+use harness_proto::control::session::SendMode;
+use harness_proto::control::session::{
     AbortReason, EventRecord, InputMode, SessionEvent, SessionId, SessionState, SubscriptionItem,
     TurnOutcome,
 };
+use harness_proto::conversation::{Block, Message, ProviderId, Role, StopReason, ToolDef, Usage};
 use harness_store::Store;
 use serde_json::{Value, json};
 use tokio::sync::{Barrier, Notify};
 
 use harness_permissions::{Anchors, Context, Decision, Rule, RuleSet};
-use harness_proto::config::PermissionMode;
-use harness_proto::session::{GrantScope, PermissionAnswer, Remember};
+use harness_proto::control::config::PermissionMode;
+use harness_proto::control::session::{Answer, GrantScope, Remember};
 use harness_shell::{SearchPath, Shell};
 
 use super::gate::{Gate, GateFuture, decide_access};
@@ -1120,7 +1120,7 @@ async fn calls_that_need_approval_wait_for_an_answer() {
     assert_eq!(f.state().await, SessionState::WaitingForApproval);
 
     f.agents
-        .answer(f.session, id, PermissionAnswer::Allow { remember: None })
+        .answer(f.session, id, Answer::Allow { remember: None })
         .unwrap();
     let events = f.turns_ended(1).await;
     assert_eq!(
@@ -1129,12 +1129,12 @@ async fn calls_that_need_approval_wait_for_an_answer() {
     );
     assert!(events.contains(&SessionEvent::PermissionAnswered {
         id,
-        answer: PermissionAnswer::Allow { remember: None }
+        answer: Answer::Allow { remember: None }
     }));
     // The first answer won; another is refused.
     assert!(
         f.agents
-            .answer(f.session, id, PermissionAnswer::Deny { message: None })
+            .answer(f.session, id, Answer::Deny { message: None })
             .is_err()
     );
 }
@@ -1191,7 +1191,7 @@ async fn always_allow_remembers_the_rule() {
         .answer(
             f.session,
             id,
-            PermissionAnswer::Allow {
+            Answer::Allow {
                 remember: Some(remember.clone()),
             },
         )
@@ -1219,7 +1219,7 @@ async fn declining_with_a_message_lets_the_agent_continue() {
         .answer(
             f.session,
             id,
-            PermissionAnswer::Deny {
+            Answer::Deny {
                 message: Some("keep the log".into()),
             },
         )
@@ -1246,7 +1246,7 @@ async fn declining_without_a_message_stops_the_turn() {
     let (id, detail, _) = f.prompt(0).await;
     assert_eq!(detail, "make deploy");
     f.agents
-        .answer(f.session, id, PermissionAnswer::Deny { message: None })
+        .answer(f.session, id, Answer::Deny { message: None })
         .unwrap();
 
     let events = f.turns_ended(1).await;
@@ -1281,7 +1281,7 @@ async fn interrupting_while_waiting_answers_the_calls_and_drops_the_prompt() {
     assert_eq!(f.state().await, SessionState::Idle);
     assert!(
         f.agents
-            .answer(f.session, id, PermissionAnswer::Allow { remember: None })
+            .answer(f.session, id, Answer::Allow { remember: None })
             .is_err()
     );
 }
@@ -1366,7 +1366,7 @@ async fn reads_outside_the_project_ask() {
     let (id, detail, _) = f.prompt(0).await;
     assert_eq!(detail, "/etc/hosts");
     f.agents
-        .answer(f.session, id, PermissionAnswer::Allow { remember: None })
+        .answer(f.session, id, Answer::Allow { remember: None })
         .unwrap();
     let events = f.turns_ended(1).await;
     assert_eq!(

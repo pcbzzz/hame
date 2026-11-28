@@ -1,41 +1,25 @@
-//! Messages between the daemon and the process supervisor. Same framing as the control
-//! protocol (length-prefixed JSON), with its own small message set and version.
+//! The supervisor service: the daemon asks the process supervisor to start, list, signal and
+//! forget commands, and watches for them ending. Kept small so its version rarely changes.
 
 use serde::{Deserialize, Serialize};
 
-/// The supervisor protocol version. Kept tiny so it rarely changes.
-pub const SUPERVISOR_PROTOCOL_VERSION: u32 = 1;
+use crate::rpc::{Done, Method, Service, Streaming};
+
+/// The daemon ↔ supervisor service.
+#[derive(Debug)]
+pub struct Supervisor;
+
+impl Service for Supervisor {
+    const VERSIONS: &'static [u32] = &[1];
+}
 
 /// A command's id, chosen by the daemon. Letters, digits, `-` and `_` only (it names a
 /// folder).
 pub type ProcessId = String;
 
-/// Request id, for matching replies.
-pub type Req = u64;
-
+/// Starts a command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Hello {
-    pub protocol_version: u32,
-    pub client_version: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "result", rename_all = "snake_case")]
-pub enum HelloReply {
-    Welcome {
-        protocol_version: u32,
-        supervisor_version: String,
-        pid: u32,
-    },
-    Rejected {
-        message: String,
-        protocol_version: u32,
-    },
-}
-
-/// What to run.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SpawnSpec {
+pub struct Spawn {
     pub id: ProcessId,
     /// Program and arguments; no shell is involved unless argv starts one.
     pub argv: Vec<String>,
@@ -46,6 +30,52 @@ pub struct SpawnSpec {
     pub env: Vec<(String, String)>,
 }
 
+impl Method for Spawn {
+    type Service = Supervisor;
+    const NAME: &'static str = "process.spawn";
+    type Output = ProcessInfo;
+}
+
+impl Spawn {
+    /// Whether its id is safe to use as a folder name.
+    pub fn has_valid_id(&self) -> bool {
+        !self.id.is_empty()
+            && self.id.len() <= 64
+            && self
+                .id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    }
+}
+
+/// Every command the supervisor knows, running or ended and not yet forgotten.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct List {}
+
+impl Method for List {
+    type Service = Supervisor;
+    const NAME: &'static str = "process.list";
+    type Output = Processes;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Processes {
+    pub processes: Vec<ProcessInfo>,
+}
+
+/// Signals a command's whole process group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Signal {
+    pub id: ProcessId,
+    pub signal: StopSignal,
+}
+
+impl Method for Signal {
+    type Service = Supervisor;
+    const NAME: &'static str = "process.signal";
+    type Output = Done;
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StopSignal {
@@ -54,28 +84,31 @@ pub enum StopSignal {
     Kill,
 }
 
-/// From the daemon to the supervisor.
+/// Deletes an ended command's folder and record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-pub enum Request {
-    Spawn {
-        req: Req,
-        spec: SpawnSpec,
-    },
-    List {
-        req: Req,
-    },
-    /// Signals the command's whole process group.
-    Signal {
-        req: Req,
-        id: ProcessId,
-        signal: StopSignal,
-    },
-    /// Deletes a finished command's folder and record.
-    Forget {
-        req: Req,
-        id: ProcessId,
-    },
+pub struct Forget {
+    pub id: ProcessId,
+}
+
+impl Method for Forget {
+    type Service = Supervisor;
+    const NAME: &'static str = "process.forget";
+    type Output = Done;
+}
+
+/// Every command that has ended and isn't forgotten, then each one as it ends, so a
+/// daemon that was away still learns of them.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Watch {}
+
+impl Method for Watch {
+    type Service = Supervisor;
+    const NAME: &'static str = "process.watch";
+    type Output = Done;
+}
+
+impl Streaming for Watch {
+    type Item = ProcessInfo;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,111 +141,62 @@ pub struct ProcessInfo {
     pub output: String,
 }
 
-/// From the supervisor to the daemon.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Message {
-    Spawned {
-        req: Req,
-        info: ProcessInfo,
-    },
-    Processes {
-        req: Req,
-        processes: Vec<ProcessInfo>,
-    },
-    Done {
-        req: Req,
-    },
-    Failed {
-        req: Req,
-        error: String,
-    },
-    /// Sent to every connected client when a command ends.
-    Exited {
-        info: ProcessInfo,
-    },
-    #[serde(other)]
-    Unknown,
-}
-
-impl Message {
-    /// The request this message answers, if it's a reply.
-    pub fn req(&self) -> Option<Req> {
-        match self {
-            Message::Spawned { req, .. }
-            | Message::Processes { req, .. }
-            | Message::Done { req }
-            | Message::Failed { req, .. } => Some(*req),
-            Message::Exited { .. } | Message::Unknown => None,
-        }
-    }
-}
-
-impl SpawnSpec {
-    /// Whether its id is safe to use as a folder name.
-    pub fn has_valid_id(&self) -> bool {
-        !self.id.is_empty()
-            && self.id.len() <= 64
-            && self
-                .id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+impl ProcessInfo {
+    /// Whether it has ended, by exiting or by being lost.
+    pub fn ended(&self) -> bool {
+        !matches!(self.state, ProcessState::Running)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use serde_json::json;
+    use std::fmt::Debug;
 
+    use super::*;
+    use crate::rpc::message::Request;
+
+    fn survives_the_wire<M: Method + Clone + PartialEq + Debug>(method: M) {
+        let request = Request::new(1, &method);
+
+        let wire: Request =
+            serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
+
+        assert_eq!(wire.method, M::NAME);
+        assert_eq!(wire.params::<M>().unwrap(), method);
+    }
+
+    /// A daemon keeps talking to the older supervisor until its last command ends.
     #[test]
-    fn supervisor_messages_keep_their_wire_shape() {
-        let spawn = Request::Spawn {
-            req: 1,
-            spec: SpawnSpec {
-                id: "bash-1".into(),
-                argv: vec!["echo".into(), "hi".into()],
-                cwd: None,
-                env: vec![],
-            },
-        };
-        assert_eq!(
-            serde_json::to_value(&spawn).unwrap(),
-            json!({"op": "spawn", "req": 1, "spec": {"id": "bash-1", "argv": ["echo", "hi"], "cwd": null, "env": []}})
-        );
-        let exited = Message::Exited {
-            info: ProcessInfo {
-                id: "bash-1".into(),
-                pid: 10,
-                started_at: 1,
-                state: ProcessState::Exited {
-                    code: Some(0),
-                    signal: None,
-                    ended_at: 2,
-                },
-                output: "/x/output".into(),
-            },
-        };
-        let text = serde_json::to_string(&exited).unwrap();
-        assert_eq!(serde_json::from_str::<Message>(&text).unwrap(), exited);
-        assert_eq!(
-            serde_json::from_str::<Message>(r#"{"kind":"from_the_future"}"#).unwrap(),
-            Message::Unknown
-        );
+    fn every_method_survives_the_wire() {
+        survives_the_wire(Spawn {
+            id: "bash-1".into(),
+            argv: vec!["echo".into(), "hi".into()],
+            cwd: Some("/w".into()),
+            env: vec![("A".into(), "1".into())],
+        });
+        survives_the_wire(List {});
+        survives_the_wire(Signal {
+            id: "bash-1".into(),
+            signal: StopSignal::Terminate,
+        });
+        survives_the_wire(Forget {
+            id: "bash-1".into(),
+        });
+        survives_the_wire(Watch {});
     }
 
     #[test]
     fn a_process_id_that_could_escape_its_folder_is_refused() {
-        let spec = |id: &str| SpawnSpec {
+        let spawn = |id: &str| Spawn {
             id: id.into(),
             argv: vec!["true".into()],
             cwd: None,
             env: vec![],
         };
 
-        assert!(spec("bash-01_a").has_valid_id());
+        assert!(spawn("bash-01_a").has_valid_id());
         for bad in ["", "../x", "a/b", "a b", ".", &"x".repeat(65)] {
-            assert!(!spec(bad).has_valid_id(), "{bad:?}");
+            assert!(!spawn(bad).has_valid_id(), "{bad:?}");
         }
     }
 }

@@ -1,26 +1,27 @@
 //! The envelope every message travels in after the handshake: requests, responses, stream
 //! items and errors.
 //!
-//! A request carries a method name and JSON params, so a daemon can answer "unknown method"
-//! for a call it doesn't know without failing to decode the frame. The typed calls are in
-//! [`crate::call`].
+//! A request carries a method name and JSON params, so a server can answer "unknown method"
+//! for a call it doesn't know without failing to decode the frame.
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-/// A message from client to daemon.
+use crate::rpc::Method;
+
+/// A message from a caller to a server.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ClientMessage {
     Request(Request),
-    /// Stop a request that's still running (typically a stream). The daemon ends it with a
+    /// Stop a request that's still running (typically a stream). The server ends it with a
     /// `cancelled` error response.
     Cancel {
         id: RequestId,
     },
 }
 
-/// A message from daemon to client.
+/// A message from a server to a caller.
 ///
 /// Every request ends with exactly one [`Response`]. A request that opens a stream sends
 /// any number of [`StreamItem`]s with the same id before that response.
@@ -29,7 +30,7 @@ pub enum ClientMessage {
 pub enum ServerMessage {
     Response(Response),
     StreamItem(StreamItem),
-    /// A message kind from a newer daemon that this client doesn't know.
+    /// A message kind from a newer server that this caller doesn't know.
     #[serde(other)]
     Unknown,
 }
@@ -88,25 +89,47 @@ pub enum ErrorCode {
     Unavailable,
     ShuttingDown,
     Internal,
-    /// An error code from a newer daemon that this client doesn't know.
+    /// An error code from a newer server that this caller doesn't know.
     #[serde(other)]
     Unknown,
 }
 
-impl Response {
-    /// A successful response carrying `result`.
-    pub fn ok<T: Serialize>(id: RequestId, result: &T) -> Response {
-        Response {
+impl Request {
+    /// A request calling `method`.
+    pub fn new<M: Method>(id: RequestId, method: &M) -> Request {
+        Request {
             id,
-            outcome: Outcome::result(result),
+            method: M::NAME.to_string(),
+            params: serde_json::to_value(method).expect("params serialize to JSON"),
         }
     }
 
-    pub fn error(id: RequestId, error: ErrorBody) -> Response {
-        Response {
-            id,
-            outcome: Outcome::Error(error),
-        }
+    /// The params, as method `M`'s. Omitted params read as an empty object, so a method
+    /// whose params all have defaults can be called without any.
+    pub fn params<M: Method>(&self) -> Result<M, ErrorBody> {
+        let params = match &self.params {
+            Value::Null => Value::Object(serde_json::Map::new()),
+            params => params.clone(),
+        };
+
+        serde_json::from_value(params).map_err(|e| {
+            ErrorBody::new(
+                ErrorCode::InvalidParams,
+                format!("invalid params for `{}`: {e}", self.method),
+            )
+        })
+    }
+}
+
+impl Response {
+    /// A response with a call's output or error.
+    pub fn new<T: Serialize>(id: RequestId, result: Result<T, ErrorBody>) -> Response {
+        let outcome = match result {
+            Ok(output) => Outcome::result(&output),
+            Err(error) => Outcome::Error(error),
+        };
+
+        Response { id, outcome }
     }
 }
 
@@ -116,7 +139,7 @@ impl Outcome {
         Outcome::Result(serde_json::to_value(result).expect("results serialize to JSON"))
     }
 
-    /// The typed result, or the error the daemon sent.
+    /// The typed result, or the error the server sent.
     pub fn decode<T: DeserializeOwned>(self) -> Result<T, ErrorBody> {
         match self {
             Outcome::Result(value) => serde_json::from_value(value).map_err(|e| {
@@ -139,35 +162,54 @@ impl ErrorBody {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::call::{Call, Done, StatusResult};
+    use crate::rpc::{Done, Service};
     use serde_json::json;
 
-    /// Clients and daemons of other versions read these.
+    struct Test;
+
+    impl Service for Test {
+        const VERSIONS: &'static [u32] = &[1];
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    struct Rename {
+        title: Option<String>,
+        #[serde(default)]
+        quiet: bool,
+    }
+
+    impl Method for Rename {
+        type Service = Test;
+        const NAME: &'static str = "test.rename";
+        type Output = Version;
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    struct Version {
+        version: String,
+    }
+
+    /// Callers and servers of other versions read these.
     #[test]
     fn messages_keep_their_wire_shape() {
-        let request = ClientMessage::Request(Call::DaemonStatus.into_request(7));
-        let ok = ServerMessage::Response(Response::ok(1, &Done {}));
-        let error = ServerMessage::Response(Response::error(
+        let rename = Rename {
+            title: Some("t".into()),
+            quiet: false,
+        };
+        let request = ClientMessage::Request(Request::new(7, &rename));
+        let ok = ServerMessage::Response(Response::new(1, Ok(Done {})));
+        let error = ServerMessage::Response(Response::new::<Done>(
             2,
-            ErrorBody::new(ErrorCode::UnknownMethod, "nope"),
+            Err(ErrorBody::new(ErrorCode::UnknownMethod, "nope")),
         ));
         let item = ServerMessage::StreamItem(StreamItem {
             id: 3,
             item: json!({"item": "caught_up", "seq": 0}),
         });
-        let status = ServerMessage::Response(Response::ok(
-            4,
-            &StatusResult {
-                daemon_version: "1".into(),
-                protocol_version: 1,
-                pid: 42,
-                uptime_secs: 3,
-            },
-        ));
 
         assert_eq!(
             serde_json::to_value(&request).unwrap(),
-            json!({"kind": "request", "id": 7, "method": "daemon.status"})
+            json!({"kind": "request", "id": 7, "method": "test.rename", "params": {"title": "t", "quiet": false}})
         );
         assert_eq!(
             serde_json::to_value(ClientMessage::Cancel { id: 9 }).unwrap(),
@@ -185,7 +227,7 @@ mod tests {
             serde_json::to_value(&item).unwrap(),
             json!({"kind": "stream_item", "id": 3, "item": {"item": "caught_up", "seq": 0}})
         );
-        for message in [ok, error, item, status] {
+        for message in [ok, error, item] {
             let text = serde_json::to_string(&message).unwrap();
             assert_eq!(
                 serde_json::from_str::<ServerMessage>(&text).unwrap(),
@@ -195,8 +237,9 @@ mod tests {
     }
 
     #[test]
-    fn an_old_client_reads_a_newer_daemons_responses() {
-        let newer = r#"{"kind":"response","id":1,"result":{"daemon_version":"9","protocol_version":1,"pid":1,"uptime_secs":0,"new_field":true},"trace":"abc"}"#;
+    fn an_old_caller_reads_a_newer_servers_responses() {
+        let newer =
+            r#"{"kind":"response","id":1,"result":{"version":"9","new_field":true},"trace":"abc"}"#;
         let unknown_kind = r#"{"kind":"notification","topic":"x"}"#;
         let unknown_code =
             r#"{"kind":"response","id":1,"error":{"code":"brand_new","message":"m"}}"#;
@@ -204,8 +247,8 @@ mod tests {
         let ServerMessage::Response(response) = serde_json::from_str(newer).unwrap() else {
             panic!()
         };
-        let status: StatusResult = response.outcome.decode().unwrap();
-        assert_eq!(status.daemon_version, "9");
+        let version: Version = response.outcome.decode().unwrap();
+        assert_eq!(version.version, "9");
         assert_eq!(
             serde_json::from_str::<ServerMessage>(unknown_kind).unwrap(),
             ServerMessage::Unknown
@@ -216,6 +259,32 @@ mod tests {
         assert_eq!(
             response.outcome.decode::<Done>().unwrap_err().code,
             ErrorCode::Unknown
+        );
+    }
+
+    #[test]
+    fn omitted_params_take_defaults_and_bad_params_are_refused() {
+        let omitted = Request {
+            id: 1,
+            method: Rename::NAME.into(),
+            params: Value::Null,
+        };
+        let bad = Request {
+            id: 2,
+            method: Rename::NAME.into(),
+            params: json!({"title": 5}),
+        };
+
+        assert_eq!(
+            omitted.params::<Rename>().unwrap(),
+            Rename {
+                title: None,
+                quiet: false
+            }
+        );
+        assert_eq!(
+            bad.params::<Rename>().unwrap_err().code,
+            ErrorCode::InvalidParams
         );
     }
 }

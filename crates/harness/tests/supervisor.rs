@@ -7,7 +7,7 @@ use std::process::{Child, Stdio};
 use std::time::Duration;
 
 use common::{BIN, Home, wait_until};
-use harness_proto::supervisor::{ProcessState, SpawnSpec};
+use harness_proto::supervisor::{List, ProcessState, Spawn};
 use harness_supervisor::SupervisorClient;
 
 fn spawn_supervisor(home: &Home, idle_secs: &str) -> Child {
@@ -66,13 +66,13 @@ async fn connect_or_start_starts_it_detached() {
     let client = SupervisorClient::connect_or_start(&home.paths(), std::path::Path::new(BIN))
         .await
         .unwrap();
-    assert!(client.list().await.unwrap().is_empty());
-    let pid = client.supervisor_pid;
+    assert!(client.call(List {}).await.unwrap().processes.is_empty());
+    let pid = client.welcome().server.pid;
     // A second client finds the same supervisor instead of starting another.
     let again = SupervisorClient::connect_or_start(&home.paths(), std::path::Path::new(BIN))
         .await
         .unwrap();
-    assert_eq!(again.supervisor_pid, pid);
+    assert_eq!(again.welcome().server.pid, pid);
     #[cfg(unix)]
     {
         let pid = rustix::process::Pid::from_raw(pid as i32).unwrap();
@@ -90,7 +90,7 @@ async fn a_new_supervisor_cleans_up_after_a_killed_one() {
     let mut first = spawn_supervisor(&home, "600");
     let client = SupervisorClient::connect(&home.paths()).await.unwrap();
     let info = client
-        .spawn(SpawnSpec {
+        .call(Spawn {
             id: "orphan".into(),
             argv: vec![
                 "sh".into(),
@@ -117,7 +117,7 @@ async fn a_new_supervisor_cleans_up_after_a_killed_one() {
 
     let mut second = spawn_supervisor(&home, "600");
     let client = SupervisorClient::connect(&home.paths()).await.unwrap();
-    let listed = client.list().await.unwrap();
+    let listed = client.call(List {}).await.unwrap().processes;
     let orphan = listed.iter().find(|p| p.id == "orphan").unwrap();
     assert!(
         matches!(orphan.state, ProcessState::Lost { .. }),

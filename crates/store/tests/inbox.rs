@@ -1,7 +1,7 @@
 //! The inbox projection and session state: items can be changed only while waiting, and
 //! delivery takes an item's current text in the same transaction that removes it.
 
-use harness_proto::session::{
+use harness_proto::control::session::{
     InboxItem, InputMode, SessionEvent, SessionId, SessionState, TurnOutcome,
 };
 use harness_store::{Store, StoreError};

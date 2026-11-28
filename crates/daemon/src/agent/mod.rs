@@ -13,12 +13,11 @@ mod tests;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use harness_proto::call::SendMode;
-use harness_proto::message::{ErrorBody, ErrorCode};
-use harness_proto::session::{
-    AbortReason, InboxItem, InputId, InputMode, PermissionAnswer, PromptId, SessionEvent,
+use harness_proto::control::session::{
+    AbortReason, Answer, InboxItem, InputId, InputMode, PromptId, SendMode, SessionEvent,
     SessionId, SessionState, TurnOutcome,
 };
+use harness_proto::rpc::message::{ErrorBody, ErrorCode};
 use harness_store::{Store, StoreError};
 use tracing::info;
 use uuid::Uuid;
@@ -139,7 +138,7 @@ impl Agents {
         &self,
         session: SessionId,
         id: PromptId,
-        answer: PermissionAnswer,
+        answer: Answer,
     ) -> Result<(), ErrorBody> {
         if self.control(session).answer(id, answer) {
             Ok(())

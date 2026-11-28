@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use common::{BIN, Home, wait_until};
 use harness_client::{Client, ClientError, ConnectOptions};
+use harness_proto::control::DaemonStatus;
 
 #[test]
 fn status_auto_starts_the_daemon_and_stop_cleans_up() {
@@ -149,7 +150,7 @@ async fn concurrent_calls_on_one_connection() {
     let tasks: Vec<_> = (0..50)
         .map(|_| {
             let client = std::sync::Arc::clone(&client);
-            tokio::spawn(async move { client.status().await })
+            tokio::spawn(async move { client.call(DaemonStatus {}).await })
         })
         .collect();
     for task in tasks {
@@ -162,9 +163,10 @@ async fn concurrent_calls_on_one_connection() {
 #[cfg(unix)]
 #[tokio::test]
 async fn unknown_method_keeps_the_connection_open() {
-    use harness_proto::frame::{FrameReader, FrameWriter};
-    use harness_proto::handshake::{Hello, HelloReply};
-    use harness_proto::message::{ClientMessage, ErrorCode, Outcome, Request, ServerMessage};
+    use harness_proto::control::Control;
+    use harness_proto::rpc::frame::{FrameReader, FrameWriter};
+    use harness_proto::rpc::handshake::{Hello, HelloReply};
+    use harness_proto::rpc::message::{ClientMessage, ErrorCode, Outcome, Request, ServerMessage};
     use interprocess::local_socket::{GenericFilePath, tokio::Stream, tokio::prelude::*};
 
     let home = Home::new();
@@ -178,7 +180,7 @@ async fn unknown_method_keeps_the_connection_open() {
     let (rd, wr) = tokio::io::split(stream);
     let (mut rd, mut wr) = (FrameReader::new(rd), FrameWriter::new(wr));
 
-    wr.write(&Hello::new("raw-test")).await.unwrap();
+    wr.write(&Hello::new::<Control>("raw-test")).await.unwrap();
     assert!(matches!(
         rd.read::<HelloReply>().await.unwrap(),
         HelloReply::Welcome(_)

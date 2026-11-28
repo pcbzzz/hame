@@ -10,7 +10,8 @@ use std::process::Stdio;
 use std::sync::Mutex;
 
 use harness_platform::fs;
-use harness_proto::supervisor::{ProcessId, ProcessInfo, ProcessState, SpawnSpec, StopSignal};
+use harness_proto::rpc::message::{ErrorBody, ErrorCode};
+use harness_proto::supervisor::{ProcessId, ProcessInfo, ProcessState, Spawn, StopSignal};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tracing::{info, warn};
@@ -70,23 +71,40 @@ impl Registry {
     /// Starts a command and returns its record. Its exit is recorded and broadcast later.
     pub(crate) async fn spawn(
         self: &std::sync::Arc<Self>,
-        spec: SpawnSpec,
-    ) -> Result<ProcessInfo, String> {
+        spec: Spawn,
+    ) -> Result<ProcessInfo, ErrorBody> {
         if !spec.has_valid_id() {
-            return Err(format!("invalid process id `{}`", spec.id));
+            return Err(ErrorBody::new(
+                ErrorCode::InvalidParams,
+                format!("invalid process id `{}`", spec.id),
+            ));
         }
         let Some((program, args)) = spec.argv.split_first() else {
-            return Err("argv is empty".into());
+            return Err(ErrorBody::new(ErrorCode::InvalidParams, "argv is empty"));
         };
         let dir = self.dir.join(&spec.id);
         if self.lock().contains_key(&spec.id) || dir.exists() {
-            return Err(format!("process id `{}` is already in use", spec.id));
+            return Err(ErrorBody::new(
+                ErrorCode::InvalidParams,
+                format!("process id `{}` is already in use", spec.id),
+            ));
         }
-        fs::create_private_dir(&dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
+        fs::create_private_dir(&dir).map_err(|e| {
+            ErrorBody::new(
+                ErrorCode::Internal,
+                format!("creating {}: {e}", dir.display()),
+            )
+        })?;
         let output_path = dir.join("output");
-        let output = open_private_append(&output_path)
-            .map_err(|e| format!("creating the output file: {e}"))?;
-        let stderr = output.try_clone().map_err(|e| e.to_string())?;
+        let output = open_private_append(&output_path).map_err(|e| {
+            ErrorBody::new(
+                ErrorCode::Internal,
+                format!("creating the output file: {e}"),
+            )
+        })?;
+        let stderr = output.try_clone().map_err(|e| {
+            ErrorBody::new(ErrorCode::Internal, format!("sharing the output file: {e}"))
+        })?;
 
         let mut command = tokio::process::Command::new(program);
         command
@@ -108,7 +126,10 @@ impl Registry {
             Ok(child) => child,
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&dir);
-                return Err(format!("could not start `{program}`: {e}"));
+                return Err(ErrorBody::new(
+                    ErrorCode::Internal,
+                    format!("could not start `{program}`: {e}"),
+                ));
             }
         };
         let pid = child.id().unwrap_or(0);
@@ -120,7 +141,8 @@ impl Registry {
             argv: spec.argv.clone(),
             cwd: spec.cwd.clone(),
         };
-        write_json(&dir.join("meta.json"), &meta)?;
+        write_json(&dir.join("meta.json"), &meta)
+            .map_err(|e| ErrorBody::new(ErrorCode::Internal, e))?;
         let info = ProcessInfo {
             id: spec.id.clone(),
             pid,
@@ -163,29 +185,39 @@ impl Registry {
     }
 
     /// Sends a signal to a running command's whole process group.
-    pub(crate) fn signal(&self, id: &str, signal: StopSignal) -> Result<(), String> {
+    pub(crate) fn signal(&self, id: &str, signal: StopSignal) -> Result<(), ErrorBody> {
         let entry = self
             .lock()
             .get(id)
             .cloned()
-            .ok_or_else(|| format!("no process `{id}`"))?;
+            .ok_or_else(|| ErrorBody::new(ErrorCode::NotFound, format!("no process `{id}`")))?;
         if entry.state != ProcessState::Running {
             return Ok(()); // already over
         }
-        signal_group(entry.pid, signal).map_err(|e| format!("signalling `{id}`: {e}"))
+        signal_group(entry.pid, signal)
+            .map_err(|e| ErrorBody::new(ErrorCode::Internal, format!("signalling `{id}`: {e}")))
     }
 
     /// Deletes a finished command's folder and record.
-    pub(crate) fn forget(&self, id: &str) -> Result<(), String> {
+    pub(crate) fn forget(&self, id: &str) -> Result<(), ErrorBody> {
         let mut entries = self.lock();
         match entries.get(id) {
-            None => return Err(format!("no process `{id}`")),
+            None => {
+                return Err(ErrorBody::new(
+                    ErrorCode::NotFound,
+                    format!("no process `{id}`"),
+                ));
+            }
             Some(p) if p.state == ProcessState::Running => {
-                return Err(format!("process `{id}` is still running"));
+                return Err(ErrorBody::new(
+                    ErrorCode::InvalidParams,
+                    format!("process `{id}` is still running"),
+                ));
             }
             Some(_) => {}
         }
-        std::fs::remove_dir_all(self.dir.join(id)).map_err(|e| format!("removing `{id}`: {e}"))?;
+        std::fs::remove_dir_all(self.dir.join(id))
+            .map_err(|e| ErrorBody::new(ErrorCode::Internal, format!("removing `{id}`: {e}")))?;
         entries.remove(id);
         Ok(())
     }

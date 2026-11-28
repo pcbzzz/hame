@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use harness_proto::config::Level;
+use harness_proto::control::config::Level;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Location {

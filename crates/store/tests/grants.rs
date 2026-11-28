@@ -1,6 +1,6 @@
 //! "Don't ask again" grants, and the waiting-for-approval state.
 
-use harness_proto::session::{GrantScope, PermissionAnswer, SessionEvent, SessionState};
+use harness_proto::control::session::{Answer, GrantScope, SessionEvent, SessionState};
 use harness_store::{Grant, Store};
 use uuid::Uuid;
 
@@ -98,7 +98,7 @@ async fn prompts_set_the_waiting_state() {
             s,
             SessionEvent::PermissionAnswered {
                 id,
-                answer: PermissionAnswer::Deny { message: None },
+                answer: Answer::Deny { message: None },
             },
         )
         .await

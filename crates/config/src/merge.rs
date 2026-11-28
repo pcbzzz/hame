@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use harness_proto::config::{
+use harness_proto::control::config::{
     ConfigProblem, Level, PermissionMode, ProblemKind, Settings, Source, Sourced,
 };
 

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use harness_proto::config::PermissionMode;
+use harness_proto::control::config::PermissionMode;
 use serde::Deserialize;
 
 /// The contents of a `config.toml` at any level. Every section is optional.

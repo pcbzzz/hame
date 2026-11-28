@@ -9,6 +9,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use harness_client::{AutoStart, Client, ClientError, ConnectOptions};
 use harness_platform::paths::Paths;
+use harness_proto::control::{DaemonShutdown, DaemonStatus};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
@@ -131,7 +132,7 @@ async fn stop_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
     match Client::connect(ConnectOptions::new(paths, "cli")).await {
         Ok(client) => {
             client
-                .shutdown()
+                .call(DaemonShutdown {})
                 .await
                 .context("asking the daemon to stop")?;
             println!("daemon stopped");
@@ -148,7 +149,7 @@ async fn stop_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
 async fn status(paths: Paths, json: bool) -> anyhow::Result<ExitCode> {
     init_logging("warn");
     let client = connect(paths).await?;
-    let status = client.status().await?;
+    let status = client.call(DaemonStatus {}).await?;
     if json {
         println!("{}", serde_json::to_string(&status)?);
     } else {

@@ -6,7 +6,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use harness_platform::paths::Paths;
-use harness_proto::call::StatusResult;
+use harness_proto::control::Status;
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_harness");
 
@@ -58,7 +58,7 @@ impl Home {
         self.cmd(args).output().expect("run harness")
     }
 
-    pub fn status(&self) -> StatusResult {
+    pub fn status(&self) -> Status {
         let out = self.run(&["status", "--json"]);
         assert!(
             out.status.success(),

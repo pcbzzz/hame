@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use harness_proto::session::{LiveBlock, LiveKind, LiveTool, Seq, SubscriptionItem};
+use harness_proto::control::session::{LiveBlock, LiveKind, LiveTool, Seq, SubscriptionItem};
 use tokio::sync::broadcast;
 
 /// Live items buffered per session before a slow subscriber lags (and gets a fresh

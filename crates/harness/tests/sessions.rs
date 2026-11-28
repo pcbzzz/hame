@@ -6,8 +6,13 @@ use std::time::Duration;
 
 use common::Home;
 use harness_client::{Client, ClientError, ConnectOptions, Subscription};
-use harness_proto::message::ErrorCode;
-use harness_proto::session::{SessionEvent, SessionInfo, SubscriptionItem};
+use harness_proto::control::DaemonStatus;
+use harness_proto::control::config::ProjectAdd;
+use harness_proto::control::session::{
+    SessionArchive, SessionCreate, SessionList, SessionRename, SessionSubscribe, SessionUnarchive,
+};
+use harness_proto::control::session::{SessionEvent, SessionInfo, SubscriptionItem};
+use harness_proto::rpc::message::ErrorCode;
 
 async fn client(home: &Home) -> Client {
     home.status(); // starts the daemon
@@ -20,16 +25,21 @@ async fn client(home: &Home) -> Client {
 async fn new_session(home: &Home, client: &Client, title: Option<&str>) -> SessionInfo {
     let project = home.folder("project");
     client
-        .add_project(project.display().to_string())
+        .call(ProjectAdd {
+            path: (project.display().to_string()),
+        })
         .await
         .unwrap();
     client
-        .create_session(title.map(Into::into), project.display().to_string())
+        .call(SessionCreate {
+            title: title.map(Into::into),
+            working_dir: (project.display().to_string()),
+        })
         .await
         .unwrap()
 }
 
-async fn next(sub: &mut Subscription) -> SubscriptionItem {
+async fn next(sub: &mut Subscription<SubscriptionItem>) -> SubscriptionItem {
     tokio::time::timeout(Duration::from_secs(10), sub.next())
         .await
         .expect("subscription stalled")
@@ -58,19 +68,54 @@ async fn sessions_are_created_renamed_and_archived() {
     assert_eq!(session.last_seq, 1);
 
     let renamed = client
-        .rename_session(session.id, Some("second".into()))
+        .call(SessionRename {
+            session: session.id,
+            title: Some("second".into()),
+        })
         .await
         .unwrap();
     assert_eq!(renamed.title.as_deref(), Some("second"));
-    let archived = client.archive_session(session.id).await.unwrap();
+    let archived = client
+        .call(SessionArchive {
+            session: session.id,
+        })
+        .await
+        .unwrap();
     assert!(archived.archived);
-    assert!(client.list_sessions(false).await.unwrap().is_empty());
-    let all = client.list_sessions(true).await.unwrap();
+    assert!(
+        client
+            .call(SessionList {
+                include_archived: false
+            })
+            .await
+            .unwrap()
+            .sessions
+            .is_empty()
+    );
+    let all = client
+        .call(SessionList {
+            include_archived: true,
+        })
+        .await
+        .unwrap()
+        .sessions;
     assert_eq!(all.len(), 1);
     assert_eq!(all[0].last_seq, 3);
-    assert!(!client.unarchive_session(session.id).await.unwrap().archived);
+    assert!(
+        !client
+            .call(SessionUnarchive {
+                session: session.id
+            })
+            .await
+            .unwrap()
+            .archived
+    );
 
-    let missing = client.archive_session(uuid::Uuid::now_v7()).await;
+    let missing = client
+        .call(SessionArchive {
+            session: uuid::Uuid::now_v7(),
+        })
+        .await;
     assert!(matches!(missing, Err(ClientError::Daemon(e)) if e.code == ErrorCode::NotFound));
 }
 
@@ -81,7 +126,10 @@ async fn history_survives_a_daemon_restart() {
         let client = client(&home).await;
         let session = new_session(&home, &client, Some("kept")).await;
         client
-            .rename_session(session.id, Some("still kept".into()))
+            .call(SessionRename {
+                session: session.id,
+                title: Some("still kept".into()),
+            })
             .await
             .unwrap();
         session.id
@@ -90,11 +138,23 @@ async fn history_survives_a_daemon_restart() {
     common::wait_until(Duration::from_secs(5), || !home.socket().exists());
 
     let client = client(&home).await; // auto-starts a fresh daemon
-    let sessions = client.list_sessions(false).await.unwrap();
+    let sessions = client
+        .call(SessionList {
+            include_archived: false,
+        })
+        .await
+        .unwrap()
+        .sessions;
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].title.as_deref(), Some("still kept"));
 
-    let mut sub = client.subscribe(id, 0).await.unwrap();
+    let mut sub = client
+        .stream(SessionSubscribe {
+            session: id,
+            after_seq: 0,
+        })
+        .await
+        .unwrap();
     assert!(matches!(
         event(next(&mut sub).await),
         (1, SessionEvent::Created { .. })
@@ -114,8 +174,20 @@ async fn subscriptions_from_several_clients_see_the_same_live_events() {
 
     let a = client(&home).await;
     let b = client(&home).await;
-    let mut sub_a = a.subscribe(session.id, 0).await.unwrap();
-    let mut sub_b = b.subscribe(session.id, 1).await.unwrap();
+    let mut sub_a = a
+        .stream(SessionSubscribe {
+            session: session.id,
+            after_seq: 0,
+        })
+        .await
+        .unwrap();
+    let mut sub_b = b
+        .stream(SessionSubscribe {
+            session: session.id,
+            after_seq: 1,
+        })
+        .await
+        .unwrap();
     assert!(matches!(event(next(&mut sub_a).await), (1, _)));
     assert_eq!(
         next(&mut sub_a).await,
@@ -128,7 +200,10 @@ async fn subscriptions_from_several_clients_see_the_same_live_events() {
 
     for i in 0..20 {
         writer
-            .rename_session(session.id, Some(i.to_string()))
+            .call(SessionRename {
+                session: session.id,
+                title: Some(i.to_string()),
+            })
             .await
             .unwrap();
     }
@@ -142,9 +217,17 @@ async fn subscriptions_from_several_clients_see_the_same_live_events() {
 async fn subscribing_to_a_missing_session_fails() {
     let home = Home::new();
     let client = client(&home).await;
-    let mut sub = client.subscribe(uuid::Uuid::now_v7(), 0).await.unwrap();
+    let mut sub = client
+        .stream(SessionSubscribe {
+            session: uuid::Uuid::now_v7(),
+            after_seq: 0,
+        })
+        .await
+        .unwrap();
     match sub.next().await {
-        Some(Err(ClientError::Daemon(e))) => assert_eq!(e.code, ErrorCode::NotFound),
+        Some(Err(harness_proto::rpc::client::Error::Remote(e))) => {
+            assert_eq!(e.code, ErrorCode::NotFound)
+        }
         other => panic!("expected not found, got {other:?}"),
     }
     assert!(
@@ -159,14 +242,26 @@ async fn dropping_a_subscription_leaves_the_connection_usable() {
     let client = client(&home).await;
     let session = new_session(&home, &client, None).await;
     {
-        let mut sub = client.subscribe(session.id, 0).await.unwrap();
+        let mut sub = client
+            .stream(SessionSubscribe {
+                session: session.id,
+                after_seq: 0,
+            })
+            .await
+            .unwrap();
         next(&mut sub).await;
     }
     // The cancelled stream's late messages must not confuse later calls.
     for _ in 0..10 {
-        client.status().await.unwrap();
+        client.call(DaemonStatus {}).await.unwrap();
     }
-    let mut again = client.subscribe(session.id, 0).await.unwrap();
+    let mut again = client
+        .stream(SessionSubscribe {
+            session: session.id,
+            after_seq: 0,
+        })
+        .await
+        .unwrap();
     assert!(matches!(event(next(&mut again).await), (1, _)));
 }
 
@@ -175,10 +270,10 @@ async fn dropping_a_subscription_leaves_the_connection_usable() {
 #[cfg(unix)]
 #[tokio::test]
 async fn cancel_ends_the_stream_on_the_daemon() {
-    use harness_proto::call::{Call, SessionSubscribeParams};
-    use harness_proto::frame::{FrameReader, FrameWriter};
-    use harness_proto::handshake::{Hello, HelloReply};
-    use harness_proto::message::{ClientMessage, Outcome, ServerMessage};
+    use harness_proto::control::Control;
+    use harness_proto::rpc::frame::{FrameReader, FrameWriter};
+    use harness_proto::rpc::handshake::{Hello, HelloReply};
+    use harness_proto::rpc::message::{ClientMessage, Outcome, Request, ServerMessage};
     use interprocess::local_socket::{GenericFilePath, tokio::Stream, tokio::prelude::*};
 
     let home = Home::new();
@@ -191,17 +286,17 @@ async fn cancel_ends_the_stream_on_the_daemon() {
         .into_owned();
     let (rd, wr) = tokio::io::split(Stream::connect(name).await.unwrap());
     let (mut rd, mut wr) = (FrameReader::new(rd), FrameWriter::new(wr));
-    wr.write(&Hello::new("raw-test")).await.unwrap();
+    wr.write(&Hello::new::<Control>("raw-test")).await.unwrap();
     assert!(matches!(
         rd.read::<HelloReply>().await.unwrap(),
         HelloReply::Welcome(_)
     ));
 
-    let subscribe = Call::SessionSubscribe(SessionSubscribeParams {
+    let subscribe = SessionSubscribe {
         session: session.id,
         after_seq: 0,
-    });
-    wr.write(&ClientMessage::Request(subscribe.into_request(1)))
+    };
+    wr.write(&ClientMessage::Request(Request::new(1, &subscribe)))
         .await
         .unwrap();
     // Read until caught up.
@@ -225,7 +320,7 @@ async fn cancel_ends_the_stream_on_the_daemon() {
     assert!(matches!(response.outcome, Outcome::Error(e) if e.code == ErrorCode::Cancelled));
 
     // Same connection, new request.
-    wr.write(&ClientMessage::Request(Call::DaemonStatus.into_request(2)))
+    wr.write(&ClientMessage::Request(Request::new(2, &DaemonStatus {})))
         .await
         .unwrap();
     let ServerMessage::Response(response) = rd.read().await.unwrap() else {

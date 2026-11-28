@@ -1,22 +1,20 @@
-//! The daemon's side of the supervisor connection.
+//! The daemon's side of the supervisor connection: connect (starting the supervisor if
+//! needed), then typed supervisor calls.
 
-use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use harness_platform::paths::Paths;
 use harness_platform::socket;
-use harness_proto::frame::{FrameError, FrameReader, FrameWriter};
-use harness_proto::supervisor::{
-    Hello, HelloReply, Message, ProcessId, ProcessInfo, Req, Request, SUPERVISOR_PROTOCOL_VERSION,
-    SpawnSpec, StopSignal,
-};
-use interprocess::local_socket::tokio::Stream;
-use tokio::io::WriteHalf;
-use tokio::sync::{Mutex, broadcast, oneshot};
-use tokio::task::JoinHandle;
+use harness_proto::rpc::client::{self, Subscription};
+use harness_proto::rpc::frame::FrameError;
+use harness_proto::rpc::handshake::{Hello, Rejected, Welcome};
+use harness_proto::rpc::message::ErrorBody;
+use harness_proto::rpc::{Method, Streaming};
+use harness_proto::supervisor::Supervisor;
+
+/// How long a supervisor started on demand gets to come up.
+const START_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -28,39 +26,45 @@ pub enum ClientError {
     StartTimedOut(String),
     #[error("could not connect to the supervisor: {0}")]
     Connect(std::io::Error),
-    #[error("the supervisor refused the connection: {0}")]
-    Rejected(String),
+    #[error("the supervisor refused the connection: {}", .0.message)]
+    Rejected(Rejected),
+    #[error("the supervisor did not answer the handshake in time")]
+    HandshakeTimedOut,
     #[error(transparent)]
     Frame(#[from] FrameError),
-    #[error("{0}")]
-    Failed(String),
+    #[error("the supervisor returned an error: {0}")]
+    Supervisor(ErrorBody),
     #[error("lost the connection to the supervisor")]
     Disconnected,
-    #[error("unexpected reply from the supervisor")]
-    Unexpected,
 }
 
-type Pending = Arc<std::sync::Mutex<HashMap<Req, oneshot::Sender<Message>>>>;
+impl From<client::Error> for ClientError {
+    fn from(error: client::Error) -> Self {
+        match error {
+            client::Error::Rejected(rejected) => ClientError::Rejected(rejected),
+            client::Error::HandshakeTimedOut => ClientError::HandshakeTimedOut,
+            client::Error::Frame(e) => ClientError::Frame(e),
+            client::Error::Remote(e) => ClientError::Supervisor(e),
+            client::Error::Disconnected => ClientError::Disconnected,
+        }
+    }
+}
 
+/// A handshaken connection to the supervisor.
 #[derive(Debug)]
-pub struct SupervisorClient {
-    writer: Mutex<FrameWriter<WriteHalf<Stream>>>,
-    pending: Pending,
-    next: AtomicU64,
-    exits: broadcast::Sender<ProcessInfo>,
-    reader: JoinHandle<()>,
-    /// The supervisor's pid, from the handshake.
-    pub supervisor_pid: u32,
-}
+pub struct SupervisorClient(client::Client<Supervisor>);
 
 impl SupervisorClient {
     /// Connects to a running supervisor.
     pub async fn connect(paths: &Paths) -> Result<Self, ClientError> {
-        match socket::connect(&paths.supervisor_socket()).await {
-            Ok(stream) => Self::handshake(stream).await,
-            Err(e) if socket::is_absent(&e) => Err(ClientError::NotRunning),
-            Err(e) => Err(ClientError::Connect(e)),
-        }
+        let stream = match socket::connect(&paths.supervisor_socket()).await {
+            Ok(stream) => stream,
+            Err(e) if socket::is_absent(&e) => return Err(ClientError::NotRunning),
+            Err(e) => return Err(ClientError::Connect(e)),
+        };
+        let hello = Hello::new::<Supervisor>("daemon");
+
+        Ok(Self(client::Client::connect(stream, &hello).await?))
     }
 
     /// Connects, starting `program supervisor` detached first if none is running.
@@ -76,7 +80,8 @@ impl SupervisorClient {
             &paths.supervisor_log(),
         )
         .map_err(ClientError::StartFailed)?;
-        let deadline = Instant::now() + Duration::from_secs(5);
+
+        let deadline = Instant::now() + START_TIMEOUT;
         let mut delay = Duration::from_millis(10);
         loop {
             match Self::connect(paths).await {
@@ -94,126 +99,25 @@ impl SupervisorClient {
         }
     }
 
-    async fn handshake(stream: Stream) -> Result<Self, ClientError> {
-        let (reader, writer) = tokio::io::split(stream);
-        let (mut reader, mut writer) = (FrameReader::new(reader), FrameWriter::new(writer));
-        writer
-            .write(&Hello {
-                protocol_version: SUPERVISOR_PROTOCOL_VERSION,
-                client_version: harness_proto::VERSION.to_string(),
-            })
-            .await?;
-        let reply: HelloReply = tokio::time::timeout(Duration::from_secs(5), reader.read())
-            .await
-            .map_err(|_| ClientError::Disconnected)??;
-        let supervisor_pid = match reply {
-            HelloReply::Welcome { pid, .. } => pid,
-            HelloReply::Rejected { message, .. } => return Err(ClientError::Rejected(message)),
-        };
-        let pending: Pending = Arc::default();
-        let (exits, _) = broadcast::channel(256);
-        let reader = tokio::spawn(read_loop(reader, Arc::clone(&pending), exits.clone()));
-        Ok(Self {
-            writer: Mutex::new(writer),
-            pending,
-            next: AtomicU64::new(1),
-            exits,
-            reader,
-            supervisor_pid,
-        })
+    /// What the supervisor said during the handshake, including its pid.
+    pub fn welcome(&self) -> &Welcome {
+        self.0.welcome()
     }
 
-    /// Exit events for every command, from now on.
-    pub fn exits(&self) -> broadcast::Receiver<ProcessInfo> {
-        self.exits.subscribe()
-    }
-
-    async fn request(&self, make: impl FnOnce(Req) -> Request) -> Result<Message, ClientError> {
-        let req = self.next.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
-        self.pending
-            .lock()
-            .expect("pending poisoned")
-            .insert(req, tx);
-        let sent = {
-            let mut writer = self.writer.lock().await;
-            writer.write(&make(req)).await
-        };
-        if let Err(e) = sent {
-            self.pending.lock().expect("pending poisoned").remove(&req);
-            return Err(e.into());
-        }
-        match rx.await.map_err(|_| ClientError::Disconnected)? {
-            Message::Failed { error, .. } => Err(ClientError::Failed(error)),
-            message => Ok(message),
-        }
-    }
-
-    pub async fn spawn(&self, spec: SpawnSpec) -> Result<ProcessInfo, ClientError> {
-        match self.request(|req| Request::Spawn { req, spec }).await? {
-            Message::Spawned { info, .. } => Ok(info),
-            _ => Err(ClientError::Unexpected),
-        }
-    }
-
-    pub async fn list(&self) -> Result<Vec<ProcessInfo>, ClientError> {
-        match self.request(|req| Request::List { req }).await? {
-            Message::Processes { processes, .. } => Ok(processes),
-            _ => Err(ClientError::Unexpected),
-        }
-    }
-
-    pub async fn signal(
+    /// Calls a supervisor method and waits for its output.
+    pub async fn call<M: Method<Service = Supervisor>>(
         &self,
-        id: impl Into<ProcessId>,
-        signal: StopSignal,
-    ) -> Result<(), ClientError> {
-        let id = id.into();
-        match self
-            .request(|req| Request::Signal { req, id, signal })
-            .await?
-        {
-            Message::Done { .. } => Ok(()),
-            _ => Err(ClientError::Unexpected),
-        }
+        method: M,
+    ) -> Result<M::Output, ClientError> {
+        Ok(self.0.call(method).await?)
     }
 
-    pub async fn forget(&self, id: impl Into<ProcessId>) -> Result<(), ClientError> {
-        let id = id.into();
-        match self.request(|req| Request::Forget { req, id }).await? {
-            Message::Done { .. } => Ok(()),
-            _ => Err(ClientError::Unexpected),
-        }
+    /// Calls a streaming supervisor method, like watching for exits. Dropping the stream
+    /// cancels it.
+    pub async fn stream<M: Streaming<Service = Supervisor>>(
+        &self,
+        method: M,
+    ) -> Result<Subscription<M::Item>, ClientError> {
+        Ok(self.0.stream(method).await?)
     }
-}
-
-impl Drop for SupervisorClient {
-    fn drop(&mut self) {
-        self.reader.abort();
-    }
-}
-
-async fn read_loop(
-    mut reader: FrameReader<tokio::io::ReadHalf<Stream>>,
-    pending: Pending,
-    exits: broadcast::Sender<ProcessInfo>,
-) {
-    loop {
-        match reader.read::<Message>().await {
-            Ok(Message::Exited { info }) => {
-                let _ = exits.send(info);
-            }
-            Ok(Message::Unknown) => {}
-            Ok(message) => {
-                let waiter = message
-                    .req()
-                    .and_then(|req| pending.lock().expect("pending poisoned").remove(&req));
-                if let Some(tx) = waiter {
-                    let _ = tx.send(message);
-                }
-            }
-            Err(_) => break,
-        }
-    }
-    pending.lock().expect("pending poisoned").clear();
 }

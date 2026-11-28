@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use harness_platform::paths::Paths;
-use harness_proto::supervisor::{ProcessInfo, ProcessState, SpawnSpec, StopSignal};
+use harness_proto::rpc::client::Subscription;
+use harness_proto::supervisor::{
+    Forget, List, ProcessInfo, ProcessState, Signal, Spawn, StopSignal, Watch,
+};
 use harness_supervisor::{ClientError, Options, SupervisorClient};
 
 struct Running {
@@ -53,8 +56,8 @@ async fn start() -> Running {
     }
 }
 
-fn spec(id: &str, argv: &[&str]) -> SpawnSpec {
-    SpawnSpec {
+fn spec(id: &str, argv: &[&str]) -> Spawn {
+    Spawn {
         id: id.into(),
         argv: argv.iter().map(|s| s.to_string()).collect(),
         cwd: None,
@@ -63,20 +66,17 @@ fn spec(id: &str, argv: &[&str]) -> SpawnSpec {
 }
 
 /// Spawns and waits for the exit event.
-async fn run_to_exit(client: &SupervisorClient, spec: SpawnSpec) -> ProcessInfo {
-    let mut exits = client.exits();
+async fn run_to_exit(client: &SupervisorClient, spec: Spawn) -> ProcessInfo {
+    let mut exits = client.stream(Watch {}).await.unwrap();
     let id = spec.id.clone();
-    client.spawn(spec).await.unwrap();
+    client.call(spec).await.unwrap();
     wait_exit(&mut exits, &id).await
 }
 
-async fn wait_exit(
-    exits: &mut tokio::sync::broadcast::Receiver<ProcessInfo>,
-    id: &str,
-) -> ProcessInfo {
+async fn wait_exit(exits: &mut Subscription<ProcessInfo>, id: &str) -> ProcessInfo {
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            let info = exits.recv().await.unwrap();
+            let info = exits.next().await.unwrap().unwrap();
             if info.id == id {
                 return info;
             }
@@ -160,13 +160,16 @@ async fn working_directory_and_environment() {
 async fn terminate_stops_a_command() {
     let s = start().await;
     let client = SupervisorClient::connect(&s.paths).await.unwrap();
-    let mut exits = client.exits();
+    let mut exits = client.stream(Watch {}).await.unwrap();
     client
-        .spawn(spec("sleeper", &["sleep", "100"]))
+        .call(spec("sleeper", &["sleep", "100"]))
         .await
         .unwrap();
     client
-        .signal("sleeper", StopSignal::Terminate)
+        .call(Signal {
+            id: "sleeper".into(),
+            signal: StopSignal::Terminate,
+        })
         .await
         .unwrap();
     let info = wait_exit(&mut exits, "sleeper").await;
@@ -188,10 +191,10 @@ async fn terminate_stops_a_command() {
 async fn signals_reach_the_whole_process_group() {
     let s = start().await;
     let client = SupervisorClient::connect(&s.paths).await.unwrap();
-    let mut exits = client.exits();
+    let mut exits = client.stream(Watch {}).await.unwrap();
     // The shell starts a background child, prints its pid, and waits.
     let info = client
-        .spawn(spec("group", &["sh", "-c", "sleep 100 & echo $!; wait"]))
+        .call(spec("group", &["sh", "-c", "sleep 100 & echo $!; wait"]))
         .await
         .unwrap();
     let child_pid: i32 = tokio::time::timeout(Duration::from_secs(10), async {
@@ -210,7 +213,13 @@ async fn signals_reach_the_whole_process_group() {
     .unwrap();
     assert!(alive(child_pid));
 
-    client.signal("group", StopSignal::Kill).await.unwrap();
+    client
+        .call(Signal {
+            id: "group".into(),
+            signal: StopSignal::Kill,
+        })
+        .await
+        .unwrap();
     wait_exit(&mut exits, "group").await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while alive(child_pid) {
@@ -226,17 +235,18 @@ async fn signals_reach_the_whole_process_group() {
 async fn many_commands_at_once() {
     let s = start().await;
     let client = std::sync::Arc::new(SupervisorClient::connect(&s.paths).await.unwrap());
-    let mut exits = client.exits();
+    let mut exits = client.stream(Watch {}).await.unwrap();
     for i in 0..30 {
         client
-            .spawn(spec(&format!("c{i}"), &["echo", &i.to_string()]))
+            .call(spec(&format!("c{i}"), &["echo", &i.to_string()]))
             .await
             .unwrap();
     }
     let mut done = std::collections::HashMap::new();
     while done.len() < 30 {
-        let info = tokio::time::timeout(Duration::from_secs(20), exits.recv())
+        let info = tokio::time::timeout(Duration::from_secs(20), exits.next())
             .await
+            .unwrap()
             .unwrap()
             .unwrap();
         done.insert(info.id.clone(), info);
@@ -246,7 +256,7 @@ async fn many_commands_at_once() {
         assert_eq!(code(info), Some(0));
         assert_eq!(output(info), format!("{i}\n"));
     }
-    assert_eq!(client.list().await.unwrap().len(), 30);
+    assert_eq!(client.call(List {}).await.unwrap().processes.len(), 30);
 }
 
 #[tokio::test]
@@ -254,40 +264,46 @@ async fn ids_validation_and_forget() {
     let s = start().await;
     let client = SupervisorClient::connect(&s.paths).await.unwrap();
     assert!(matches!(
-        client.spawn(spec("../escape", &["true"])).await,
-        Err(ClientError::Failed(e)) if e.contains("invalid process id")
+        client.call(spec("../escape", &["true"])).await,
+        Err(ClientError::Supervisor(e)) if e.message.contains("invalid process id")
     ));
     assert!(matches!(
-        client.spawn(spec("empty", &[])).await,
-        Err(ClientError::Failed(e)) if e.contains("argv is empty")
+        client.call(spec("empty", &[])).await,
+        Err(ClientError::Supervisor(e)) if e.message.contains("argv is empty")
     ));
     assert!(matches!(
-        client.spawn(spec("missing", &["definitely-not-a-program-xyz"])).await,
-        Err(ClientError::Failed(e)) if e.contains("could not start")
+        client.call(spec("missing", &["definitely-not-a-program-xyz"])).await,
+        Err(ClientError::Supervisor(e)) if e.message.contains("could not start")
     ));
     assert!(
         !s.paths.processes().join("missing").exists(),
         "a failed start leaves nothing"
     );
 
-    let mut exits = client.exits();
-    client.spawn(spec("long", &["sleep", "100"])).await.unwrap();
+    let mut exits = client.stream(Watch {}).await.unwrap();
+    client.call(spec("long", &["sleep", "100"])).await.unwrap();
     assert!(matches!(
-        client.spawn(spec("long", &["true"])).await,
-        Err(ClientError::Failed(e)) if e.contains("already in use")
+        client.call(spec("long", &["true"])).await,
+        Err(ClientError::Supervisor(e)) if e.message.contains("already in use")
     ));
     assert!(matches!(
-        client.forget("long").await,
-        Err(ClientError::Failed(e)) if e.contains("still running")
+        client.call(Forget { id: "long".into() }).await,
+        Err(ClientError::Supervisor(e)) if e.message.contains("still running")
     ));
-    client.signal("long", StopSignal::Kill).await.unwrap();
+    client
+        .call(Signal {
+            id: "long".into(),
+            signal: StopSignal::Kill,
+        })
+        .await
+        .unwrap();
     wait_exit(&mut exits, "long").await;
-    client.forget("long").await.unwrap();
+    client.call(Forget { id: "long".into() }).await.unwrap();
     assert!(!s.paths.processes().join("long").exists());
-    assert!(client.list().await.unwrap().is_empty());
+    assert!(client.call(List {}).await.unwrap().processes.is_empty());
     assert!(matches!(
-        client.forget("long").await,
-        Err(ClientError::Failed(_))
+        client.call(Forget { id: "long".into() }).await,
+        Err(ClientError::Supervisor(_))
     ));
 }
 
@@ -298,7 +314,7 @@ async fn commands_outlive_their_client() {
     let s = start().await;
     let first = SupervisorClient::connect(&s.paths).await.unwrap();
     first
-        .spawn(spec(
+        .call(spec(
             "outlive",
             &["sh", "-c", "echo before; sleep 1; echo after"],
         ))
@@ -307,8 +323,8 @@ async fn commands_outlive_their_client() {
     drop(first);
 
     let second = SupervisorClient::connect(&s.paths).await.unwrap();
-    let mut exits = second.exits();
-    let listed = second.list().await.unwrap();
+    let mut exits = second.stream(Watch {}).await.unwrap();
+    let listed = second.call(List {}).await.unwrap().processes;
     let still_running = listed
         .iter()
         .any(|p| p.id == "outlive" && p.state == ProcessState::Running);

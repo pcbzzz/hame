@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
+use harness_proto::control::session::SessionId;
 use harness_proto::conversation::{Block, ToolDef};
-use harness_proto::session::SessionId;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 

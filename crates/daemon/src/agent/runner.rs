@@ -14,11 +14,11 @@ use std::time::Duration;
 
 use harness_llm::{BlockKind, Event, EventStream, LlmError, Request};
 use harness_permissions::Decision;
-use harness_proto::conversation::{Block, StopReason};
-use harness_proto::session::{
-    AbortReason, EventRecord, InputId, InputMode, LiveKind, LiveTool, PermissionAnswer, PromptId,
+use harness_proto::control::session::{
+    AbortReason, Answer, EventRecord, InputId, InputMode, LiveKind, LiveTool, PromptId,
     SessionEvent, SessionId, TurnOutcome,
 };
+use harness_proto::conversation::{Block, StopReason};
 use harness_store::{Store, StoreError};
 use serde_json::Value;
 use tokio::sync::{oneshot, watch};
@@ -66,7 +66,7 @@ pub(crate) struct Control {
     now: Mutex<Option<InputId>>,
     /// Prompts waiting for an answer. The first answer takes the entry, so later ones
     /// find nothing.
-    prompts: Mutex<HashMap<PromptId, oneshot::Sender<PermissionAnswer>>>,
+    prompts: Mutex<HashMap<PromptId, oneshot::Sender<Answer>>>,
 }
 
 impl Control {
@@ -80,7 +80,7 @@ impl Control {
     }
 
     /// Delivers an answer to a waiting prompt. False if nothing is waiting for it.
-    pub(crate) fn answer(&self, id: PromptId, answer: PermissionAnswer) -> bool {
+    pub(crate) fn answer(&self, id: PromptId, answer: Answer) -> bool {
         let waiting = self.prompts.lock().expect("control poisoned").remove(&id);
         waiting.is_some_and(|tx| tx.send(answer).is_ok())
     }
@@ -561,7 +561,7 @@ impl Runner {
                             }
                             return Ok(ToolsEnd::Interrupted);
                         }
-                        Some(PermissionAnswer::Allow { remember }) => {
+                        Some(Answer::Allow { remember }) => {
                             if let Some(remember) = &remember
                                 && let Err(e) = self
                                     .gate
@@ -572,14 +572,14 @@ impl Runner {
                             }
                             approved.push((id.clone(), tool, input.clone()));
                         }
-                        Some(PermissionAnswer::Deny {
+                        Some(Answer::Deny {
                             message: Some(message),
                         }) => {
                             let output =
                                 ToolOutput::error(format!("{DECLINED} They said: {message}"));
                             self.tool_result(id.clone(), output).await?;
                         }
-                        Some(PermissionAnswer::Deny { message: None }) => {
+                        Some(Answer::Deny { message: None }) => {
                             let output = ToolOutput::error(format!("{DECLINED} {STOP}"));
                             self.tool_result(id.clone(), output).await?;
                             stopped = true;
@@ -693,11 +693,7 @@ The first                  2 KB:
 
     /// Asks a person about a call and waits for the answer. `None` if the turn is
     /// interrupted first.
-    async fn ask(
-        &self,
-        prompt: Prompt,
-        since: u64,
-    ) -> Result<Option<PermissionAnswer>, StoreError> {
+    async fn ask(&self, prompt: Prompt, since: u64) -> Result<Option<Answer>, StoreError> {
         let id = Uuid::now_v7();
         let (tx, rx) = oneshot::channel();
         // Registered before the request is visible, so no answer can arrive unheard.

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use harness_permissions::{Anchors, Context, Decision, Request, Rule, RuleSet};
-use harness_proto::config::PermissionMode::{self, AcceptEdits, AllowAll, Ask, ReadOnly};
+use harness_proto::control::config::PermissionMode::{self, AcceptEdits, AllowAll, Ask, ReadOnly};
 use harness_shell::{SearchPath, Shell};
 
 const HARNESS_DATA: &str = "/home/me/.local/share/harness";

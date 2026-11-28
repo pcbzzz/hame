@@ -9,7 +9,9 @@ use std::process::ExitCode;
 use anyhow::{Context, bail};
 use clap::Subcommand;
 use harness_client::Client;
-use harness_proto::credential::{CredentialInfo, Secret};
+use harness_proto::control::credential::{
+    CredentialAdd, CredentialInfo, CredentialList, CredentialRemove, CredentialSetDefault, Secret,
+};
 
 #[derive(Debug, Subcommand)]
 pub enum CredentialAction {
@@ -48,13 +50,18 @@ pub async fn run(client: &Client, action: CredentialAction) -> anyhow::Result<Ex
         } => {
             let secret = read_secret(&provider, stdin)?;
             let info = client
-                .add_credential(provider, label, secret, !no_verify)
+                .call(CredentialAdd {
+                    provider,
+                    label,
+                    secret,
+                    verify: !no_verify,
+                })
                 .await?;
             let default = if info.is_default { " (default)" } else { "" };
             println!("added {}{default}", info.id);
         }
         CredentialAction::List { json } => {
-            let credentials = client.list_credentials().await?;
+            let credentials = client.call(CredentialList {}).await?.credentials;
             if json {
                 println!("{}", serde_json::to_string(&credentials)?);
             } else {
@@ -62,11 +69,11 @@ pub async fn run(client: &Client, action: CredentialAction) -> anyhow::Result<Ex
             }
         }
         CredentialAction::Remove { id } => {
-            let removed = client.remove_credential(id).await?;
+            let removed = client.call(CredentialRemove { id }).await?;
             println!("removed {}", removed.id);
         }
         CredentialAction::Default { id } => {
-            let info = client.set_default_credential(id).await?;
+            let info = client.call(CredentialSetDefault { id }).await?;
             println!("{} is now the default for {}", info.id, info.provider);
         }
     }

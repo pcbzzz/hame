@@ -14,7 +14,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use harness_proto::session::{EventRecord, Seq, SessionId};
+use harness_proto::control::session::{EventRecord, Seq, SessionId};
 use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
 
 use crate::{Store, StoreError};

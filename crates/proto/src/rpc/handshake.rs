@@ -1,25 +1,27 @@
-//! The first exchange on every connection.
+//! The first exchange on every connection, the same for every service: the caller offers the
+//! protocol versions it speaks, the server picks one or says why it can't.
 
 use serde::{Deserialize, Serialize};
 
-use crate::{SUPPORTED_PROTOCOL_VERSIONS, VERSION};
+use crate::VERSION;
+use crate::rpc::Service;
 
-/// Sent by the client as its first frame.
+/// Sent by the caller as its first frame.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
-    /// Protocol versions the client supports.
+    /// Versions of the service's protocol the caller speaks.
     pub protocol_versions: Vec<u32>,
     pub client: ClientInfo,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientInfo {
-    /// What kind of client this is, e.g. "cli" or "tui".
+    /// What kind of caller this is, e.g. "cli", "tui" or "daemon".
     pub kind: String,
     pub version: String,
 }
 
-/// The daemon's reply to [`Hello`].
+/// The server's reply to [`Hello`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum HelloReply {
@@ -30,11 +32,11 @@ pub enum HelloReply {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Welcome {
     pub protocol_version: u32,
-    pub daemon: DaemonInfo,
+    pub server: ServerInfo,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DaemonInfo {
+pub struct ServerInfo {
     pub version: String,
     pub pid: u32,
 }
@@ -43,7 +45,7 @@ pub struct DaemonInfo {
 pub struct Rejected {
     pub reason: RejectReason,
     pub message: String,
-    /// The protocol versions the daemon supports, so the client can explain the mismatch.
+    /// The protocol versions the server speaks, so the caller can explain the mismatch.
     pub supported_protocol_versions: Vec<u32>,
 }
 
@@ -56,10 +58,10 @@ pub enum RejectReason {
 }
 
 impl Hello {
-    /// A hello offering everything this build supports.
-    pub fn new(kind: impl Into<String>) -> Self {
+    /// A hello offering every version of `S` this build speaks.
+    pub fn new<S: Service>(kind: impl Into<String>) -> Self {
         Self {
-            protocol_versions: SUPPORTED_PROTOCOL_VERSIONS.to_vec(),
+            protocol_versions: S::VERSIONS.to_vec(),
             client: ClientInfo {
                 kind: kind.into(),
                 version: VERSION.to_string(),
@@ -67,9 +69,9 @@ impl Hello {
         }
     }
 
-    /// The daemon's reply: the newest protocol version both sides support.
-    pub fn negotiate(&self, daemon: DaemonInfo) -> HelloReply {
-        let version = SUPPORTED_PROTOCOL_VERSIONS
+    /// The server's reply for service `S`: the newest version both sides speak.
+    pub fn negotiate<S: Service>(&self) -> HelloReply {
+        let version = S::VERSIONS
             .iter()
             .rev()
             .find(|v| self.protocol_versions.contains(v));
@@ -77,16 +79,20 @@ impl Hello {
             return HelloReply::Rejected(Rejected {
                 reason: RejectReason::NoCommonProtocolVersion,
                 message: format!(
-                    "client supports protocol versions {:?}, daemon supports {:?}",
-                    self.protocol_versions, SUPPORTED_PROTOCOL_VERSIONS
+                    "caller speaks protocol versions {:?}, server speaks {:?}",
+                    self.protocol_versions,
+                    S::VERSIONS
                 ),
-                supported_protocol_versions: SUPPORTED_PROTOCOL_VERSIONS.to_vec(),
+                supported_protocol_versions: S::VERSIONS.to_vec(),
             });
         };
 
         HelloReply::Welcome(Welcome {
             protocol_version,
-            daemon,
+            server: ServerInfo {
+                version: VERSION.to_string(),
+                pid: std::process::id(),
+            },
         })
     }
 }
@@ -95,40 +101,45 @@ impl Hello {
 mod tests {
     use super::*;
 
-    fn daemon() -> DaemonInfo {
-        DaemonInfo {
-            version: "0.0.0".into(),
-            pid: 1,
-        }
+    struct Test;
+
+    impl Service for Test {
+        const VERSIONS: &'static [u32] = &[1, 2];
     }
 
     #[test]
-    fn a_client_offering_a_newer_version_gets_one_the_daemon_speaks() {
-        let mut hello = Hello::new("test");
+    fn a_caller_offering_a_newer_version_gets_one_the_server_speaks() {
+        let mut hello = Hello::new::<Test>("test");
         hello.protocol_versions = vec![1, 99];
-        match hello.negotiate(daemon()) {
-            HelloReply::Welcome(w) => assert_eq!(w.protocol_version, 1),
-            other => panic!("unexpected {other:?}"),
-        }
+
+        let reply = hello.negotiate::<Test>();
+
+        let HelloReply::Welcome(welcome) = reply else {
+            panic!("unexpected {reply:?}");
+        };
+        assert_eq!(welcome.protocol_version, 1);
     }
 
     #[test]
-    fn a_client_with_no_common_version_learns_which_the_daemon_speaks() {
-        let mut hello = Hello::new("test");
+    fn a_caller_with_no_common_version_learns_which_the_server_speaks() {
+        let mut hello = Hello::new::<Test>("test");
         hello.protocol_versions = vec![999];
-        match hello.negotiate(daemon()) {
-            HelloReply::Rejected(r) => {
-                assert_eq!(r.reason, RejectReason::NoCommonProtocolVersion);
-                assert_eq!(r.supported_protocol_versions, SUPPORTED_PROTOCOL_VERSIONS);
-            }
-            other => panic!("unexpected {other:?}"),
-        }
+
+        let reply = hello.negotiate::<Test>();
+
+        let HelloReply::Rejected(rejected) = reply else {
+            panic!("unexpected {reply:?}");
+        };
+        assert_eq!(rejected.reason, RejectReason::NoCommonProtocolVersion);
+        assert_eq!(rejected.supported_protocol_versions, Test::VERSIONS);
     }
 
     #[test]
-    fn an_old_client_reads_a_newer_daemons_rejection() {
+    fn an_old_caller_reads_a_newer_servers_rejection() {
         let json = r#"{"result":"rejected","reason":"from_the_future","message":"x","supported_protocol_versions":[2]}"#;
+
         let reply: HelloReply = serde_json::from_str(json).unwrap();
+
         assert!(matches!(
             reply,
             HelloReply::Rejected(Rejected {

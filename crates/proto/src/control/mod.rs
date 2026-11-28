@@ -1,0 +1,156 @@
+//! The control service: what clients ask of the daemon. Each area holds its data next to the
+//! methods on it; the daemon's own methods are here.
+
+pub mod config;
+pub mod credential;
+pub mod session;
+
+use serde::{Deserialize, Serialize};
+
+use crate::rpc::{Done, Method, Service};
+
+/// The client ↔ daemon service.
+#[derive(Debug)]
+pub struct Control;
+
+impl Service for Control {
+    const VERSIONS: &'static [u32] = &[1];
+}
+
+/// The daemon's version, pid and uptime.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DaemonStatus {}
+
+impl Method for DaemonStatus {
+    type Service = Control;
+    const NAME: &'static str = "daemon.status";
+    type Output = Status;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    pub daemon_version: String,
+    pub protocol_version: u32,
+    pub pid: u32,
+    pub uptime_secs: u64,
+}
+
+/// Stops the daemon once the answer has gone out.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DaemonShutdown {}
+
+impl Method for DaemonShutdown {
+    type Service = Control;
+    const NAME: &'static str = "daemon.shutdown";
+    type Output = Done;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Debug;
+
+    use serde_json::json;
+    use uuid::Uuid;
+
+    use super::config::*;
+    use super::credential::*;
+    use super::session::*;
+    use super::*;
+    use crate::rpc::message::Request;
+
+    fn survives_the_wire<M: Method + Clone + PartialEq + Debug>(method: M) {
+        let request = Request::new(1, &method);
+
+        let wire: Request =
+            serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
+
+        assert_eq!(wire.method, M::NAME);
+        assert_eq!(wire.params::<M>().unwrap(), method);
+    }
+
+    #[test]
+    fn every_method_survives_the_wire() {
+        let session = Uuid::now_v7();
+        let path = || "/p".to_string();
+
+        survives_the_wire(DaemonStatus {});
+        survives_the_wire(DaemonShutdown {});
+        survives_the_wire(SessionCreate {
+            title: Some("t".into()),
+            working_dir: "/work".into(),
+        });
+        survives_the_wire(SessionList {
+            include_archived: true,
+        });
+        survives_the_wire(SessionRename {
+            session,
+            title: None,
+        });
+        survives_the_wire(SessionArchive { session });
+        survives_the_wire(SessionUnarchive { session });
+        survives_the_wire(SessionSubscribe {
+            session,
+            after_seq: 5,
+        });
+        survives_the_wire(SessionInterrupt { session });
+        survives_the_wire(InputSend {
+            session,
+            text: "hi".into(),
+            mode: SendMode::Now,
+        });
+        survives_the_wire(InputEdit {
+            session,
+            id: session,
+            text: "hello".into(),
+        });
+        survives_the_wire(InputSetMode {
+            session,
+            id: session,
+            mode: InputMode::Steer,
+        });
+        survives_the_wire(InputCancel {
+            session,
+            id: session,
+        });
+        survives_the_wire(PermissionAnswer {
+            session,
+            id: session,
+            answer: Answer::Deny {
+                message: Some("not now".into()),
+            },
+        });
+        survives_the_wire(ConfigResolve { path: path() });
+        survives_the_wire(ConfigSubscribe { path: path() });
+        survives_the_wire(ProjectAdd { path: path() });
+        survives_the_wire(ProjectRemove { path: path() });
+        survives_the_wire(ProjectList {});
+        survives_the_wire(WorkspaceAdd { path: path() });
+        survives_the_wire(WorkspaceRemove { path: path() });
+        survives_the_wire(WorkspaceList {});
+        survives_the_wire(CredentialAdd {
+            provider: "anthropic".into(),
+            label: Some("personal".into()),
+            secret: Secret::new("sk-x"),
+            verify: false,
+        });
+        survives_the_wire(CredentialList {});
+        survives_the_wire(CredentialRemove {
+            id: "anthropic-1a2b3c".into(),
+        });
+        survives_the_wire(CredentialSetDefault {
+            id: "anthropic-1a2b3c".into(),
+        });
+    }
+
+    /// A client that leaves out `verify` must not skip checking the key.
+    #[test]
+    fn credential_add_verifies_unless_asked_not_to() {
+        let request = Request {
+            id: 1,
+            method: CredentialAdd::NAME.into(),
+            params: json!({"provider": "anthropic", "secret": "sk-x"}),
+        };
+
+        assert!(request.params::<CredentialAdd>().unwrap().verify);
+    }
+}

@@ -7,8 +7,8 @@
 
 use std::collections::HashSet;
 
+use harness_proto::control::session::{AbortReason, InputMode, SessionEvent, TurnOutcome};
 use harness_proto::conversation::{Block, Message, Role, StopReason};
-use harness_proto::session::{AbortReason, InputMode, SessionEvent, TurnOutcome};
 
 /// Wraps a message the user sent while the agent was working.
 pub(crate) fn steer_text(text: &str) -> String {

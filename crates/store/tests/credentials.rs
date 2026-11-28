@@ -12,7 +12,7 @@ async fn add(
     store: &Store,
     provider: &str,
     label: &str,
-) -> harness_proto::credential::CredentialInfo {
+) -> harness_proto::control::credential::CredentialInfo {
     store
         .add_credential(provider.into(), Some(label.into()), "abcd".into())
         .await

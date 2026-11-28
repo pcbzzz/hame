@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use harness_proto::config::PermissionMode;
+use harness_proto::control::config::PermissionMode;
 
 use harness_shell::{Command, SearchPath, Shell};
 

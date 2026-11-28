@@ -10,6 +10,9 @@ use uuid::Uuid;
 
 use crate::conversation::{Block, StopReason, Usage};
 
+use crate::control::Control;
+use crate::rpc::{Done, Method, Streaming};
+
 pub type SessionId = Uuid;
 pub type EventId = Uuid;
 /// Position of an event within its session: 1, 2, 3, ... with no gaps.
@@ -64,7 +67,7 @@ pub enum GrantScope {
 /// A person's answer to a permission prompt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum PermissionAnswer {
+pub enum Answer {
     /// Run it. With `remember`, also allow these rules from now on, in that scope.
     Allow {
         #[serde(default)]
@@ -199,10 +202,7 @@ pub enum SessionEvent {
         suggestions: Vec<String>,
     },
     #[serde(rename = "permission.answered")]
-    PermissionAnswered {
-        id: PromptId,
-        answer: PermissionAnswer,
-    },
+    PermissionAnswered { id: PromptId, answer: Answer },
     /// An event type from a newer daemon that this build doesn't know.
     #[serde(other)]
     Unknown,
@@ -333,6 +333,193 @@ pub struct LiveBlock {
     pub delta_seq: u64,
 }
 
+/// Creates a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionCreate {
+    #[serde(default)]
+    pub title: Option<String>,
+    /// The folder the session works in. It must be in a project you've added.
+    pub working_dir: String,
+}
+
+impl Method for SessionCreate {
+    type Service = Control;
+    const NAME: &'static str = "session.create";
+    type Output = SessionInfo;
+}
+
+/// Lists sessions, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SessionList {
+    #[serde(default)]
+    pub include_archived: bool,
+}
+
+impl Method for SessionList {
+    type Service = Control;
+    const NAME: &'static str = "session.list";
+    type Output = Sessions;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sessions {
+    pub sessions: Vec<SessionInfo>,
+}
+
+/// Renames a session; `None` clears its title.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRename {
+    pub session: SessionId,
+    pub title: Option<String>,
+}
+
+impl Method for SessionRename {
+    type Service = Control;
+    const NAME: &'static str = "session.rename";
+    type Output = SessionInfo;
+}
+
+/// Archives a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionArchive {
+    pub session: SessionId,
+}
+
+impl Method for SessionArchive {
+    type Service = Control;
+    const NAME: &'static str = "session.archive";
+    type Output = SessionInfo;
+}
+
+/// Brings an archived session back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionUnarchive {
+    pub session: SessionId,
+}
+
+impl Method for SessionUnarchive {
+    type Service = Control;
+    const NAME: &'static str = "session.unarchive";
+    type Output = SessionInfo;
+}
+
+/// A session's events after a cursor: stored history, `CaughtUp`, then live events.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionSubscribe {
+    pub session: SessionId,
+    /// Send events after this `seq`; 0 means from the start.
+    #[serde(default)]
+    pub after_seq: Seq,
+}
+
+impl Method for SessionSubscribe {
+    type Service = Control;
+    const NAME: &'static str = "session.subscribe";
+    type Output = Done;
+}
+
+impl Streaming for SessionSubscribe {
+    type Item = SubscriptionItem;
+}
+
+/// Stops the running turn (stream and tools); the inbox is kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionInterrupt {
+    pub session: SessionId,
+}
+
+impl Method for SessionInterrupt {
+    type Service = Control;
+    const NAME: &'static str = "session.interrupt";
+    type Output = Done;
+}
+
+/// How a sent message is delivered (docs/architecture/agent-loop.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendMode {
+    /// After the agent fully stops, as a new turn.
+    Queue,
+    /// At the next safe point inside the current turn.
+    Steer,
+    /// Interrupt the running turn and deliver it immediately.
+    Now,
+}
+
+/// Adds a message to a session's inbox, or delivers it now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputSend {
+    pub session: SessionId,
+    pub text: String,
+    pub mode: SendMode,
+}
+
+impl Method for InputSend {
+    type Service = Control;
+    const NAME: &'static str = "input.send";
+    type Output = InputSent;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputSent {
+    pub id: InputId,
+}
+
+/// Changes a waiting message's text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputEdit {
+    pub session: SessionId,
+    pub id: InputId,
+    pub text: String,
+}
+
+impl Method for InputEdit {
+    type Service = Control;
+    const NAME: &'static str = "input.edit";
+    type Output = Done;
+}
+
+/// Switches a waiting message between queue and steer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputSetMode {
+    pub session: SessionId,
+    pub id: InputId,
+    pub mode: InputMode,
+}
+
+impl Method for InputSetMode {
+    type Service = Control;
+    const NAME: &'static str = "input.set_mode";
+    type Output = Done;
+}
+
+/// Removes a waiting message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputCancel {
+    pub session: SessionId,
+    pub id: InputId,
+}
+
+impl Method for InputCancel {
+    type Service = Control;
+    const NAME: &'static str = "input.cancel";
+    type Output = Done;
+}
+
+/// Allows or declines a tool call waiting for approval; the first answer wins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionAnswer {
+    pub session: SessionId,
+    pub id: PromptId,
+    pub answer: Answer,
+}
+
+impl Method for PermissionAnswer {
+    type Service = Control;
+    const NAME: &'static str = "permission.answer";
+    type Output = Done;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -405,7 +592,7 @@ mod tests {
             },
             SessionEvent::PermissionAnswered {
                 id: Uuid::nil(),
-                answer: PermissionAnswer::Allow {
+                answer: Answer::Allow {
                     remember: Some(Remember {
                         rules: vec!["Bash(cargo build *)".into()],
                         scope: GrantScope::Project,

@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use harness_llm::anthropic::{Anthropic, AnthropicConfig, ApiKey};
-use harness_proto::call::CredentialAddParams;
-use harness_proto::credential::{CredentialId, CredentialInfo, Secret};
-use harness_proto::message::{ErrorBody, ErrorCode};
+use harness_proto::control::credential::CredentialAdd;
+use harness_proto::control::credential::{CredentialId, CredentialInfo, Secret};
+use harness_proto::rpc::message::{ErrorBody, ErrorCode};
 use harness_store::Store;
 use tracing::{info, warn};
 
@@ -33,7 +33,7 @@ impl Credentials {
         }
     }
 
-    pub async fn add(&self, params: CredentialAddParams) -> Result<CredentialInfo, ErrorBody> {
+    pub async fn add(&self, params: CredentialAdd) -> Result<CredentialInfo, ErrorBody> {
         if !PROVIDERS.contains(&params.provider.as_str()) {
             return Err(ErrorBody::new(
                 ErrorCode::InvalidParams,

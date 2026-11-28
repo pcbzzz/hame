@@ -7,7 +7,7 @@ use std::io::Write;
 use std::process::{Output, Stdio};
 
 use common::{FakeHttp, Home};
-use harness_proto::credential::CredentialInfo;
+use harness_proto::control::credential::CredentialInfo;
 
 const KEY_A: &str = "sk-ant-test-key-A-1234WXYZ";
 const KEY_B: &str = "sk-ant-test-key-B-9999ABCD";

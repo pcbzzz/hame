@@ -1,18 +1,20 @@
 //! Serving the daemon: one connection at a time in practice, any number in principle.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
-use harness_proto::frame::{FrameError, FrameReader, FrameWriter};
-use harness_proto::supervisor::{Hello, HelloReply, Message, Request, SUPERVISOR_PROTOCOL_VERSION};
+use harness_proto::rpc::message::ErrorBody;
+use harness_proto::rpc::server::{Handler, Incoming, Items};
+use harness_proto::rpc::{Done, Method};
+use harness_proto::supervisor::{
+    Forget, List, ProcessInfo, Processes, Signal, Spawn, Supervisor, Watch,
+};
 use interprocess::local_socket::tokio::Stream;
-use tokio::sync::mpsc;
+use tokio::sync::broadcast::error::RecvError;
 use tracing::debug;
 
 use crate::process::Registry;
-
-const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Counts connected clients for the idle check; decrements when dropped.
 pub(crate) struct ConnectionGuard(Arc<AtomicUsize>);
@@ -30,109 +32,109 @@ impl Drop for ConnectionGuard {
     }
 }
 
+/// Serves one daemon, once the socket says it's this supervisor's own user.
 pub(crate) async fn serve(
     stream: Stream,
     registry: Arc<Registry>,
     owner_uid: Option<u32>,
     guard: ConnectionGuard,
 ) {
-    let _guard = guard;
     if !harness_platform::socket::peer_allowed(&stream, owner_uid) {
         return;
     }
-    let (reader, writer) = tokio::io::split(stream);
-    let (mut reader, mut writer) = (FrameReader::new(reader), FrameWriter::new(writer));
-    let hello: Hello = match tokio::time::timeout(HELLO_TIMEOUT, reader.read()).await {
-        Ok(Ok(hello)) => hello,
-        _ => return,
-    };
-    let reply = if hello.protocol_version == SUPERVISOR_PROTOCOL_VERSION {
-        HelloReply::Welcome {
-            protocol_version: SUPERVISOR_PROTOCOL_VERSION,
-            supervisor_version: harness_proto::VERSION.to_string(),
-            pid: std::process::id(),
-        }
-    } else {
-        HelloReply::Rejected {
-            message: format!(
-                "client speaks supervisor protocol {}, this supervisor speaks {SUPERVISOR_PROTOCOL_VERSION}",
-                hello.protocol_version
-            ),
-            protocol_version: SUPERVISOR_PROTOCOL_VERSION,
-        }
-    };
-    let welcomed = matches!(reply, HelloReply::Welcome { .. });
-    if writer.write(&reply).await.is_err() || !welcomed {
-        return;
-    }
 
-    let (out, mut out_rx) = mpsc::channel::<Message>(256);
-    let writer_task = tokio::spawn(async move {
-        while let Some(message) = out_rx.recv().await {
-            if writer.write(&message).await.is_err() {
-                break;
-            }
-        }
-    });
-    let mut exits = registry.subscribe();
-    let exit_out = out.clone();
-    let exit_task = tokio::spawn(async move {
-        loop {
-            match exits.recv().await {
-                Ok(info) => {
-                    if exit_out.send(Message::Exited { info }).await.is_err() {
-                        break;
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                    // The client can re-list to catch up; exits are also on disk.
-                    debug!(skipped, "client fell behind on exit events");
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    });
-
-    serve_requests(&mut reader, &registry, out).await;
-    exit_task.abort();
-    let _ = writer_task.await;
+    Arc::new(SupervisorHandler {
+        registry,
+        _guard: guard,
+    })
+    .serve(stream)
+    .await;
 }
 
-/// Answers requests until the client goes away.
-async fn serve_requests(
-    reader: &mut FrameReader<tokio::io::ReadHalf<Stream>>,
-    registry: &Arc<Registry>,
-    out: mpsc::Sender<Message>,
-) {
-    loop {
-        let request: Request = match reader.read().await {
-            Ok(request) => request,
-            Err(FrameError::Closed) => break,
-            Err(e) => {
-                debug!(error = %e, "dropping supervisor connection after unreadable frame");
-                break;
+/// Answers one daemon's supervisor calls; counts as connected while it lives.
+struct SupervisorHandler {
+    registry: Arc<Registry>,
+    _guard: ConnectionGuard,
+}
+
+impl Handler for SupervisorHandler {
+    type Service = Supervisor;
+
+    async fn handle(&self, call: Incoming) {
+        let registry = &self.registry;
+
+        match call.method() {
+            Spawn::NAME => call.run(async |p: Spawn| registry.spawn(p).await).await,
+            List::NAME => {
+                call.run(async |_: List| {
+                    Ok(Processes {
+                        processes: registry.list(),
+                    })
+                })
+                .await;
             }
-        };
-        let reply = match request {
-            Request::Spawn { req, spec } => match registry.spawn(spec).await {
-                Ok(info) => Message::Spawned { req, info },
-                Err(error) => Message::Failed { req, error },
-            },
-            Request::List { req } => Message::Processes {
-                req,
-                processes: registry.list(),
-            },
-            Request::Signal { req, id, signal } => match registry.signal(&id, signal) {
-                Ok(()) => Message::Done { req },
-                Err(error) => Message::Failed { req, error },
-            },
-            Request::Forget { req, id } => match registry.forget(&id) {
-                Ok(()) => Message::Done { req },
-                Err(error) => Message::Failed { req, error },
-            },
-        };
-        if out.send(reply).await.is_err() {
-            break;
+            Signal::NAME => {
+                call.run(async |p: Signal| {
+                    registry.signal(&p.id, p.signal)?;
+                    Ok(Done {})
+                })
+                .await;
+            }
+            Forget::NAME => {
+                call.run(async |p: Forget| {
+                    registry.forget(&p.id)?;
+                    Ok(Done {})
+                })
+                .await;
+            }
+            Watch::NAME => {
+                call.run_stream(async |_: Watch, items| self.watch(items).await)
+                    .await;
+            }
+            _ => call.unknown().await,
+        }
+    }
+}
+
+impl SupervisorHandler {
+    /// Every command that has ended and isn't forgotten, then each one as it ends, until
+    /// cancelled.
+    async fn watch(&self, mut items: Items<ProcessInfo>) -> Result<Done, ErrorBody> {
+        // Listen before listing, so an exit in between is caught by one or the other.
+        let mut exits = self.registry.subscribe();
+        let ended: Vec<ProcessInfo> = self
+            .registry
+            .list()
+            .into_iter()
+            .filter(ProcessInfo::ended)
+            .collect();
+        let mut already_sent: HashSet<String> = HashSet::new();
+        for info in ended {
+            already_sent.insert(info.id.clone());
+            if !items.send(&info).await {
+                return Ok(Done {});
+            }
+        }
+
+        loop {
+            let info = tokio::select! {
+                error = items.cancelled() => return Err(error),
+                exit = exits.recv() => match exit {
+                    Ok(info) => info,
+                    Err(RecvError::Lagged(skipped)) => {
+                        // The daemon can re-list to catch up; exits are also on disk.
+                        debug!(skipped, "a watcher fell behind on exits");
+                        continue;
+                    }
+                    Err(RecvError::Closed) => return Ok(Done {}),
+                },
+            };
+            if already_sent.remove(&info.id) {
+                continue;
+            }
+            if !items.send(&info).await {
+                return Ok(Done {});
+            }
         }
     }
 }

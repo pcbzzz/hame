@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::control::Control;
+use crate::rpc::{Done, Method, Streaming};
+
 /// Permission modes, ordered from strictest to loosest (D38).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -117,6 +120,112 @@ pub struct ProjectInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceInfo {
     pub path: String,
+}
+
+/// The settings that apply in a folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigResolve {
+    pub path: String,
+}
+
+impl Method for ConfigResolve {
+    type Service = Control;
+    const NAME: &'static str = "config.resolve";
+    type Output = Resolution;
+}
+
+/// The settings that apply in a folder, then again whenever its config changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigSubscribe {
+    pub path: String,
+}
+
+impl Method for ConfigSubscribe {
+    type Service = Control;
+    const NAME: &'static str = "config.subscribe";
+    type Output = Done;
+}
+
+impl Streaming for ConfigSubscribe {
+    type Item = Resolution;
+}
+
+/// Adds (and so trusts) a project folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectAdd {
+    pub path: String,
+}
+
+impl Method for ProjectAdd {
+    type Service = Control;
+    const NAME: &'static str = "project.add";
+    type Output = ProjectInfo;
+}
+
+/// Stops trusting a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectRemove {
+    pub path: String,
+}
+
+impl Method for ProjectRemove {
+    type Service = Control;
+    const NAME: &'static str = "project.remove";
+    type Output = ProjectInfo;
+}
+
+/// The projects you've added.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProjectList {}
+
+impl Method for ProjectList {
+    type Service = Control;
+    const NAME: &'static str = "project.list";
+    type Output = Projects;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Projects {
+    pub projects: Vec<ProjectInfo>,
+}
+
+/// Registers a workspace in the global config; answers with the workspaces now listed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceAdd {
+    pub path: String,
+}
+
+impl Method for WorkspaceAdd {
+    type Service = Control;
+    const NAME: &'static str = "workspace.add";
+    type Output = Workspaces;
+}
+
+/// Removes a workspace from the global config; answers with the workspaces left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceRemove {
+    pub path: String,
+}
+
+impl Method for WorkspaceRemove {
+    type Service = Control;
+    const NAME: &'static str = "workspace.remove";
+    type Output = Workspaces;
+}
+
+/// The registered workspaces.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct WorkspaceList {}
+
+impl Method for WorkspaceList {
+    type Service = Control;
+    const NAME: &'static str = "workspace.list";
+    type Output = Workspaces;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Workspaces {
+    pub workspaces: Vec<WorkspaceInfo>,
 }
 
 #[cfg(test)]
