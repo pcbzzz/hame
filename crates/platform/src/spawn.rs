@@ -1,6 +1,5 @@
-//! Starting background processes (the daemon, the supervisor) detached from the caller.
+//! Starting the daemon in the background, detached from whoever started it.
 
-use std::ffi::OsStr;
 use std::fs::OpenOptions;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -8,28 +7,21 @@ use std::process::{Command, Stdio};
 use crate::fs::PrivatePath;
 use crate::paths::Paths;
 
-/// Starts `program args` detached from the caller: in a session of its own with no
-/// controlling terminal, working in the data folder, stdout and stderr appended to `log`.
-/// It inherits the caller's environment, so it works out the same folders. Returns its pid.
-pub fn spawn_detached<I, S>(
-    program: &Path,
-    args: I,
-    paths: &Paths,
-    log: &Path,
-) -> std::io::Result<u32>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
+/// Starts `program daemon` detached from the caller: in a session of its own with no
+/// controlling terminal, working in the data folder, stdout and stderr appended to the
+/// daemon log. It inherits the caller's environment, so it works out the same folders.
+/// Returns its pid.
+pub fn start_daemon(program: &Path, paths: &Paths) -> std::io::Result<u32> {
+    let log = paths.daemon_log();
     if let Some(dir) = log.parent() {
         dir.create_private_dir()?;
     }
     paths.data.create_private_dir()?;
-    let log = OpenOptions::new().create(true).append(true).open(log)?;
+    let log = OpenOptions::new().create(true).append(true).open(&log)?;
 
     let mut command = Command::new(program);
     command
-        .args(args)
+        .arg("daemon")
         .current_dir(&paths.data)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
