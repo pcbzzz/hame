@@ -175,7 +175,7 @@ enum Responded {
 
 pub(crate) struct Runner {
     pub session: SessionId,
-    pub store: Store,
+    pub store: Arc<Store>,
     pub models: Arc<dyn ModelSource>,
     pub tools: Tools,
     pub live: Arc<Live>,
@@ -192,11 +192,12 @@ impl Runner {
     /// Runs turns while there are messages to deliver. Returns when the inbox is empty, or
     /// after an interrupted or failed turn (waiting messages then wait for the next send).
     pub(crate) async fn drain(&mut self) {
+        let session = self.session;
         loop {
             self.seen_wakes = self.control.wakes();
             let next = match self.control.take_now() {
                 Some(id) => Some(id),
-                None => match self.store.inbox(self.session).await {
+                None => match self.store.read(move |r| r.inbox(session)).await {
                     Ok(inbox) => inbox.first().map(|item| item.id),
                     Err(e) => {
                         warn!(session = %self.session, error = %e, "can't read the inbox");
@@ -224,10 +225,11 @@ impl Runner {
     }
 
     async fn turn(&mut self, first: InputId) -> Result<End, StoreError> {
+        let session = self.session;
         let since = *self.control.interrupt.borrow();
         let working_dir = self
             .store
-            .session(self.session)
+            .read(move |r| r.session(session))
             .await?
             .map(|s| s.working_dir)
             .unwrap_or_default();
@@ -236,7 +238,7 @@ impl Runner {
             Ok(c) => (c.model.clone(), c.reasoning.clone()),
             Err(_) => (String::new(), None),
         };
-        match self.store.deliver(self.session, first).await {
+        match self.store.write(move |w| w.deliver(session, first)).await {
             Ok(_) => {}
             // Cancelled meanwhile: nothing to do for it.
             Err(StoreError::InputNotWaiting(_)) => return Ok(End::Done),
@@ -734,12 +736,13 @@ The first                  2 KB:
 
     /// Delivers every waiting steer, in order. Returns how many were delivered.
     async fn deliver_steers(&self) -> Result<usize, StoreError> {
+        let session = self.session;
         let mut delivered = 0;
-        for item in self.store.inbox(self.session).await? {
+        for item in self.store.read(move |r| r.inbox(session)).await? {
             if item.mode != InputMode::Steer {
                 continue;
             }
-            match self.store.deliver(self.session, item.id).await {
+            match self.store.write(move |w| w.deliver(session, item.id)).await {
                 Ok(_) => delivered += 1,
                 Err(StoreError::InputNotWaiting(_)) => {}
                 Err(e) => return Err(e),
@@ -781,7 +784,8 @@ The first                  2 KB:
 
     /// Appends an event and returns its `seq`.
     async fn append(&self, event: SessionEvent) -> Result<u64, StoreError> {
-        let written = self.store.append(self.session, event).await?;
+        let session = self.session;
+        let written = self.store.write(move |w| w.append(session, event)).await?;
         Ok(written.record.map_or(written.session.last_seq, |r| r.seq))
     }
 
@@ -792,14 +796,16 @@ The first                  2 KB:
 
 /// Every stored event of a session, oldest first.
 pub(crate) async fn all_events(
-    store: &Store,
+    store: &Arc<Store>,
     session: SessionId,
 ) -> Result<Vec<EventRecord>, StoreError> {
     const PAGE: usize = 1000;
     let mut events = Vec::new();
     loop {
         let after = events.last().map_or(0, |r: &EventRecord| r.seq);
-        let page = store.events_after(session, after, PAGE).await?;
+        let page = store
+            .read(move |r| r.events_after(session, after, PAGE))
+            .await?;
         let done = page.len() < PAGE;
         events.extend(page);
         if done {

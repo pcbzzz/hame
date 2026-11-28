@@ -59,7 +59,7 @@ pub(crate) fn decide_access(tool: &str, access: &Access, ctx: &Context) -> Decis
 /// The real gate: rules and mode from config, grants from the store.
 pub(crate) struct ConfiguredGate {
     pub config: Arc<ConfigService>,
-    pub store: Store,
+    pub store: Arc<Store>,
     pub paths: Paths,
     pub home: PathBuf,
     /// The login shell commands run in.
@@ -133,7 +133,7 @@ impl Gate for ConfiguredGate {
                 .flatten()
                 .map(|p| p.display().to_string())
                 .collect();
-            match self.store.grants(session, folders).await {
+            match self.store.read(move |r| r.grants(session, &folders)).await {
                 Ok(grants) => {
                     for grant in grants {
                         let root = match grant.scope {
@@ -205,9 +205,9 @@ impl Gate for ConfiguredGate {
                     key: key.clone(),
                     rule: rule.clone(),
                 })
-                .collect();
+                .collect::<Vec<_>>();
             self.store
-                .add_grants(grants)
+                .write(move |w| w.add_grants(&grants))
                 .await
                 .map_err(|e| e.to_string())
         })
@@ -234,7 +234,7 @@ mod tests {
         _dir: tempfile::TempDir,
         root: PathBuf,
         paths: Paths,
-        store: Store,
+        store: Arc<Store>,
         gate: ConfiguredGate,
     }
 
@@ -358,6 +358,13 @@ mod tests {
             scope: GrantScope::Workspace,
         };
         assert!(env.gate.remember(s2, &app, &workspace).await.is_err());
-        assert_eq!(env.store.grants(s2, vec![app]).await.unwrap().len(), 1);
+        assert_eq!(
+            env.store
+                .read(move |r| r.grants(s2, &[app]))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }

@@ -80,7 +80,7 @@ pub(crate) struct Shared {
     pub shutdown: watch::Sender<bool>,
     /// The OS user allowed to connect. `None` where peer credentials aren't checked.
     pub owner_uid: Option<u32>,
-    pub store: Store,
+    pub store: Arc<Store>,
     pub credentials: Arc<credentials::Credentials>,
     pub config: Arc<config::ConfigService>,
     pub agents: Arc<agent::Agents>,

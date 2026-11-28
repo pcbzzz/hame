@@ -29,7 +29,7 @@ pub enum Item {
 
 #[derive(Debug)]
 pub struct Subscription {
-    store: Store,
+    store: Arc<Store>,
     session: SessionId,
     /// The `seq` of the newest event queued for delivery.
     last: Seq,
@@ -56,7 +56,7 @@ enum Drain {
 
 impl Subscription {
     pub(crate) fn new(
-        store: Store,
+        store: Arc<Store>,
         session: SessionId,
         after: Seq,
         live: broadcast::Receiver<Arc<EventRecord>>,
@@ -79,9 +79,10 @@ impl Subscription {
             }
             match self.mode {
                 Mode::CatchingUp | Mode::Refilling => {
+                    let (session, after, limit) = (self.session, self.last, self.store.page_size());
                     let page = self
                         .store
-                        .events_after(self.session, self.last, self.store.page_size())
+                        .read(move |r| r.events_after(session, after, limit))
                         .await?;
                     if !page.is_empty() {
                         for record in page {

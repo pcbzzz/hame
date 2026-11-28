@@ -9,13 +9,13 @@ async fn grants_apply_by_session_project_and_workspace() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("hame.db")).unwrap();
     let a = store
-        .create_session(None, "/work".into())
+        .write(move |w| w.create_session(None, "/work".into()))
         .await
         .unwrap()
         .session
         .id;
     let b = store
-        .create_session(None, "/work".into())
+        .write(move |w| w.create_session(None, "/work".into()))
         .await
         .unwrap()
         .session
@@ -26,32 +26,38 @@ async fn grants_apply_by_session_project_and_workspace() {
         rule: rule.into(),
     };
     store
-        .add_grants(vec![
-            grant(GrantScope::Session, &a.to_string(), "Bash(make *)"),
-            grant(GrantScope::Project, "/w/app", "Bash(cargo test *)"),
-            grant(GrantScope::Workspace, "/w", "Edit(/docs/**)"),
-            grant(GrantScope::Project, "/w/other", "Bash(rm *)"),
-        ])
+        .write(move |w| {
+            w.add_grants(&[
+                grant(GrantScope::Session, &a.to_string(), "Bash(make *)"),
+                grant(GrantScope::Project, "/w/app", "Bash(cargo test *)"),
+                grant(GrantScope::Workspace, "/w", "Edit(/docs/**)"),
+                grant(GrantScope::Project, "/w/other", "Bash(rm *)"),
+            ])
+        })
         .await
         .unwrap();
     // Adding one again changes nothing.
     store
-        .add_grants(vec![grant(
-            GrantScope::Project,
-            "/w/app",
-            "Bash(cargo test *)",
-        )])
+        .write(move |w| w.add_grants(&[grant(GrantScope::Project, "/w/app", "Bash(cargo test *)")]))
         .await
         .unwrap();
 
     let folders = vec!["/w/app".to_string(), "/w".to_string()];
     let rules = |grants: Vec<Grant>| grants.into_iter().map(|g| g.rule).collect::<Vec<_>>();
     assert_eq!(
-        rules(store.grants(a, folders.clone()).await.unwrap()),
+        rules(
+            store
+                .read({
+                    let folders = folders.clone();
+                    move |r| r.grants(a, &folders)
+                })
+                .await
+                .unwrap()
+        ),
         ["Bash(make *)", "Bash(cargo test *)", "Edit(/docs/**)"]
     );
     assert_eq!(
-        rules(store.grants(b, folders).await.unwrap()),
+        rules(store.read(move |r| r.grants(b, &folders)).await.unwrap()),
         ["Bash(cargo test *)", "Edit(/docs/**)"]
     );
 }
@@ -61,46 +67,59 @@ async fn prompts_set_the_waiting_state() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("hame.db")).unwrap();
     let s = store
-        .create_session(None, "/work".into())
+        .write(move |w| w.create_session(None, "/work".into()))
         .await
         .unwrap()
         .session
         .id;
-    let state = || async { store.session(s).await.unwrap().unwrap().state };
+    let state = || async {
+        store
+            .read(move |r| r.session(s))
+            .await
+            .unwrap()
+            .unwrap()
+            .state
+    };
     store
-        .append(
-            s,
-            SessionEvent::TurnStarted {
-                model: "m".into(),
-                reasoning: None,
-            },
-        )
+        .write(move |w| {
+            w.append(
+                s,
+                SessionEvent::TurnStarted {
+                    model: "m".into(),
+                    reasoning: None,
+                },
+            )
+        })
         .await
         .unwrap();
     let id = Uuid::now_v7();
     store
-        .append(
-            s,
-            SessionEvent::PermissionRequested {
-                id,
-                tool_use_id: "t".into(),
-                tool: "Bash".into(),
-                detail: "make".into(),
-                reason: "run `make`".into(),
-                suggestions: vec![],
-            },
-        )
+        .write(move |w| {
+            w.append(
+                s,
+                SessionEvent::PermissionRequested {
+                    id,
+                    tool_use_id: "t".into(),
+                    tool: "Bash".into(),
+                    detail: "make".into(),
+                    reason: "run `make`".into(),
+                    suggestions: vec![],
+                },
+            )
+        })
         .await
         .unwrap();
     assert_eq!(state().await, SessionState::WaitingForApproval);
     store
-        .append(
-            s,
-            SessionEvent::PermissionAnswered {
-                id,
-                answer: Answer::Deny { message: None },
-            },
-        )
+        .write(move |w| {
+            w.append(
+                s,
+                SessionEvent::PermissionAnswered {
+                    id,
+                    answer: Answer::Deny { message: None },
+                },
+            )
+        })
         .await
         .unwrap();
     assert_eq!(state().await, SessionState::Running);

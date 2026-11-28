@@ -1,6 +1,8 @@
 //! Store behavior: sequencing, persistence, migrations, the derived sessions table, and
 //! gapless subscriptions under concurrency.
 
+use std::sync::Arc;
+
 use std::time::Duration;
 
 use hame_proto::control::session::{Seq, SessionEvent, SessionId, SessionInfo};
@@ -18,9 +20,9 @@ fn rename(title: &str) -> SessionEvent {
     }
 }
 
-async fn new_session(store: &Store) -> SessionId {
+async fn new_session(store: &Arc<Store>) -> SessionId {
     store
-        .create_session(Some("test".into()), "/work".into())
+        .write(move |w| w.create_session(Some("test".into()), "/work".into()))
         .await
         .unwrap()
         .session
@@ -84,18 +86,24 @@ async fn sessions_list_newest_first_and_hide_archived_ones() {
     let (_dir, path) = temp_db();
     let store = Store::open(&path).unwrap();
 
-    let created = store.create_session(None, "/a".into()).await.unwrap();
+    let created = store
+        .write(move |w| w.create_session(None, "/a".into()))
+        .await
+        .unwrap();
     assert_eq!(created.session.last_seq, 1);
     assert_eq!(created.record.as_ref().unwrap().seq, 1);
 
     let id = created.session.id;
-    let renamed = store.append(id, rename("named")).await.unwrap();
+    let renamed = store
+        .write(move |w| w.append(id, rename("named")))
+        .await
+        .unwrap();
     assert_eq!(renamed.session.title.as_deref(), Some("named"));
     assert_eq!(renamed.session.last_seq, 2);
 
     let second = new_session(&store).await;
     let listed: Vec<_> = store
-        .list_sessions(false)
+        .read(move |r| r.sessions(false))
         .await
         .unwrap()
         .iter()
@@ -103,16 +111,22 @@ async fn sessions_list_newest_first_and_hide_archived_ones() {
         .collect();
     assert_eq!(listed, vec![second, id], "newest first");
 
-    store.append(id, SessionEvent::Archived).await.unwrap();
+    store
+        .write(move |w| w.append(id, SessionEvent::Archived))
+        .await
+        .unwrap();
     let active: Vec<_> = store
-        .list_sessions(false)
+        .read(move |r| r.sessions(false))
         .await
         .unwrap()
         .iter()
         .map(|s| s.id)
         .collect();
     assert_eq!(active, vec![second]);
-    assert_eq!(store.list_sessions(true).await.unwrap().len(), 2);
+    assert_eq!(
+        store.read(move |r| r.sessions(true)).await.unwrap().len(),
+        2
+    );
 }
 
 #[tokio::test]
@@ -123,18 +137,21 @@ async fn archiving_twice_appends_nothing() {
 
     assert!(
         store
-            .append(id, SessionEvent::Archived)
+            .write(move |w| w.append(id, SessionEvent::Archived))
             .await
             .unwrap()
             .record
             .is_some()
     );
-    let again = store.append(id, SessionEvent::Archived).await.unwrap();
+    let again = store
+        .write(move |w| w.append(id, SessionEvent::Archived))
+        .await
+        .unwrap();
     assert!(again.record.is_none());
     assert_eq!(again.session.last_seq, 2);
     assert!(
         store
-            .append(id, SessionEvent::Unarchived)
+            .write(move |w| w.append(id, SessionEvent::Unarchived))
             .await
             .unwrap()
             .record
@@ -142,7 +159,7 @@ async fn archiving_twice_appends_nothing() {
     );
     assert!(
         store
-            .append(id, SessionEvent::Unarchived)
+            .write(move |w| w.append(id, SessionEvent::Unarchived))
             .await
             .unwrap()
             .record
@@ -161,16 +178,18 @@ async fn events_only_the_store_writes_are_refused() {
         working_dir: "/work".into(),
     };
     assert!(matches!(
-        store.append(id, created_again).await,
+        store.write(move |w| w.append(id, created_again)).await,
         Err(StoreError::InvalidEvent(_))
     ));
     assert!(matches!(
-        store.append(id, SessionEvent::Unknown).await,
+        store
+            .write(move |w| w.append(id, SessionEvent::Unknown))
+            .await,
         Err(StoreError::InvalidEvent(_))
     ));
     let missing = uuid::Uuid::now_v7();
     assert!(matches!(
-        store.append(missing, rename("x")).await,
+        store.write(move |w| w.append(missing, rename("x"))).await,
         Err(StoreError::NotFound(m)) if m == missing
     ));
     assert!(matches!(
@@ -178,10 +197,43 @@ async fn events_only_the_store_writes_are_refused() {
         Err(StoreError::NotFound(_))
     ));
     assert_eq!(
-        store.session(id).await.unwrap().unwrap().last_seq,
+        store
+            .read(move |r| r.session(id))
+            .await
+            .unwrap()
+            .unwrap()
+            .last_seq,
         1,
         "failed appends leave no trace"
     );
+}
+
+/// A write that fails partway keeps none of its changes and broadcasts none of its events,
+/// so the next write takes the `seq` it would have used.
+#[tokio::test]
+async fn a_failed_write_keeps_and_broadcasts_none_of_its_events() {
+    let (_dir, path) = temp_db();
+    let store = Store::open(&path).unwrap();
+    let id = new_session(&store).await;
+    let mut sub = store.subscribe(id, 0).await.unwrap();
+    assert_eq!(catch_up(&mut sub).await, (vec![1], 1));
+
+    let failed = store
+        .write(move |w| {
+            w.append(id, rename("lost"))?;
+            w.append(id, SessionEvent::Unknown)
+        })
+        .await;
+    store
+        .write(move |w| w.append(id, rename("kept")))
+        .await
+        .unwrap();
+
+    assert!(matches!(failed, Err(StoreError::InvalidEvent(_))));
+    match next(&mut sub).await {
+        Item::Event(record) => assert_eq!((record.seq, &record.event), (2, &rename("kept"))),
+        other => panic!("expected the kept event, got {other:?}"),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -195,7 +247,10 @@ async fn concurrent_appends_get_gapless_seqs() {
             let store = store.clone();
             tokio::spawn(async move {
                 for i in 0..50 {
-                    store.append(id, rename(&format!("{t}-{i}"))).await.unwrap();
+                    store
+                        .write(move |w| w.append(id, rename(&format!("{t}-{i}"))))
+                        .await
+                        .unwrap();
                 }
             })
         })
@@ -204,10 +259,21 @@ async fn concurrent_appends_get_gapless_seqs() {
         task.await.unwrap();
     }
 
-    let events = store.events_after(id, 0, 10_000).await.unwrap();
+    let events = store
+        .read(move |r| r.events_after(id, 0, 10_000))
+        .await
+        .unwrap();
     let seqs: Vec<Seq> = events.iter().map(|e| e.seq).collect();
     assert_eq!(seqs, (1..=1001).collect::<Vec<_>>());
-    assert_eq!(store.session(id).await.unwrap().unwrap().last_seq, 1001);
+    assert_eq!(
+        store
+            .read(move |r| r.session(id))
+            .await
+            .unwrap()
+            .unwrap()
+            .last_seq,
+        1001
+    );
 }
 
 #[tokio::test]
@@ -216,17 +282,26 @@ async fn events_after_pages_in_order() {
     let store = Store::open(&path).unwrap();
     let id = new_session(&store).await;
     for i in 0..9 {
-        store.append(id, rename(&i.to_string())).await.unwrap();
+        store
+            .write(move |w| w.append(id, rename(&i.to_string())))
+            .await
+            .unwrap();
     }
     let page: Vec<Seq> = store
-        .events_after(id, 3, 4)
+        .read(move |r| r.events_after(id, 3, 4))
         .await
         .unwrap()
         .iter()
         .map(|e| e.seq)
         .collect();
     assert_eq!(page, vec![4, 5, 6, 7]);
-    assert!(store.events_after(id, 10, 4).await.unwrap().is_empty());
+    assert!(
+        store
+            .read(move |r| r.events_after(id, 10, 4))
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -234,16 +309,28 @@ async fn sessions_table_matches_the_events() {
     let (_dir, path) = temp_db();
     let store = Store::open(&path).unwrap();
     let id = new_session(&store).await;
-    store.append(id, rename("one")).await.unwrap();
-    store.append(id, SessionEvent::Archived).await.unwrap();
     store
-        .append(id, SessionEvent::Renamed { title: None })
+        .write(move |w| w.append(id, rename("one")))
         .await
         .unwrap();
-    store.append(id, SessionEvent::Unarchived).await.unwrap();
+    store
+        .write(move |w| w.append(id, SessionEvent::Archived))
+        .await
+        .unwrap();
+    store
+        .write(move |w| w.append(id, SessionEvent::Renamed { title: None }))
+        .await
+        .unwrap();
+    store
+        .write(move |w| w.append(id, SessionEvent::Unarchived))
+        .await
+        .unwrap();
 
-    let events = store.events_after(id, 0, 100).await.unwrap();
-    let info = store.session(id).await.unwrap().unwrap();
+    let events = store
+        .read(move |r| r.events_after(id, 0, 100))
+        .await
+        .unwrap();
+    let info = store.read(move |r| r.session(id)).await.unwrap().unwrap();
     assert_eq!(projection(&info), fold(&events));
 }
 
@@ -253,16 +340,30 @@ async fn data_persists_across_reopen_and_migrations_rerun_safely() {
     let id = {
         let store = Store::open(&path).unwrap();
         let id = new_session(&store).await;
-        store.append(id, rename("kept")).await.unwrap();
+        store
+            .write(move |w| w.append(id, rename("kept")))
+            .await
+            .unwrap();
         id
     };
     // Reopening runs migrations again; they must be a no-op on an up-to-date database.
     let store = Store::open(&path).unwrap();
-    let info = store.session(id).await.unwrap().unwrap();
+    let info = store.read(move |r| r.session(id)).await.unwrap().unwrap();
     assert_eq!(info.title.as_deref(), Some("kept"));
     assert_eq!(info.last_seq, 2);
-    store.append(id, rename("more")).await.unwrap();
-    assert_eq!(store.session(id).await.unwrap().unwrap().last_seq, 3);
+    store
+        .write(move |w| w.append(id, rename("more")))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .read(move |r| r.session(id))
+            .await
+            .unwrap()
+            .unwrap()
+            .last_seq,
+        3
+    );
 
     let conn = rusqlite::Connection::open(&path).unwrap();
     let version: u32 = conn
@@ -294,13 +395,22 @@ async fn a_subscriber_gets_history_then_live_events() {
     let (_dir, path) = temp_db();
     let store = Store::open(&path).unwrap();
     let id = new_session(&store).await;
-    store.append(id, rename("a")).await.unwrap();
-    store.append(id, rename("b")).await.unwrap();
+    store
+        .write(move |w| w.append(id, rename("a")))
+        .await
+        .unwrap();
+    store
+        .write(move |w| w.append(id, rename("b")))
+        .await
+        .unwrap();
 
     let mut sub = store.subscribe(id, 0).await.unwrap();
     assert_eq!(catch_up(&mut sub).await, (vec![1, 2, 3], 3));
 
-    store.append(id, rename("live")).await.unwrap();
+    store
+        .write(move |w| w.append(id, rename("live")))
+        .await
+        .unwrap();
     match next(&mut sub).await {
         Item::Event(record) => {
             assert_eq!(record.seq, 4);
@@ -323,8 +433,14 @@ async fn a_subscriber_only_sees_its_own_session() {
     let mut sub = store.subscribe(a, 0).await.unwrap();
     assert_eq!(catch_up(&mut sub).await, (vec![1], 1));
 
-    store.append(b, rename("other")).await.unwrap();
-    store.append(a, rename("mine")).await.unwrap();
+    store
+        .write(move |w| w.append(b, rename("other")))
+        .await
+        .unwrap();
+    store
+        .write(move |w| w.append(a, rename("mine")))
+        .await
+        .unwrap();
     match next(&mut sub).await {
         Item::Event(record) => assert_eq!((record.session, record.seq), (a, 2)),
         other => panic!("unexpected {other:?}"),
@@ -352,7 +468,10 @@ async fn a_subscriber_never_misses_or_repeats_an_event_while_writing() {
         let store = store.clone();
         tokio::spawn(async move {
             for i in 2..=TOTAL {
-                store.append(id, rename(&i.to_string())).await.unwrap();
+                store
+                    .write(move |w| w.append(id, rename(&i.to_string())))
+                    .await
+                    .unwrap();
             }
         })
     };
@@ -409,7 +528,10 @@ async fn lagging_subscriber_recovers_without_gaps() {
 
     // Write far more than the broadcast buffer holds while the subscriber isn't reading.
     for i in 0..50 {
-        store.append(id, rename(&i.to_string())).await.unwrap();
+        store
+            .write(move |w| w.append(id, rename(&i.to_string())))
+            .await
+            .unwrap();
     }
     for expected in 2..=51 {
         match next(&mut sub).await {
@@ -419,6 +541,9 @@ async fn lagging_subscriber_recovers_without_gaps() {
     }
 
     // And it's live again afterwards.
-    store.append(id, rename("after")).await.unwrap();
+    store
+        .write(move |w| w.append(id, rename("after")))
+        .await
+        .unwrap();
     assert!(matches!(next(&mut sub).await, Item::Event(r) if r.seq == 52));
 }

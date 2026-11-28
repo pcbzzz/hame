@@ -83,7 +83,7 @@ impl Handler for ControlHandler {
             SessionCreate::NAME => call.run(async |p| self.create_session(p).await).await,
             SessionList::NAME => {
                 call.run(async |p: SessionList| {
-                    let sessions = store.list_sessions(p.include_archived).await?;
+                    let sessions = store.read(move |r| r.sessions(p.include_archived)).await?;
                     Ok(Sessions { sessions })
                 })
                 .await;
@@ -91,14 +91,17 @@ impl Handler for ControlHandler {
             SessionRename::NAME => {
                 call.run(async |p: SessionRename| {
                     let event = SessionEvent::Renamed { title: p.title };
-                    Ok(store.append(p.session, event).await?.session)
+                    Ok(store
+                        .write(move |w| w.append(p.session, event))
+                        .await?
+                        .session)
                 })
                 .await;
             }
             SessionArchive::NAME => {
                 call.run(async |p: SessionArchive| {
                     Ok(store
-                        .append(p.session, SessionEvent::Archived)
+                        .write(move |w| w.append(p.session, SessionEvent::Archived))
                         .await?
                         .session)
                 })
@@ -107,7 +110,7 @@ impl Handler for ControlHandler {
             SessionUnarchive::NAME => {
                 call.run(async |p: SessionUnarchive| {
                     Ok(store
-                        .append(p.session, SessionEvent::Unarchived)
+                        .write(move |w| w.append(p.session, SessionEvent::Unarchived))
                         .await?
                         .session)
                 })
@@ -120,7 +123,7 @@ impl Handler for ControlHandler {
             SessionInterrupt::NAME => {
                 call.run(async |p: SessionInterrupt| {
                     store
-                        .session(p.session)
+                        .read(move |r| r.session(p.session))
                         .await?
                         .ok_or(StoreError::NotFound(p.session))?;
                     shared.agents.interrupt(p.session);
@@ -141,7 +144,7 @@ impl Handler for ControlHandler {
                         id: p.id,
                         text: p.text,
                     };
-                    store.append(p.session, event).await?;
+                    store.write(move |w| w.append(p.session, event)).await?;
                     Ok(Done {})
                 })
                 .await;
@@ -152,7 +155,7 @@ impl Handler for ControlHandler {
                         id: p.id,
                         mode: p.mode,
                     };
-                    store.append(p.session, event).await?;
+                    store.write(move |w| w.append(p.session, event)).await?;
                     Ok(Done {})
                 })
                 .await;
@@ -160,7 +163,7 @@ impl Handler for ControlHandler {
             InputCancel::NAME => {
                 call.run(async |p: InputCancel| {
                     let event = SessionEvent::InputCancelled { id: p.id };
-                    store.append(p.session, event).await?;
+                    store.write(move |w| w.append(p.session, event)).await?;
                     Ok(Done {})
                 })
                 .await;
@@ -265,7 +268,7 @@ impl ControlHandler {
         let created = self
             .shared
             .store
-            .create_session(params.title, canonical.display().to_string())
+            .write(move |w| w.create_session(params.title, canonical.display().to_string()))
             .await?;
 
         Ok(created.session)

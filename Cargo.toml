@@ -46,7 +46,7 @@ rpassword = "7"
 regex = "1"
 rustix = { version = "1", features = ["process"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled", "fallible_uint", "uuid"] }
 serde = { version = "1", features = ["derive"] }
 serde_ignored = "0.1"
 serde_json = { version = "1", features = ["preserve_order"] }

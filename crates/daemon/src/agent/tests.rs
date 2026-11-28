@@ -416,7 +416,7 @@ fn def(name: &str) -> ToolDef {
 
 struct Fixture {
     _dir: tempfile::TempDir,
-    store: Store,
+    store: Arc<Store>,
     agents: Arc<Agents>,
     model: Arc<Scripted>,
     session: SessionId,
@@ -483,8 +483,9 @@ async fn fixture_with(
         },
         dir.path().join("results"),
     );
+    let working_dir = dir.path().display().to_string();
     let session = store
-        .create_session(None, dir.path().display().to_string())
+        .write(move |w| w.create_session(None, working_dir))
         .await
         .unwrap()
         .session
@@ -550,8 +551,9 @@ impl Fixture {
     }
 
     async fn state(&self) -> SessionState {
+        let session = self.session;
         self.store
-            .session(self.session)
+            .read(move |r| r.session(session))
             .await
             .unwrap()
             .unwrap()
@@ -627,7 +629,13 @@ async fn a_message_runs_one_turn() {
     assert_eq!(requests[0].messages, vec![Message::user_text("hi")]);
     assert_eq!(requests[0].tools.len(), 8);
     assert_eq!(f.state().await, SessionState::Idle);
-    assert!(f.store.inbox(f.session).await.unwrap().is_empty());
+    assert!(
+        f.store
+            .read(move |r| r.inbox(f.session))
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -665,7 +673,7 @@ async fn tools_run_in_the_session_folder() {
     f.turns_ended(1).await;
     let folder = f
         .store
-        .session(f.session)
+        .read(move |r| r.session(f.session))
         .await
         .unwrap()
         .unwrap()
@@ -802,7 +810,7 @@ async fn interrupting_a_response_keeps_what_streamed_and_leaves_the_inbox() {
         reason: AbortReason::Interrupted
     }));
     // The queued message waits for the next send.
-    let inbox = f.store.inbox(f.session).await.unwrap();
+    let inbox = f.store.read(move |r| r.inbox(f.session)).await.unwrap();
     assert_eq!(inbox.len(), 1);
     assert_eq!(inbox[0].text, "later");
     assert!(live.snapshot().is_none());
@@ -1025,7 +1033,10 @@ async fn a_turn_left_running_by_a_stopped_daemon_is_ended_on_start() {
             },
         },
     ] {
-        f.store.append(f.session, event).await.unwrap();
+        f.store
+            .write(move |w| w.append(f.session, event))
+            .await
+            .unwrap();
     }
     assert_eq!(f.state().await, SessionState::Running);
     f.agents.recover().await.unwrap();
@@ -1337,7 +1348,10 @@ async fn a_turn_waiting_for_approval_when_the_daemon_stopped_is_ended() {
             suggestions: vec![],
         },
     ] {
-        f.store.append(f.session, event).await.unwrap();
+        f.store
+            .write(move |w| w.append(f.session, event))
+            .await
+            .unwrap();
     }
     assert_eq!(f.state().await, SessionState::WaitingForApproval);
     f.agents.recover().await.unwrap();

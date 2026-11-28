@@ -32,7 +32,7 @@ pub(crate) struct ConfigService {
     global: PathBuf,
     global_dir: PathBuf,
     home: PathBuf,
-    store: Store,
+    store: Arc<Store>,
     cache: Mutex<FileCache>,
     watches: Mutex<Watches>,
     subscriptions: Mutex<HashMap<u64, Subscriber>>,
@@ -67,7 +67,7 @@ impl Drop for ConfigSubscription {
 }
 
 impl ConfigService {
-    pub(crate) fn start(paths: &Paths, store: Store) -> Arc<Self> {
+    pub(crate) fn start(paths: &Paths, store: Arc<Store>) -> Arc<Self> {
         let global_dir = paths.config.clone();
         if let Err(e) = std::fs::create_dir_all(&global_dir) {
             warn!(error = %e, "can't create the config folder");
@@ -177,7 +177,7 @@ impl ConfigService {
         let wd = canonical_dir(working_dir)?;
         let projects: Vec<PathBuf> = self
             .store
-            .list_projects()
+            .read(move |r| r.projects())
             .await
             .map_err(ErrorBody::from)?
             .into_iter()
@@ -263,7 +263,7 @@ impl ConfigService {
         let dir = canonical_dir(path)?;
         let info = self
             .store
-            .add_project(dir.display().to_string())
+            .write(move |w| w.add_project(&dir.display().to_string()))
             .await
             .map_err(ErrorBody::from)?;
         self.refresh().await;
@@ -278,7 +278,7 @@ impl ConfigService {
             .unwrap_or_else(|_| path.to_string());
         let info = self
             .store
-            .remove_project(key)
+            .write(move |w| w.remove_project(&key))
             .await
             .map_err(ErrorBody::from)?;
         self.refresh().await;
@@ -286,7 +286,10 @@ impl ConfigService {
     }
 
     pub(crate) async fn list_projects(&self) -> Result<Vec<ProjectInfo>, ErrorBody> {
-        self.store.list_projects().await.map_err(ErrorBody::from)
+        self.store
+            .read(move |r| r.projects())
+            .await
+            .map_err(ErrorBody::from)
     }
 
     /// The folder holding the global config, which `/path` in its rules is relative to.

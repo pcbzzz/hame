@@ -6,16 +6,16 @@ use hame_store::{Store, StoreError};
 async fn a_project_added_twice_keeps_its_first_record_until_removed() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("hame.db")).unwrap();
-    assert!(store.list_projects().await.unwrap().is_empty());
+    assert!(store.read(move |r| r.projects()).await.unwrap().is_empty());
 
-    let a = store.add_project("/h/P/a".into()).await.unwrap();
-    store.add_project("/h/P/b".into()).await.unwrap();
+    let a = store.write(move |w| w.add_project("/h/P/a")).await.unwrap();
+    store.write(move |w| w.add_project("/h/P/b")).await.unwrap();
     // Adding again keeps the original record.
-    let again = store.add_project("/h/P/a".into()).await.unwrap();
+    let again = store.write(move |w| w.add_project("/h/P/a")).await.unwrap();
     assert_eq!(again, a);
 
     let paths: Vec<_> = store
-        .list_projects()
+        .read(move |r| r.projects())
         .await
         .unwrap()
         .into_iter()
@@ -23,10 +23,13 @@ async fn a_project_added_twice_keeps_its_first_record_until_removed() {
         .collect();
     assert_eq!(paths, vec!["/h/P/a", "/h/P/b"]);
 
-    store.remove_project("/h/P/a".into()).await.unwrap();
-    assert_eq!(store.list_projects().await.unwrap().len(), 1);
+    store
+        .write(move |w| w.remove_project("/h/P/a"))
+        .await
+        .unwrap();
+    assert_eq!(store.read(move |r| r.projects()).await.unwrap().len(), 1);
     assert!(matches!(
-        store.remove_project("/h/P/a".into()).await,
+        store.write(move |w| w.remove_project("/h/P/a")).await,
         Err(StoreError::ProjectNotFound(_))
     ));
 }

@@ -31,7 +31,7 @@ use runner::{Control, Runner};
 
 /// Runs every session's turns.
 pub(crate) struct Agents {
-    store: Store,
+    store: Arc<Store>,
     models: Arc<dyn ModelSource>,
     tools: Tools,
     gate: Arc<dyn Gate>,
@@ -68,7 +68,7 @@ impl Slot {
 
 impl Agents {
     pub(crate) fn new(
-        store: Store,
+        store: Arc<Store>,
         models: Arc<dyn ModelSource>,
         tools: Tools,
         gate: Arc<dyn Gate>,
@@ -96,7 +96,7 @@ impl Agents {
     ) -> Result<InputId, ErrorBody> {
         let info = self
             .store
-            .session(session)
+            .read(move |r| r.session(session))
             .await
             .map_err(ErrorBody::from)?
             .ok_or_else(|| not_found(session))?;
@@ -116,7 +116,7 @@ impl Agents {
             },
         };
         self.store
-            .append(session, SessionEvent::InputAdded { item })
+            .write(move |w| w.append(session, SessionEvent::InputAdded { item }))
             .await
             .map_err(ErrorBody::from)?;
         let control = self.control(session);
@@ -213,7 +213,7 @@ impl Agents {
     /// aborted, unfinished tool calls get an "interrupted" result, and the turn ends as
     /// interrupted. Waiting messages stay in the inbox.
     pub(crate) async fn recover(&self) -> Result<(), StoreError> {
-        for info in self.store.list_sessions(true).await? {
+        for info in self.store.read(move |r| r.sessions(true)).await? {
             if !matches!(
                 info.state,
                 SessionState::Running | SessionState::WaitingForApproval
@@ -224,35 +224,41 @@ impl Agents {
             let open = history::unfinished(events.iter().map(|r| &r.event));
             if open.response {
                 self.store
-                    .append(
-                        info.id,
-                        SessionEvent::ResponseAborted {
-                            reason: AbortReason::Restart,
-                        },
-                    )
+                    .write(move |w| {
+                        w.append(
+                            info.id,
+                            SessionEvent::ResponseAborted {
+                                reason: AbortReason::Restart,
+                            },
+                        )
+                    })
                     .await?;
             }
             for id in open.tool_calls {
                 self.store
-                    .append(
-                        info.id,
-                        SessionEvent::ToolResult {
-                            tool_use_id: id,
-                            content: vec![hame_proto::conversation::Block::text(
-                                history::INTERRUPTED_TOOL,
-                            )],
-                            is_error: true,
-                        },
-                    )
+                    .write(move |w| {
+                        w.append(
+                            info.id,
+                            SessionEvent::ToolResult {
+                                tool_use_id: id,
+                                content: vec![hame_proto::conversation::Block::text(
+                                    history::INTERRUPTED_TOOL,
+                                )],
+                                is_error: true,
+                            },
+                        )
+                    })
                     .await?;
             }
             self.store
-                .append(
-                    info.id,
-                    SessionEvent::TurnEnded {
-                        outcome: TurnOutcome::Interrupted,
-                    },
-                )
+                .write(move |w| {
+                    w.append(
+                        info.id,
+                        SessionEvent::TurnEnded {
+                            outcome: TurnOutcome::Interrupted,
+                        },
+                    )
+                })
                 .await?;
             info!(session = %info.id, "ended a turn the last daemon left running");
         }
