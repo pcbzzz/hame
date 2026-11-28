@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use harness_config::{ConfigFile, Parsed, parse};
+use harness_config::{ConfigFile, Parsed};
 
 /// What's known about one file right now.
 #[derive(Debug, Clone, Default)]
@@ -48,7 +48,7 @@ impl FileCache {
                 }
                 Some(_) => match std::fs::read_to_string(path)
                     .map_err(|e| e.to_string())
-                    .and_then(|t| parse(&t))
+                    .and_then(|t| ConfigFile::parse(&t).map_err(|e| e.to_string()))
                 {
                     Ok(parsed) => {
                         entry.last_good = Some(parsed);

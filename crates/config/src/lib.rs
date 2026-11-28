@@ -7,6 +7,6 @@ pub mod file;
 pub mod location;
 pub mod merge;
 
-pub use file::{ConfigFile, Parsed, parse};
-pub use location::{Location, expand_home, files, locate};
-pub use merge::{DEFAULT_MODE, DEFAULT_MODEL, Layer, merge};
+pub use file::{ConfigFile, Parsed};
+pub use location::Location;
+pub use merge::Layer;

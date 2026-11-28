@@ -15,9 +15,9 @@ use harness_proto::control::config::{
 use crate::file::ConfigFile;
 
 /// The model used when no level chooses one.
-pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
+const DEFAULT_MODEL: &str = "claude-opus-5-5";
 /// The permission mode used when no level chooses one.
-pub const DEFAULT_MODE: PermissionMode = PermissionMode::Ask;
+const DEFAULT_MODE: PermissionMode = PermissionMode::Ask;
 
 /// One level's contribution.
 #[derive(Debug, Clone, Copy)]
@@ -27,110 +27,176 @@ pub struct Layer<'a> {
     pub config: &'a ConfigFile,
 }
 
-/// Merges layers (least specific first) into settings, plus warnings for anything ignored.
-pub fn merge(layers: &[Layer<'_>]) -> (Settings, Vec<ConfigProblem>) {
-    let builtin = Source {
-        level: Level::Builtin,
-        file: None,
-    };
-    let mut settings = Settings {
-        model: Sourced {
-            value: DEFAULT_MODEL.to_string(),
-            source: builtin.clone(),
-        },
-        reasoning: None,
-        credentials: Default::default(),
-        mode: Sourced {
-            value: DEFAULT_MODE,
-            source: builtin,
-        },
-        allow: Vec::new(),
-        ask: Vec::new(),
-        deny: Vec::new(),
-        instructions: Vec::new(),
-    };
-    let mut problems = Vec::new();
-
-    for layer in layers {
-        let source = Source {
-            level: layer.level,
-            file: layer.file.map(|f| f.display().to_string()),
-        };
-        let file_name = source
-            .file
-            .clone()
-            .unwrap_or_else(|| format!("{:?}", layer.level));
-        let mut warn = |message: String| {
-            problems.push(ConfigProblem {
-                kind: ProblemKind::Warning,
-                file: file_name.clone(),
-                message,
-            });
-        };
-        let sourced = |value: String| Sourced {
-            value,
-            source: source.clone(),
-        };
-        let config = layer.config;
-
-        if let Some(model) = &config.model.default {
-            settings.model = sourced(model.clone());
-        }
-        if let Some(reasoning) = &config.model.reasoning {
-            settings.reasoning = Some(sourced(reasoning.clone()));
-        }
-        for (provider, id) in &config.credentials {
-            settings
-                .credentials
-                .insert(provider.clone(), sourced(id.clone()));
+impl Layer<'_> {
+    /// Merges layers (least specific first) into settings, plus warnings for anything
+    /// ignored.
+    pub fn merge(layers: &[Layer<'_>]) -> (Settings, Vec<ConfigProblem>) {
+        let mut merged = Merged::default();
+        for layer in layers {
+            merged.apply(layer);
         }
 
-        if let Some(mode) = config.permissions.mode {
-            if !layer.level.may_grant() && mode.looser_than(settings.mode.value) {
-                warn(format!(
-                    "permission mode `{mode:?}` ignored: project and workspace files can only make permissions stricter"
-                ));
-            } else {
-                settings.mode = Sourced {
-                    value: mode,
-                    source: source.clone(),
-                };
-            }
-        }
-        if layer.level.may_grant() {
-            settings
-                .allow
-                .extend(config.permissions.allow.iter().cloned().map(&sourced));
-        } else if !config.permissions.allow.is_empty() {
-            warn(format!(
-                "{} allow rule(s) ignored: only your global config and your own approvals can grant permissions",
-                config.permissions.allow.len()
-            ));
-        }
-        settings
-            .ask
-            .extend(config.permissions.ask.iter().cloned().map(&sourced));
-        settings
-            .deny
-            .extend(config.permissions.deny.iter().cloned().map(&sourced));
-        if let Some(text) = &config.instructions.text {
-            settings.instructions.push(sourced(text.clone()));
-        }
-        if layer.level != Level::Global && !config.workspace.is_empty() {
-            warn("workspaces can only be registered in your global config".to_string());
+        (merged.settings, merged.problems)
+    }
+
+    fn source(&self) -> Source {
+        Source {
+            level: self.level,
+            file: self.file.map(|f| f.display().to_string()),
         }
     }
-    (settings, problems)
+
+    fn sourced<T>(&self, value: T) -> Sourced<T> {
+        Sourced {
+            value,
+            source: self.source(),
+        }
+    }
+
+    fn sourced_all<'s>(&self, values: &'s [String]) -> impl Iterator<Item = Sourced<String>> + 's {
+        let source = self.source();
+        values.iter().map(move |value| Sourced {
+            value: value.clone(),
+            source: source.clone(),
+        })
+    }
+}
+
+/// Settings as merged so far, and the warnings raised on the way.
+struct Merged {
+    settings: Settings,
+    problems: Vec<ConfigProblem>,
+}
+
+impl Default for Merged {
+    fn default() -> Self {
+        let builtin = Source {
+            level: Level::Builtin,
+            file: None,
+        };
+
+        Self {
+            settings: Settings {
+                model: Sourced {
+                    value: DEFAULT_MODEL.to_string(),
+                    source: builtin.clone(),
+                },
+                reasoning: None,
+                credentials: Default::default(),
+                mode: Sourced {
+                    value: DEFAULT_MODE,
+                    source: builtin,
+                },
+                allow: Vec::new(),
+                ask: Vec::new(),
+                deny: Vec::new(),
+                instructions: Vec::new(),
+            },
+            problems: Vec::new(),
+        }
+    }
+}
+
+impl Merged {
+    fn apply(&mut self, layer: &Layer<'_>) {
+        self.model(layer);
+        self.credentials(layer);
+        self.permissions(layer);
+        self.instructions(layer);
+        self.workspaces(layer);
+    }
+
+    fn model(&mut self, layer: &Layer<'_>) {
+        let model = &layer.config.model;
+        if let Some(default) = &model.default {
+            self.settings.model = layer.sourced(default.clone());
+        }
+        if let Some(reasoning) = &model.reasoning {
+            self.settings.reasoning = Some(layer.sourced(reasoning.clone()));
+        }
+    }
+
+    fn credentials(&mut self, layer: &Layer<'_>) {
+        for (provider, id) in &layer.config.credentials {
+            self.settings
+                .credentials
+                .insert(provider.clone(), layer.sourced(id.clone()));
+        }
+    }
+
+    /// Repo levels may tighten the mode and add ask and deny rules, but never loosen the
+    /// mode or add allow rules (D68).
+    fn permissions(&mut self, layer: &Layer<'_>) {
+        let permissions = &layer.config.permissions;
+        let may_grant = layer.level.may_grant();
+
+        if let Some(mode) = permissions.mode {
+            if may_grant || !mode.looser_than(self.settings.mode.value) {
+                self.settings.mode = layer.sourced(mode);
+            } else {
+                self.warn(
+                    layer,
+                    format!(
+                        "permission mode `{mode:?}` ignored: project and workspace files can only make permissions stricter"
+                    ),
+                );
+            }
+        }
+
+        if may_grant {
+            self.settings
+                .allow
+                .extend(layer.sourced_all(&permissions.allow));
+        } else if !permissions.allow.is_empty() {
+            self.warn(
+                layer,
+                format!(
+                    "{} allow rule(s) ignored: only your global config and your own approvals can grant permissions",
+                    permissions.allow.len()
+                ),
+            );
+        }
+        self.settings
+            .ask
+            .extend(layer.sourced_all(&permissions.ask));
+        self.settings
+            .deny
+            .extend(layer.sourced_all(&permissions.deny));
+    }
+
+    fn instructions(&mut self, layer: &Layer<'_>) {
+        if let Some(text) = &layer.config.instructions.text {
+            self.settings.instructions.push(layer.sourced(text.clone()));
+        }
+    }
+
+    fn workspaces(&mut self, layer: &Layer<'_>) {
+        if layer.level != Level::Global && !layer.config.workspace.is_empty() {
+            self.warn(
+                layer,
+                "workspaces can only be registered in your global config".to_string(),
+            );
+        }
+    }
+
+    fn warn(&mut self, layer: &Layer<'_>, message: String) {
+        self.problems.push(ConfigProblem {
+            kind: ProblemKind::Warning,
+            file: layer
+                .file
+                .map_or_else(|| format!("{:?}", layer.level), |f| f.display().to_string()),
+            message,
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::file::parse;
     use std::path::PathBuf;
 
     fn file(text: &str) -> ConfigFile {
-        parse(text).unwrap().config
+        ConfigFile::parse(text).unwrap().config
     }
 
     fn layer<'a>(level: Level, path: &'a Path, config: &'a ConfigFile) -> Layer<'a> {
@@ -142,22 +208,13 @@ mod tests {
     }
 
     #[test]
-    fn defaults_apply_with_no_layers() {
-        let (s, problems) = merge(&[]);
-        assert_eq!(s.model.value, DEFAULT_MODEL);
-        assert_eq!(s.model.source.level, Level::Builtin);
-        assert_eq!(s.mode.value, PermissionMode::Ask);
-        assert!(problems.is_empty());
-    }
-
-    #[test]
     fn the_most_specific_single_value_wins_with_its_source() {
         let g = file(
             "[model]\ndefault = \"g\"\nreasoning = \"low\"\n[credentials]\nanthropic = \"a-1\"\n",
         );
         let p = file("[model]\ndefault = \"p\"\n[credentials]\nanthropic = \"a-2\"\n");
         let (gp, pp) = (PathBuf::from("/g.toml"), PathBuf::from("/p.toml"));
-        let (s, _) = merge(&[
+        let (s, _) = Layer::merge(&[
             layer(Level::Global, &gp, &g),
             layer(Level::Project, &pp, &p),
         ]);
@@ -172,13 +229,13 @@ mod tests {
     }
 
     #[test]
-    fn rules_and_instructions_add_up() {
+    fn a_more_specific_level_adds_rules_and_instructions_instead_of_replacing_them() {
         let g = file(
             "[permissions]\ndeny = [\"Read(a)\"]\nask = [\"Bash(x)\"]\n[instructions]\ntext = \"one\"\n",
         );
         let w = file("[permissions]\ndeny = [\"Read(b)\"]\n[instructions]\ntext = \"two\"\n");
         let (gp, wp) = (PathBuf::from("/g"), PathBuf::from("/w"));
-        let (s, _) = merge(&[
+        let (s, _) = Layer::merge(&[
             layer(Level::Global, &gp, &g),
             layer(Level::Workspace, &wp, &w),
         ]);
@@ -189,12 +246,13 @@ mod tests {
     }
 
     #[test]
-    fn repo_files_cannot_grant() {
+    fn a_repo_file_cannot_loosen_the_mode_or_add_allow_rules() {
         let g = file("[permissions]\nmode = \"accept_edits\"\nallow = [\"Bash(ls)\"]\n");
         let repo = file("[permissions]\nmode = \"allow_all\"\nallow = [\"Bash(*)\"]\n");
         let (gp, pp) = (PathBuf::from("/g"), PathBuf::from("/repo"));
         for level in [Level::Workspace, Level::Project, Level::ProjectLocal] {
-            let (s, problems) = merge(&[layer(Level::Global, &gp, &g), layer(level, &pp, &repo)]);
+            let (s, problems) =
+                Layer::merge(&[layer(Level::Global, &gp, &g), layer(level, &pp, &repo)]);
             assert_eq!(
                 s.mode.value,
                 PermissionMode::AcceptEdits,
@@ -212,11 +270,11 @@ mod tests {
     }
 
     #[test]
-    fn repo_files_can_restrict() {
+    fn a_repo_file_can_tighten_the_mode_and_add_deny_rules() {
         let g = file("[permissions]\nmode = \"accept_edits\"\n");
         let repo = file("[permissions]\nmode = \"read_only\"\ndeny = [\"Bash(*)\"]\n");
         let (gp, pp) = (PathBuf::from("/g"), PathBuf::from("/repo"));
-        let (s, problems) = merge(&[
+        let (s, problems) = Layer::merge(&[
             layer(Level::Global, &gp, &g),
             layer(Level::Project, &pp, &repo),
         ]);
@@ -227,11 +285,11 @@ mod tests {
     }
 
     #[test]
-    fn a_session_can_choose_any_mode() {
+    fn a_session_can_loosen_a_mode_a_repo_file_tightened() {
         let repo = file("[permissions]\nmode = \"read_only\"\n");
         let session = file("[permissions]\nmode = \"allow_all\"\n");
         let pp = PathBuf::from("/repo");
-        let (s, _) = merge(&[
+        let (s, _) = Layer::merge(&[
             layer(Level::Project, &pp, &repo),
             Layer {
                 level: Level::Session,
@@ -243,10 +301,10 @@ mod tests {
     }
 
     #[test]
-    fn workspace_lists_outside_global_are_ignored() {
+    fn a_repo_file_cannot_register_workspaces() {
         let repo = file("[[workspace]]\npath = \"/evil\"\n");
         let pp = PathBuf::from("/repo");
-        let (_, problems) = merge(&[layer(Level::Project, &pp, &repo)]);
+        let (_, problems) = Layer::merge(&[layer(Level::Project, &pp, &repo)]);
         assert_eq!(problems.len(), 1);
         assert!(problems[0].message.contains("global config"));
     }

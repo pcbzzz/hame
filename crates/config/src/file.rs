@@ -2,6 +2,7 @@
 //! than errors, so a newer config doesn't break an older daemon.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use harness_proto::control::config::PermissionMode;
 use serde::Deserialize;
@@ -50,6 +51,17 @@ pub struct WorkspaceEntry {
     pub path: String,
 }
 
+impl WorkspaceEntry {
+    /// The folder it names, with a leading `~` meaning `home`.
+    pub fn folder(&self, home: &Path) -> PathBuf {
+        match self.path.strip_prefix("~/") {
+            Some(rest) => home.join(rest),
+            None if self.path == "~" => home.to_path_buf(),
+            None => PathBuf::from(&self.path),
+        }
+    }
+}
+
 /// A parsed file and the keys it had that this build doesn't know.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parsed {
@@ -57,19 +69,21 @@ pub struct Parsed {
     pub unknown_keys: Vec<String>,
 }
 
-/// Parses a config file's text. Syntax errors and wrongly typed values are errors; unknown
-/// keys are reported in `unknown_keys`.
-pub fn parse(text: &str) -> Result<Parsed, String> {
-    let deserializer = toml::Deserializer::parse(text).map_err(|e| e.to_string())?;
-    let mut unknown_keys = Vec::new();
-    let config: ConfigFile =
-        serde_ignored::deserialize(deserializer, |path| unknown_keys.push(path.to_string()))
-            .map_err(|e| e.to_string())?;
-    unknown_keys.sort();
-    Ok(Parsed {
-        config,
-        unknown_keys,
-    })
+impl ConfigFile {
+    /// Parses a config file's text. Syntax errors and wrongly typed values are errors;
+    /// unknown keys are reported in `unknown_keys`.
+    pub fn parse(text: &str) -> Result<Parsed, toml::de::Error> {
+        let deserializer = toml::Deserializer::parse(text)?;
+        let mut unknown_keys = Vec::new();
+        let config: ConfigFile =
+            serde_ignored::deserialize(deserializer, |path| unknown_keys.push(path.to_string()))?;
+        unknown_keys.sort();
+
+        Ok(Parsed {
+            config,
+            unknown_keys,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -77,8 +91,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn full_file() {
-        let parsed = parse(
+    fn every_section_of_a_config_file_is_read() {
+        let parsed = ConfigFile::parse(
             r#"
             [model]
             default = "claude-sonnet-5-5"
@@ -110,22 +124,33 @@ mod tests {
     }
 
     #[test]
-    fn empty_file_is_all_defaults() {
-        assert_eq!(parse("").unwrap().config, ConfigFile::default());
+    fn an_empty_config_file_is_valid() {
+        assert_eq!(ConfigFile::parse("").unwrap().config, ConfigFile::default());
     }
 
     #[test]
     fn unknown_keys_are_warnings_not_errors() {
         let parsed =
-            parse("[model]\ndefault = \"x\"\nturbo = true\n\n[future]\nthing = 1\n").unwrap();
+            ConfigFile::parse("[model]\ndefault = \"x\"\nturbo = true\n\n[future]\nthing = 1\n")
+                .unwrap();
         assert_eq!(parsed.config.model.default.as_deref(), Some("x"));
         assert_eq!(parsed.unknown_keys, vec!["future", "model.turbo"]);
     }
 
     #[test]
     fn bad_syntax_and_bad_values_are_errors() {
-        assert!(parse("[model\n").is_err());
-        assert!(parse("[permissions]\nmode = \"yolo\"\n").is_err());
-        assert!(parse("[permissions]\nallow = \"not a list\"\n").is_err());
+        assert!(ConfigFile::parse("[model\n").is_err());
+        assert!(ConfigFile::parse("[permissions]\nmode = \"yolo\"\n").is_err());
+        assert!(ConfigFile::parse("[permissions]\nallow = \"not a list\"\n").is_err());
+    }
+
+    #[test]
+    fn a_leading_tilde_means_the_home_folder() {
+        let home = Path::new("/Users/u");
+        let folder = |path: &str| WorkspaceEntry { path: path.into() }.folder(home);
+
+        assert_eq!(folder("~/Projects"), Path::new("/Users/u/Projects"));
+        assert_eq!(folder("~"), home);
+        assert_eq!(folder("/abs"), Path::new("/abs"));
     }
 }

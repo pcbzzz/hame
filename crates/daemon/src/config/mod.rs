@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use harness_config::{Layer, Location, expand_home, files, locate, merge};
+use harness_config::{Layer, Location};
 use harness_platform::paths::Paths;
 use harness_proto::control::config::{
     ConfigProblem, ProblemKind, ProjectInfo, Resolution, WorkspaceInfo,
@@ -117,7 +117,8 @@ impl ConfigService {
         let mut problems = Vec::new();
         let states: Vec<_> = {
             let mut cache = self.cache.lock().expect("config cache poisoned");
-            files(&self.global, &location)
+            location
+                .files(&self.global)
                 .into_iter()
                 .map(|(level, path)| {
                     let state = cache.load(&path);
@@ -150,7 +151,7 @@ impl ConfigService {
                 })
             })
             .collect();
-        let (settings, merge_problems) = merge(&layers);
+        let (settings, merge_problems) = Layer::merge(&layers);
         problems.extend(merge_problems);
         let dirs = watch::dirs_for(
             &self.global_dir,
@@ -183,7 +184,7 @@ impl ConfigService {
             .map(|p| PathBuf::from(p.path))
             .collect();
         let workspaces = self.workspace_paths();
-        Ok((locate(&wd, &workspaces, &projects), wd))
+        Ok((Location::find(&wd, &workspaces, &projects), wd))
     }
 
     /// Registered workspaces from the global config, canonicalized (missing ones skipped).
@@ -198,7 +199,7 @@ impl ConfigService {
             .map(|c| c.workspace)
             .unwrap_or_default()
             .iter()
-            .filter_map(|w| expand_home(&w.path, &self.home).canonicalize().ok())
+            .filter_map(|w| w.folder(&self.home).canonicalize().ok())
             .collect()
     }
 
