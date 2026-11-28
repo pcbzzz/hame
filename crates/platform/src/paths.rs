@@ -28,7 +28,9 @@ pub struct Paths {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PathsError {
-    #[error("cannot find the home folder: set HOME or HARNESS_HOME")]
+    #[error(
+        "cannot find the user's folders: set HOME (APPDATA, LOCALAPPDATA and TEMP on Windows) or HARNESS_HOME"
+    )]
     NoHome,
 }
 
@@ -38,7 +40,8 @@ impl Paths {
         Self::resolve(|key| std::env::var_os(key).map(PathBuf::from))
     }
 
-    /// Resolves folders using `env` to look up environment variables.
+    /// Resolves folders using `env` to look up environment variables: everything under
+    /// `HARNESS_HOME` when it's set, otherwise the platform's usual places.
     pub fn resolve(env: impl Fn(&str) -> Option<PathBuf>) -> Result<Self, PathsError> {
         let non_empty = |key: &str| env(key).filter(|p| !p.as_os_str().is_empty());
 
@@ -53,9 +56,18 @@ impl Paths {
             });
         }
 
-        let home = non_empty("HOME").ok_or(PathsError::NoHome)?;
+        if cfg!(windows) {
+            Self::windows(non_empty)
+        } else {
+            Self::xdg(non_empty)
+        }
+    }
+
+    /// The XDG layout on Linux and macOS (D51).
+    fn xdg(env: impl Fn(&str) -> Option<PathBuf>) -> Result<Self, PathsError> {
+        let home = env("HOME").ok_or(PathsError::NoHome)?;
         let xdg = |key: &str, default: &str| {
-            non_empty(key)
+            env(key)
                 .filter(|p| p.is_absolute())
                 .unwrap_or_else(|| home.join(default))
                 .join(APP)
@@ -63,7 +75,7 @@ impl Paths {
         let state = xdg("XDG_STATE_HOME", ".local/state");
         // On Linux the runtime folder is per-login and private; elsewhere fall back to state.
         let runtime = if cfg!(target_os = "linux") {
-            non_empty("XDG_RUNTIME_DIR")
+            env("XDG_RUNTIME_DIR")
                 .filter(|p| p.is_absolute())
                 .map(|p| p.join(APP))
                 .unwrap_or_else(|| state.join("run"))
@@ -72,14 +84,11 @@ impl Paths {
         };
         // Like Claude Code's `/tmp/claude-<user>`: one folder per user in the system's temp
         // folder.
-        let user = non_empty("USER")
-            .or_else(|| non_empty("LOGNAME"))
-            .map(|u| u.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "user".into());
-        let temp = non_empty("TMPDIR")
+        let user = env("USER").or_else(|| env("LOGNAME"));
+        let temp = env("TMPDIR")
             .filter(|p| p.is_absolute())
             .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join(format!("{APP}-{user}"));
+            .join(Self::temp_name(user));
 
         Ok(Self {
             config: xdg("XDG_CONFIG_HOME", ".config"),
@@ -89,6 +98,34 @@ impl Paths {
             runtime,
             temp,
         })
+    }
+
+    /// The Windows layout: config in the roaming app data folder, which follows the user
+    /// between machines; everything else in the local one.
+    fn windows(env: impl Fn(&str) -> Option<PathBuf>) -> Result<Self, PathsError> {
+        let roaming = env("APPDATA").ok_or(PathsError::NoHome)?.join(APP);
+        let local = env("LOCALAPPDATA").ok_or(PathsError::NoHome)?.join(APP);
+        let state = local.join("state");
+        let temp = env("TEMP")
+            .or_else(|| env("TMP"))
+            .ok_or(PathsError::NoHome)?
+            .join(Self::temp_name(env("USERNAME")));
+
+        Ok(Self {
+            config: roaming,
+            data: local.join("data"),
+            runtime: state.join("run"),
+            state,
+            cache: local.join("cache"),
+            temp,
+        })
+    }
+
+    /// The per-user folder name in the system's temp folder.
+    fn temp_name(user: Option<PathBuf>) -> String {
+        let user = user.map_or_else(|| "user".into(), |u| u.to_string_lossy().into_owned());
+
+        format!("{APP}-{user}")
     }
 
     /// A session's temporary folder (its scratchpad and command output live inside).
@@ -155,6 +192,7 @@ mod tests {
         Paths::resolve(|k| map.get(k).cloned())
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn xdg_variables_move_harness_folders() {
         let p = resolve(&[
@@ -167,6 +205,7 @@ mod tests {
         assert_eq!(p.data, PathBuf::from("/data/harness"));
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn a_relative_xdg_variable_is_ignored() {
         let p = resolve(&[("HOME", "/home/u"), ("XDG_CONFIG_HOME", "relative")]).unwrap();
@@ -182,6 +221,7 @@ mod tests {
         assert_eq!(p.temp, PathBuf::from("/h/tmp"));
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn users_sharing_a_machine_get_separate_temp_folders() {
         let p = resolve(&[("HOME", "/home/u"), ("USER", "u"), ("TMPDIR", "/var/tmp/x")]).unwrap();
@@ -192,6 +232,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn an_empty_variable_counts_as_unset() {
         let p = resolve(&[("HOME", "/home/u"), ("HARNESS_HOME", "")]).unwrap();
@@ -213,13 +254,39 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     #[test]
     fn elsewhere_the_socket_lives_in_state() {
         let p = resolve(&[("HOME", "/Users/u"), ("XDG_RUNTIME_DIR", "/ignored")]).unwrap();
         assert_eq!(
             p.socket().as_path(),
             PathBuf::from("/Users/u/.local/state/harness/run/daemon.sock")
+        );
+    }
+
+    /// Windows has no `HOME`; harness must still find its folders there.
+    #[cfg(windows)]
+    #[test]
+    fn windows_finds_its_folders_without_home() {
+        let p = resolve(&[
+            ("APPDATA", r"C:\Users\u\AppData\Roaming"),
+            ("LOCALAPPDATA", r"C:\Users\u\AppData\Local"),
+            ("TEMP", r"C:\Users\u\AppData\Local\Temp"),
+            ("USERNAME", "u"),
+        ])
+        .unwrap();
+
+        assert_eq!(
+            p.config,
+            PathBuf::from(r"C:\Users\u\AppData\Roaming\harness")
+        );
+        assert_eq!(
+            p.data,
+            PathBuf::from(r"C:\Users\u\AppData\Local\harness\data")
+        );
+        assert_eq!(
+            p.temp,
+            PathBuf::from(r"C:\Users\u\AppData\Local\Temp\harness-u")
         );
     }
 }

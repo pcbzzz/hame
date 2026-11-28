@@ -40,7 +40,7 @@ How the code is built and tested. Crates are created when they have code (D28).
 | Cache | `$XDG_CACHE_HOME/harness`, default `~/.cache/harness` |
 | Temp: session scratchpads and command output | `$TMPDIR/harness-<user>`, default `/tmp/harness-<user>` |
 | Daemon socket | `$XDG_RUNTIME_DIR/harness` on Linux; the state folder on macOS |
-| Windows | `%APPDATA%\harness` for config, `%LOCALAPPDATA%\harness` for everything else |
+| Windows | `%APPDATA%\harness` for config (it roams with the user), `%LOCALAPPDATA%\harness\{data,state,cache}` for the rest, temp in `%TEMP%\harness-<user>` |
 
 A single `HARNESS_HOME` variable can move everything into one folder (useful for tests and multiple installs).
 
