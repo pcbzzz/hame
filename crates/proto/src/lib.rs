@@ -16,7 +16,7 @@ pub mod supervisor;
 /// Protocol versions this build understands, newest last.
 pub const SUPPORTED_PROTOCOL_VERSIONS: &[u32] = &[1];
 
-/// The only encoding implemented so far.
+/// The encoding on the wire.
 pub const ENCODING_JSON: &str = "json";
 
 /// Version of this build of harness.

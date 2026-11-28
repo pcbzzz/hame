@@ -146,13 +146,16 @@ impl Message {
     }
 }
 
-/// Whether `id` is safe to use as a folder name.
-pub fn valid_process_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+impl SpawnSpec {
+    /// Whether its id is safe to use as a folder name.
+    pub fn has_valid_id(&self) -> bool {
+        !self.id.is_empty()
+            && self.id.len() <= 64
+            && self
+                .id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    }
 }
 
 #[cfg(test)]
@@ -198,9 +201,16 @@ mod tests {
 
     #[test]
     fn process_ids_are_folder_safe() {
-        assert!(valid_process_id("bash-01_a"));
+        let spec = |id: &str| SpawnSpec {
+            id: id.into(),
+            argv: vec!["true".into()],
+            cwd: None,
+            env: vec![],
+        };
+
+        assert!(spec("bash-01_a").has_valid_id());
         for bad in ["", "../x", "a/b", "a b", ".", &"x".repeat(65)] {
-            assert!(!valid_process_id(bad), "{bad:?}");
+            assert!(!spec(bad).has_valid_id(), "{bad:?}");
         }
     }
 }

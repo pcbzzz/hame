@@ -134,7 +134,7 @@ pub struct EventRecord {
     pub event: SessionEvent,
 }
 
-/// Everything that can happen in a session. Later systems add variants.
+/// Everything that can happen in a session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum SessionEvent {
@@ -297,6 +297,7 @@ impl SessionEvent {
         if let Value::Object(map) = &mut value {
             map.remove("type");
         }
+
         Some((kind, Self::current_version(kind)?, value))
     }
 
@@ -346,6 +347,7 @@ impl SessionEvent {
             }
         };
         object.insert("type".into(), Value::String(kind.to_string()));
+
         serde_json::from_value(Value::Object(object)).map_err(|e| EventDecodeError::Invalid {
             kind: kind.to_string(),
             message: e.to_string(),

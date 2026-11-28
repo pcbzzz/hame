@@ -109,6 +109,7 @@ impl Paths {
             .filter(|p| p.is_absolute())
             .unwrap_or_else(|| PathBuf::from("/tmp"))
             .join(format!("{APP}-{user}"));
+
         Ok(Self {
             config: xdg("XDG_CONFIG_HOME", ".config"),
             data: xdg("XDG_DATA_HOME", ".local/share"),
@@ -130,6 +131,7 @@ impl Paths {
             &self.runtime,
             &self.temp,
         ];
+
         EXPLICIT_VARS
             .iter()
             .zip(dirs)
@@ -169,13 +171,6 @@ impl Paths {
         self.state.join("daemon.log")
     }
 
-    /// The Windows named pipe name for this layout. Pipes live in their own namespace, so the
-    /// name is derived from the socket path with a fixed hash (FNV-1a): daemon and client
-    /// must compute the same name even when built by different compiler versions.
-    pub fn pipe_name(&self) -> String {
-        pipe_name_for(&self.socket())
-    }
-
     /// The process supervisor's socket and lock, next to the daemon's.
     pub fn supervisor_socket(&self) -> PathBuf {
         self.runtime.join("supervisor.sock")
@@ -195,14 +190,16 @@ impl Paths {
     }
 }
 
-/// The Windows named pipe name for a socket path, with a fixed hash (FNV-1a) so every
-/// build computes the same name.
+/// The Windows named pipe name for a socket path. Pipes live in their own namespace, so the
+/// name is derived with a fixed hash (FNV-1a): daemon and client must compute the same name
+/// even when built by different compiler versions.
 pub fn pipe_name_for(socket: &Path) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in socket.as_os_str().as_encoded_bytes() {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
+
     format!("harness-{hash:016x}")
 }
 
@@ -313,10 +310,11 @@ mod tests {
     fn pipe_name_is_stable_and_per_layout() {
         let a = resolve(&[("HARNESS_HOME", "/h")]).unwrap();
         let b = resolve(&[("HARNESS_HOME", "/other")]).unwrap();
-        assert_eq!(a.pipe_name(), a.pipe_name());
-        assert_ne!(a.pipe_name(), b.pipe_name());
+        let name = |paths: &Paths| pipe_name_for(&paths.socket());
+
+        assert_ne!(name(&a), name(&b));
         // Pinned value: changing the hash would break daemons and clients of other versions.
-        assert_eq!(a.pipe_name(), "harness-34864db335cdabb1");
+        assert_eq!(name(&a), "harness-34864db335cdabb1");
     }
 
     #[test]

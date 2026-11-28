@@ -10,9 +10,7 @@ use std::process::Stdio;
 use std::sync::Mutex;
 
 use harness_platform::fs;
-use harness_proto::supervisor::{
-    ProcessId, ProcessInfo, ProcessState, SpawnSpec, StopSignal, valid_process_id,
-};
+use harness_proto::supervisor::{ProcessId, ProcessInfo, ProcessState, SpawnSpec, StopSignal};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tracing::{info, warn};
@@ -74,7 +72,7 @@ impl Registry {
         self: &std::sync::Arc<Self>,
         spec: SpawnSpec,
     ) -> Result<ProcessInfo, String> {
-        if !valid_process_id(&spec.id) {
+        if !spec.has_valid_id() {
             return Err(format!("invalid process id `{}`", spec.id));
         }
         let Some((program, args)) = spec.argv.split_first() else {

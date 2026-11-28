@@ -22,7 +22,7 @@ use harness_proto::message::{
     InputSendResult, InputSetModeParams, Outcome, PermissionAnswerParams, ProjectListResult,
     ProjectResult, RequestId, SendMode, ServerMessage, SessionCreateParams, SessionListParams,
     SessionListResult, SessionRef, SessionRenameParams, SessionResult, SessionSubscribeParams,
-    ShutdownResult, StatusResult, WorkspaceListResult, decode_result,
+    StatusResult, WorkspaceListResult,
 };
 use harness_proto::paths::Paths;
 use harness_proto::session::{
@@ -191,14 +191,14 @@ impl Client {
         let (tx, rx) = oneshot::channel();
         self.send(call, Waiter::Call(tx)).await?;
         let outcome = rx.await.map_err(|_| ClientError::Disconnected)?;
-        decode_result(outcome).map_err(ClientError::Daemon)
+        outcome.decode().map_err(ClientError::Daemon)
     }
 
     pub async fn status(&self) -> Result<StatusResult, ClientError> {
         self.call(Call::DaemonStatus).await
     }
 
-    pub async fn shutdown(&self) -> Result<ShutdownResult, ClientError> {
+    pub async fn shutdown(&self) -> Result<Done, ClientError> {
         self.call(Call::DaemonShutdown).await
     }
 

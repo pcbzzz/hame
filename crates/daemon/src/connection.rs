@@ -11,12 +11,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use harness_proto::frame::{self, FrameError};
-use harness_proto::handshake::{self, DaemonInfo, Hello, HelloReply};
+use harness_proto::handshake::{DaemonInfo, Hello, HelloReply};
 use harness_proto::message::{
     Call, ClientMessage, ConfigResult, CredentialListResult, CredentialResult, Done, ErrorBody,
-    ErrorCode, InputSendResult, ProjectListResult, ProjectResult, Request, RequestId, Response,
-    ServerMessage, SessionListResult, SessionResult, ShutdownResult, StatusResult, StreamEnded,
-    StreamItem, WorkspaceListResult, error_response, ok_response,
+    ErrorCode, InputSendResult, Outcome, ProjectListResult, ProjectResult, Request, RequestId,
+    Response, ServerMessage, SessionListResult, SessionResult, StatusResult, StreamItem,
+    WorkspaceListResult,
 };
 use harness_proto::session::{SessionEvent, SubscriptionItem};
 use harness_store::{Item, StoreError};
@@ -52,13 +52,10 @@ pub(crate) async fn serve(stream: Stream, shared: Arc<Shared>) {
             return;
         }
     };
-    let reply = handshake::negotiate(
-        &hello,
-        DaemonInfo {
-            version: harness_proto::VERSION.to_string(),
-            pid: std::process::id(),
-        },
-    );
+    let reply = hello.negotiate(DaemonInfo {
+        version: harness_proto::VERSION.to_string(),
+        pid: std::process::id(),
+    });
     let protocol_version = match &reply {
         HelloReply::Welcome(w) => Some(w.protocol_version),
         HelloReply::Rejected(r) => {
@@ -130,7 +127,7 @@ async fn serve_requests(ctx: Arc<RequestContext>, mut in_rx: mpsc::Receiver<Clie
                     let id = request.id;
                     if running.contains_key(&id) {
                         let error = ErrorBody::new(ErrorCode::InvalidParams, format!("request id {id} is already in use"));
-                        let _ = ctx.out.send((ServerMessage::Response(error_response(id, error)), None)).await;
+                        let _ = ctx.out.send((ServerMessage::Response(Response::error(id, error)), None)).await;
                         continue;
                     }
                     let (cancel_tx, cancel_rx) = oneshot::channel();
@@ -179,19 +176,19 @@ async fn handle(
 ) -> Option<Response> {
     let id = request.id;
     if *ctx.shared.shutdown.borrow() {
-        return Some(error_response(
+        return Some(Response::error(
             id,
             ErrorBody::new(ErrorCode::ShuttingDown, "daemon is shutting down"),
         ));
     }
     let call = match Call::from_request(&request) {
         Ok(call) => call,
-        Err(error) => return Some(error_response(id, error)),
+        Err(error) => return Some(Response::error(id, error)),
     };
     let store = &ctx.shared.store;
     let result = match call {
         Call::DaemonStatus => {
-            return Some(ok_response(
+            return Some(Response::ok(
                 id,
                 &StatusResult {
                     daemon_version: harness_proto::VERSION.to_string(),
@@ -204,7 +201,7 @@ async fn handle(
         Call::DaemonShutdown => {
             // Make sure the reply reaches the client before the daemon starts exiting.
             let (written_tx, written_rx) = oneshot::channel();
-            let reply = ServerMessage::Response(ok_response(id, &ShutdownResult {}));
+            let reply = ServerMessage::Response(Response::ok(id, &Done {}));
             if ctx.out.send((reply, Some(written_tx))).await.is_ok() {
                 let _ = tokio::time::timeout(Duration::from_secs(2), written_rx).await;
             }
@@ -216,14 +213,14 @@ async fn handle(
             let working_dir = params.working_dir;
             let (location, canonical) = match ctx.shared.config.locate(&working_dir).await {
                 Ok(found) => found,
-                Err(error) => return Some(error_response(id, error)),
+                Err(error) => return Some(Response::error(id, error)),
             };
             if location.project.is_none() {
                 let candidate = location
                     .untrusted
                     .map(|p| p.display().to_string())
                     .unwrap_or(working_dir);
-                return Some(error_response(
+                return Some(Response::error(
                     id,
                     ErrorBody::new(
                         ErrorCode::NotTrusted,
@@ -234,7 +231,7 @@ async fn handle(
             store
                 .create_session(params.title, Some(canonical.display().to_string()))
                 .await
-                .map(|w| to_result(&SessionResult { session: w.session }))
+                .map(|w| Outcome::result(&SessionResult { session: w.session }))
                 .map_err(store_error)
         }
         Call::ConfigResolve(params) => ctx
@@ -242,7 +239,7 @@ async fn handle(
             .config
             .resolve(&params.path)
             .await
-            .map(|(resolution, _)| to_result(&ConfigResult { resolution })),
+            .map(|(resolution, _)| Outcome::result(&ConfigResult { resolution })),
         Call::ConfigSubscribe(params) => {
             return Some(subscribe_config(ctx, id, &params.path, cancel).await);
         }
@@ -251,38 +248,38 @@ async fn handle(
             .config
             .add_project(&params.path)
             .await
-            .map(|project| to_result(&ProjectResult { project })),
+            .map(|project| Outcome::result(&ProjectResult { project })),
         Call::ProjectRemove(params) => ctx
             .shared
             .config
             .remove_project(&params.path)
             .await
-            .map(|project| to_result(&ProjectResult { project })),
+            .map(|project| Outcome::result(&ProjectResult { project })),
         Call::ProjectList => ctx
             .shared
             .config
             .list_projects()
             .await
-            .map(|projects| to_result(&ProjectListResult { projects })),
+            .map(|projects| Outcome::result(&ProjectListResult { projects })),
         Call::WorkspaceAdd(params) => ctx
             .shared
             .config
             .add_workspace(&params.path)
             .await
-            .map(|workspaces| to_result(&WorkspaceListResult { workspaces })),
+            .map(|workspaces| Outcome::result(&WorkspaceListResult { workspaces })),
         Call::WorkspaceRemove(params) => ctx
             .shared
             .config
             .remove_workspace(&params.path)
             .await
-            .map(|workspaces| to_result(&WorkspaceListResult { workspaces })),
-        Call::WorkspaceList => Ok(to_result(&WorkspaceListResult {
+            .map(|workspaces| Outcome::result(&WorkspaceListResult { workspaces })),
+        Call::WorkspaceList => Ok(Outcome::result(&WorkspaceListResult {
             workspaces: ctx.shared.config.list_workspaces(),
         })),
         Call::SessionList(params) => store
             .list_sessions(params.include_archived)
             .await
-            .map(|sessions| to_result(&SessionListResult { sessions }))
+            .map(|sessions| Outcome::result(&SessionListResult { sessions }))
             .map_err(store_error),
         Call::SessionRename(params) => store
             .append(
@@ -292,57 +289,57 @@ async fn handle(
                 },
             )
             .await
-            .map(|w| to_result(&SessionResult { session: w.session }))
+            .map(|w| Outcome::result(&SessionResult { session: w.session }))
             .map_err(store_error),
         Call::SessionArchive(params) => store
             .append(params.session, SessionEvent::Archived)
             .await
-            .map(|w| to_result(&SessionResult { session: w.session }))
+            .map(|w| Outcome::result(&SessionResult { session: w.session }))
             .map_err(store_error),
         Call::SessionUnarchive(params) => store
             .append(params.session, SessionEvent::Unarchived)
             .await
-            .map(|w| to_result(&SessionResult { session: w.session }))
+            .map(|w| Outcome::result(&SessionResult { session: w.session }))
             .map_err(store_error),
         Call::CredentialAdd(params) => {
             if !ctx.local {
-                return Some(error_response(id, forbidden()));
+                return Some(Response::error(id, forbidden()));
             }
             ctx.shared
                 .credentials
                 .add(params)
                 .await
-                .map(|credential| to_result(&CredentialResult { credential }))
+                .map(|credential| Outcome::result(&CredentialResult { credential }))
         }
         Call::CredentialList => ctx
             .shared
             .credentials
             .list()
             .await
-            .map(|credentials| to_result(&CredentialListResult { credentials })),
+            .map(|credentials| Outcome::result(&CredentialListResult { credentials })),
         Call::CredentialRemove(params) => {
             if !ctx.local {
-                return Some(error_response(id, forbidden()));
+                return Some(Response::error(id, forbidden()));
             }
             ctx.shared
                 .credentials
                 .remove(params.id)
                 .await
-                .map(|credential| to_result(&CredentialResult { credential }))
+                .map(|credential| Outcome::result(&CredentialResult { credential }))
         }
         Call::CredentialSetDefault(params) => ctx
             .shared
             .credentials
             .set_default(params.id)
             .await
-            .map(|credential| to_result(&CredentialResult { credential })),
+            .map(|credential| Outcome::result(&CredentialResult { credential })),
         Call::SessionSubscribe(params) => {
             return Some(subscribe(ctx, id, params.session, params.after_seq, cancel).await);
         }
         Call::SessionInterrupt(params) => match store.session(params.session).await {
             Ok(Some(_)) => {
                 ctx.shared.agents.interrupt(params.session);
-                Ok(to_result(&Done {}))
+                Ok(Outcome::result(&Done {}))
             }
             Ok(None) => Err(store_error(StoreError::NotFound(params.session))),
             Err(e) => Err(store_error(e)),
@@ -352,7 +349,7 @@ async fn handle(
             .agents
             .send(params.session, params.text, params.mode)
             .await
-            .map(|id| to_result(&InputSendResult { id })),
+            .map(|id| Outcome::result(&InputSendResult { id })),
         Call::InputEdit(params) => store
             .append(
                 params.session,
@@ -362,7 +359,7 @@ async fn handle(
                 },
             )
             .await
-            .map(|_| to_result(&Done {}))
+            .map(|_| Outcome::result(&Done {}))
             .map_err(store_error),
         Call::InputSetMode(params) => store
             .append(
@@ -373,25 +370,25 @@ async fn handle(
                 },
             )
             .await
-            .map(|_| to_result(&Done {}))
+            .map(|_| Outcome::result(&Done {}))
             .map_err(store_error),
         Call::PermissionAnswer(params) => ctx
             .shared
             .agents
             .answer(params.session, params.id, params.answer)
-            .map(|()| to_result(&Done {})),
+            .map(|()| Outcome::result(&Done {})),
         Call::InputCancel(params) => store
             .append(
                 params.session,
                 SessionEvent::InputCancelled { id: params.id },
             )
             .await
-            .map(|_| to_result(&Done {}))
+            .map(|_| Outcome::result(&Done {}))
             .map_err(store_error),
     };
     Some(match result {
         Ok(outcome) => Response { id, outcome },
-        Err(error) => error_response(id, error),
+        Err(error) => Response::error(id, error),
     })
 }
 
@@ -405,7 +402,7 @@ async fn subscribe_config(
 ) -> Response {
     let mut subscription = match ctx.shared.config.subscribe(path).await {
         Ok(subscription) => subscription,
-        Err(error) => return error_response(id, error),
+        Err(error) => return Response::error(id, error),
     };
     let mut next = Some(subscription.initial.clone());
     loop {
@@ -413,18 +410,18 @@ async fn subscribe_config(
             Some(resolution) => resolution,
             None => tokio::select! {
                 _ = &mut cancel => {
-                    return error_response(id, ErrorBody::new(ErrorCode::Cancelled, "subscription cancelled"));
+                    return Response::error(id, ErrorBody::new(ErrorCode::Cancelled, "subscription cancelled"));
                 }
                 update = subscription.updates.recv() => match update {
                     Some(resolution) => resolution,
-                    None => return ok_response(id, &StreamEnded {}),
+                    None => return Response::ok(id, &Done {}),
                 },
             },
         };
         let item = match serde_json::to_value(&resolution) {
             Ok(item) => item,
             Err(e) => {
-                return error_response(id, ErrorBody::new(ErrorCode::Internal, e.to_string()));
+                return Response::error(id, ErrorBody::new(ErrorCode::Internal, e.to_string()));
             }
         };
         if ctx
@@ -433,7 +430,7 @@ async fn subscribe_config(
             .await
             .is_err()
         {
-            return ok_response(id, &StreamEnded {});
+            return Response::ok(id, &Done {});
         }
     }
 }
@@ -452,13 +449,13 @@ async fn subscribe(
     let mut live_rx = live.subscribe();
     let mut subscription = match ctx.shared.store.subscribe(session, after).await {
         Ok(subscription) => subscription,
-        Err(e) => return error_response(id, store_error(e)),
+        Err(e) => return Response::error(id, store_error(e)),
     };
     let mut caught_up = false;
     loop {
         let item = tokio::select! {
             _ = &mut cancel => {
-                return error_response(id, ErrorBody::new(ErrorCode::Cancelled, "subscription cancelled"));
+                return Response::error(id, ErrorBody::new(ErrorCode::Cancelled, "subscription cancelled"));
             }
             item = subscription.next() => match item {
                 Ok(Some(Item::Event(record))) => SubscriptionItem::Event {
@@ -467,15 +464,15 @@ async fn subscribe(
                 Ok(Some(Item::CaughtUp(seq))) => {
                     caught_up = true;
                     if !send_item(ctx, id, &SubscriptionItem::CaughtUp { seq }).await {
-                        return ok_response(id, &StreamEnded {});
+                        return Response::ok(id, &Done {});
                     }
                     match live.snapshot() {
                         Some(snapshot) => snapshot,
                         None => continue,
                     }
                 }
-                Ok(None) => return ok_response(id, &StreamEnded {}),
-                Err(e) => return error_response(id, store_error(e)),
+                Ok(None) => return Response::ok(id, &Done {}),
+                Err(e) => return Response::error(id, store_error(e)),
             },
             live_item = live_rx.recv(), if caught_up => match live_item {
                 Ok(item) => item,
@@ -489,7 +486,7 @@ async fn subscribe(
         };
         if !send_item(ctx, id, &item).await {
             // The connection is closing; nobody is left to answer.
-            return ok_response(id, &StreamEnded {});
+            return Response::ok(id, &Done {});
         }
     }
 }
@@ -507,16 +504,6 @@ async fn send_item(ctx: &RequestContext, id: RequestId, item: &SubscriptionItem)
         .send((ServerMessage::StreamItem(StreamItem { id, item }), None))
         .await
         .is_ok()
-}
-
-fn to_result<T: serde::Serialize>(value: &T) -> harness_proto::message::Outcome {
-    match serde_json::to_value(value) {
-        Ok(value) => harness_proto::message::Outcome::Result(value),
-        Err(e) => harness_proto::message::Outcome::Error(ErrorBody::new(
-            ErrorCode::Internal,
-            e.to_string(),
-        )),
-    }
 }
 
 fn forbidden() -> ErrorBody {

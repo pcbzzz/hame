@@ -71,40 +71,41 @@ impl Hello {
             },
         }
     }
-}
 
-/// Picks the reply for a client's hello: the newest protocol version and the first
-/// encoding both sides support.
-pub fn negotiate(hello: &Hello, daemon: DaemonInfo) -> HelloReply {
-    let version = SUPPORTED_PROTOCOL_VERSIONS
-        .iter()
-        .rev()
-        .find(|v| hello.protocol_versions.contains(v));
-    let Some(&protocol_version) = version else {
-        return HelloReply::Rejected(Rejected {
-            reason: RejectReason::NoCommonProtocolVersion,
-            message: format!(
-                "client supports protocol versions {:?}, daemon supports {:?}",
-                hello.protocol_versions, SUPPORTED_PROTOCOL_VERSIONS
-            ),
-            supported_protocol_versions: SUPPORTED_PROTOCOL_VERSIONS.to_vec(),
-        });
-    };
-    if !hello.encodings.iter().any(|e| e == ENCODING_JSON) {
-        return HelloReply::Rejected(Rejected {
-            reason: RejectReason::NoCommonEncoding,
-            message: format!(
-                "client offered encodings {:?}, daemon supports [\"json\"]",
-                hello.encodings
-            ),
-            supported_protocol_versions: SUPPORTED_PROTOCOL_VERSIONS.to_vec(),
-        });
+    /// The daemon's reply: the newest protocol version and the first encoding both sides
+    /// support.
+    pub fn negotiate(&self, daemon: DaemonInfo) -> HelloReply {
+        let version = SUPPORTED_PROTOCOL_VERSIONS
+            .iter()
+            .rev()
+            .find(|v| self.protocol_versions.contains(v));
+        let Some(&protocol_version) = version else {
+            return HelloReply::Rejected(Rejected {
+                reason: RejectReason::NoCommonProtocolVersion,
+                message: format!(
+                    "client supports protocol versions {:?}, daemon supports {:?}",
+                    self.protocol_versions, SUPPORTED_PROTOCOL_VERSIONS
+                ),
+                supported_protocol_versions: SUPPORTED_PROTOCOL_VERSIONS.to_vec(),
+            });
+        };
+        if !self.encodings.iter().any(|e| e == ENCODING_JSON) {
+            return HelloReply::Rejected(Rejected {
+                reason: RejectReason::NoCommonEncoding,
+                message: format!(
+                    "client offered encodings {:?}, daemon supports [\"{ENCODING_JSON}\"]",
+                    self.encodings
+                ),
+                supported_protocol_versions: SUPPORTED_PROTOCOL_VERSIONS.to_vec(),
+            });
+        }
+
+        HelloReply::Welcome(Welcome {
+            protocol_version,
+            encoding: ENCODING_JSON.to_string(),
+            daemon,
+        })
     }
-    HelloReply::Welcome(Welcome {
-        protocol_version,
-        encoding: ENCODING_JSON.to_string(),
-        daemon,
-    })
 }
 
 #[cfg(test)]
@@ -122,7 +123,7 @@ mod tests {
     fn picks_newest_common_version() {
         let mut hello = Hello::new("test");
         hello.protocol_versions = vec![1, 99];
-        match negotiate(&hello, daemon()) {
+        match hello.negotiate(daemon()) {
             HelloReply::Welcome(w) => assert_eq!(w.protocol_version, 1),
             other => panic!("unexpected {other:?}"),
         }
@@ -132,7 +133,7 @@ mod tests {
     fn rejects_without_common_version() {
         let mut hello = Hello::new("test");
         hello.protocol_versions = vec![999];
-        match negotiate(&hello, daemon()) {
+        match hello.negotiate(daemon()) {
             HelloReply::Rejected(r) => {
                 assert_eq!(r.reason, RejectReason::NoCommonProtocolVersion);
                 assert_eq!(r.supported_protocol_versions, SUPPORTED_PROTOCOL_VERSIONS);
@@ -146,7 +147,7 @@ mod tests {
         let mut hello = Hello::new("test");
         hello.encodings = vec!["cbor".into()];
         assert!(matches!(
-            negotiate(&hello, daemon()),
+            hello.negotiate(daemon()),
             HelloReply::Rejected(Rejected {
                 reason: RejectReason::NoCommonEncoding,
                 ..

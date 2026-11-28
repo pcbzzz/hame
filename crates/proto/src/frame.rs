@@ -21,7 +21,7 @@ pub enum FrameError {
 }
 
 /// Encodes a message as one complete frame (length prefix included).
-pub fn encode<T: Serialize>(message: &T) -> Result<Vec<u8>, FrameError> {
+fn encode<T: Serialize>(message: &T) -> Result<Vec<u8>, FrameError> {
     let body = serde_json::to_vec(message).map_err(FrameError::Encode)?;
     let len = u32::try_from(body.len())
         .ok()
@@ -30,6 +30,7 @@ pub fn encode<T: Serialize>(message: &T) -> Result<Vec<u8>, FrameError> {
     let mut frame = Vec::with_capacity(4 + body.len());
     frame.extend_from_slice(&len.to_be_bytes());
     frame.extend_from_slice(&body);
+
     Ok(frame)
 }
 
@@ -42,12 +43,13 @@ where
     let frame = encode(message)?;
     writer.write_all(&frame).await?;
     writer.flush().await?;
+
     Ok(())
 }
 
 /// Reads one frame's raw body. Returns `FrameError::Closed` if the stream ends cleanly
 /// before a new frame starts.
-pub async fn read_raw<R>(reader: &mut R) -> Result<Vec<u8>, FrameError>
+async fn read_raw<R>(reader: &mut R) -> Result<Vec<u8>, FrameError>
 where
     R: AsyncRead + Unpin,
 {
@@ -63,6 +65,7 @@ where
     }
     let mut body = vec![0u8; len as usize];
     reader.read_exact(&mut body).await?;
+
     Ok(body)
 }
 

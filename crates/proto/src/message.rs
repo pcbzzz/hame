@@ -96,6 +96,40 @@ pub enum ErrorCode {
     Unknown,
 }
 
+impl Response {
+    /// A successful response carrying `result`.
+    pub fn ok<T: Serialize>(id: RequestId, result: &T) -> Response {
+        Response {
+            id,
+            outcome: Outcome::result(result),
+        }
+    }
+
+    pub fn error(id: RequestId, error: ErrorBody) -> Response {
+        Response {
+            id,
+            outcome: Outcome::Error(error),
+        }
+    }
+}
+
+impl Outcome {
+    /// A successful outcome carrying `result`.
+    pub fn result<T: Serialize>(result: &T) -> Outcome {
+        Outcome::Result(serde_json::to_value(result).expect("results serialize to JSON"))
+    }
+
+    /// The typed result, or the error the daemon sent.
+    pub fn decode<T: DeserializeOwned>(self) -> Result<T, ErrorBody> {
+        match self {
+            Outcome::Result(value) => serde_json::from_value(value).map_err(|e| {
+                ErrorBody::new(ErrorCode::Internal, format!("could not decode result: {e}"))
+            }),
+            Outcome::Error(error) => Err(error),
+        }
+    }
+}
+
 impl ErrorBody {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
@@ -249,12 +283,14 @@ pub struct CredentialAddParams {
     pub label: Option<String>,
     pub secret: Secret,
     /// Check the credential with the provider before storing it.
-    #[serde(default = "default_true")]
+    #[serde(default = "CredentialAddParams::verify_by_default")]
     pub verify: bool,
 }
 
-fn default_true() -> bool {
-    true
+impl CredentialAddParams {
+    fn verify_by_default() -> bool {
+        true
+    }
 }
 
 /// A folder, for config, project and workspace calls.
@@ -355,6 +391,7 @@ impl Call {
             Call::CredentialAdd(p) => serde_json::to_value(p),
             Call::CredentialRemove(p) | Call::CredentialSetDefault(p) => serde_json::to_value(p),
         };
+
         value.expect("params serialize to JSON")
     }
 
@@ -380,6 +417,7 @@ impl Call {
                 )
             })
         }
+
         Ok(match request.method.as_str() {
             Self::DAEMON_STATUS => Call::DaemonStatus,
             Self::DAEMON_SHUTDOWN => Call::DaemonShutdown,
@@ -423,7 +461,8 @@ pub struct InputSendResult {
     pub id: InputId,
 }
 
-/// Result of calls that return nothing but success.
+/// Result of calls that return nothing but success, including `daemon.shutdown` and a
+/// `session.subscribe` stream that ended without an error.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Done {}
 
@@ -435,10 +474,6 @@ pub struct StatusResult {
     pub pid: u32,
     pub uptime_secs: u64,
 }
-
-/// Result of `daemon.shutdown`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct ShutdownResult {}
 
 /// Result of `session.create`, `session.rename`, `session.archive` and `session.unarchive`:
 /// the session as it is after the call.
@@ -490,38 +525,6 @@ pub struct CredentialListResult {
     pub credentials: Vec<CredentialInfo>,
 }
 
-/// Final result of a `session.subscribe` stream that ended without an error.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct StreamEnded {}
-
-/// Builds a successful response from a typed result.
-pub fn ok_response<T: Serialize>(id: RequestId, result: &T) -> Response {
-    match serde_json::to_value(result) {
-        Ok(value) => Response {
-            id,
-            outcome: Outcome::Result(value),
-        },
-        Err(e) => error_response(id, ErrorBody::new(ErrorCode::Internal, e.to_string())),
-    }
-}
-
-pub fn error_response(id: RequestId, error: ErrorBody) -> Response {
-    Response {
-        id,
-        outcome: Outcome::Error(error),
-    }
-}
-
-/// Decodes a response's result into a typed value.
-pub fn decode_result<T: DeserializeOwned>(outcome: Outcome) -> Result<T, ErrorBody> {
-    match outcome {
-        Outcome::Result(value) => serde_json::from_value(value).map_err(|e| {
-            ErrorBody::new(ErrorCode::Internal, format!("could not decode result: {e}"))
-        }),
-        Outcome::Error(error) => Err(error),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -538,13 +541,13 @@ mod tests {
 
     #[test]
     fn response_wire_shapes() {
-        let ok = ServerMessage::Response(ok_response(1, &ShutdownResult {}));
+        let ok = ServerMessage::Response(Response::ok(1, &Done {}));
         assert_eq!(
             serde_json::to_value(&ok).unwrap(),
             json!({"kind": "response", "id": 1, "result": {}})
         );
 
-        let err = ServerMessage::Response(error_response(
+        let err = ServerMessage::Response(Response::error(
             2,
             ErrorBody::new(ErrorCode::UnknownMethod, "nope"),
         ));
@@ -557,7 +560,7 @@ mod tests {
     #[test]
     fn responses_round_trip() {
         for msg in [
-            ServerMessage::Response(ok_response(
+            ServerMessage::Response(Response::ok(
                 1,
                 &StatusResult {
                     daemon_version: "1".into(),
@@ -566,7 +569,7 @@ mod tests {
                     uptime_secs: 3,
                 },
             )),
-            ServerMessage::Response(error_response(2, ErrorBody::new(ErrorCode::Internal, "x"))),
+            ServerMessage::Response(Response::error(2, ErrorBody::new(ErrorCode::Internal, "x"))),
         ] {
             let text = serde_json::to_string(&msg).unwrap();
             assert_eq!(serde_json::from_str::<ServerMessage>(&text).unwrap(), msg);
@@ -579,7 +582,7 @@ mod tests {
         let ServerMessage::Response(resp) = serde_json::from_str(newer).unwrap() else {
             panic!()
         };
-        let status: StatusResult = decode_result(resp.outcome).unwrap();
+        let status: StatusResult = resp.outcome.decode().unwrap();
         assert_eq!(status.daemon_version, "9");
 
         let unknown_kind = r#"{"kind":"notification","topic":"x"}"#;
@@ -594,9 +597,7 @@ mod tests {
             panic!()
         };
         assert_eq!(
-            decode_result::<ShutdownResult>(resp.outcome)
-                .unwrap_err()
-                .code,
+            resp.outcome.decode::<Done>().unwrap_err().code,
             ErrorCode::Unknown
         );
     }
