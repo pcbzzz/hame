@@ -54,11 +54,11 @@ impl SocketPath {
     }
 
     /// Its Windows named pipe name. Pipes live in their own namespace, so the name is derived
-    /// with a fixed hash (FNV-1a): daemon and client must compute the same name even when
-    /// built by different compiler versions.
+    /// with a fixed hash (FNV-1a) of the path as UTF-8: daemon and client must compute the
+    /// same name even when built by different compiler versions.
     pub fn pipe_name(&self) -> String {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for byte in self.0.as_os_str().as_encoded_bytes() {
+        for byte in self.0.to_string_lossy().as_bytes() {
             hash ^= u64::from(*byte);
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
