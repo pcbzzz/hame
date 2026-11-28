@@ -8,15 +8,15 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use common::{FakeHttp, Home};
-use harness_client::{Client, ConnectOptions, Subscription};
-use harness_proto::control::config::ProjectAdd;
-use harness_proto::control::session::SendMode;
-use harness_proto::control::session::{
+use hame_client::{Client, ConnectOptions, Subscription};
+use hame_proto::control::config::ProjectAdd;
+use hame_proto::control::session::SendMode;
+use hame_proto::control::session::{
     InputCancel, InputEdit, InputSend, InputSetMode, PermissionAnswer, SessionCreate,
     SessionInterrupt, SessionList, SessionSubscribe,
 };
-use harness_proto::control::session::{SessionEvent, SessionId, SubscriptionItem, TurnOutcome};
-use harness_proto::conversation::{Block, StopReason};
+use hame_proto::control::session::{SessionEvent, SessionId, SubscriptionItem, TurnOutcome};
+use hame_proto::conversation::{Block, StopReason};
 
 /// A real Anthropic response, recorded by `crates/llm/examples/record.rs`.
 const RECORDED_TEXT: &str = include_str!("../../llm/tests/fixtures/anthropic/text.sse");
@@ -25,7 +25,7 @@ const RECORDED_TEXT: &str = include_str!("../../llm/tests/fixtures/anthropic/tex
 fn start_daemon(home: &Home, api: &FakeHttp) {
     let out = home
         .cmd(&["status"])
-        .env("HARNESS_ANTHROPIC_BASE_URL", &api.base_url)
+        .env("HAME_ANTHROPIC_BASE_URL", &api.base_url)
         .output()
         .unwrap();
     assert!(
@@ -195,7 +195,7 @@ async fn without_a_credential_the_turn_fails_with_how_to_fix_it() {
         SessionEvent::TurnEnded {
             outcome: TurnOutcome::Failed { message },
         } => assert!(
-            message.contains("harness credential add anthropic"),
+            message.contains("hame credential add anthropic"),
             "{message}"
         ),
         other => panic!("expected a failed turn, got {other:?}"),
@@ -210,7 +210,7 @@ async fn without_a_credential_the_turn_fails_with_how_to_fix_it() {
         .sessions;
     assert_eq!(
         info[0].state,
-        harness_proto::control::session::SessionState::Error
+        hame_proto::control::session::SessionState::Error
     );
 }
 
@@ -241,7 +241,7 @@ async fn interrupt_and_inbox_calls_reach_the_daemon() {
             .call(InputSetMode {
                 session,
                 id: missing,
-                mode: harness_proto::control::session::InputMode::Steer,
+                mode: hame_proto::control::session::InputMode::Steer,
             })
             .await
             .unwrap_err(),
@@ -261,7 +261,7 @@ async fn interrupt_and_inbox_calls_reach_the_daemon() {
         .call(PermissionAnswer {
             session,
             id: missing,
-            answer: harness_proto::control::session::Answer::Allow { remember: None },
+            answer: hame_proto::control::session::Answer::Allow { remember: None },
         })
         .await
         .unwrap_err();

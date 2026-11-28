@@ -20,7 +20,7 @@ Some things are cheap now and painful to retrofit, so phase 1 gets their shape r
 One machine, one user, terminal only.
 
 - Daemon with the singleton socket lock, auto-start from clients
-- Process supervisor (`harness supervisor`) running commands, so they outlive the daemon
+- Process supervisor (`hame supervisor`) running commands, so they outlive the daemon
 - Control protocol over the Unix socket
 - Sessions as event logs in SQLite; subscribe with cursors
 - Agent loop through the `llm` crate, with the Anthropic adapter

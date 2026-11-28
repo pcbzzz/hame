@@ -1,13 +1,13 @@
 [package]
-name = "harness-store"
-description = "SQLite event store for harness sessions"
+name = "hame-store"
+description = "SQLite event store for hame sessions"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-harness-proto.workspace = true
+hame-proto.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

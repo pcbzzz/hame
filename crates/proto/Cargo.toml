@@ -1,6 +1,6 @@
 [package]
-name = "harness-proto"
-description = "Everything that crosses the wire between harness processes"
+name = "hame-proto"
+description = "Everything that crosses the wire between hame processes"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

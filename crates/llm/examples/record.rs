@@ -3,7 +3,7 @@
 //! Needs a key, and costs a few cents (short prompts, one web search):
 //!
 //! ```sh
-//! ANTHROPIC_API_KEY=... cargo run -p harness-llm --example record
+//! ANTHROPIC_API_KEY=... cargo run -p hame-llm --example record
 //! ```
 //!
 //! Writes the raw response bytes to `crates/llm/tests/fixtures/anthropic/<scenario>.sse`.
@@ -16,8 +16,8 @@
 
 use std::path::{Path, PathBuf};
 
-use harness_llm::anthropic::{self, API_VERSION, DEFAULT_BASE_URL, request};
-use harness_llm::{Block, Message, Request, Role, ToolDef};
+use hame_llm::anthropic::{self, API_VERSION, DEFAULT_BASE_URL, request};
+use hame_llm::{Block, Message, Request, Role, ToolDef};
 use serde_json::{Value, json};
 
 /// The credential name recorded blocks are tagged with. Tests use the same name.
@@ -140,11 +140,11 @@ fn scenarios() -> Vec<Scenario> {
                 "source": {
                     "type": "text",
                     "media_type": "text/plain",
-                    "data": "The harness daemon stores sessions in SQLite. \
+                    "data": "The hame daemon stores sessions in SQLite. \
                              Each session is an append-only event log. \
                              Clients subscribe from a cursor and receive history, then live events.",
                 },
-                "title": "Harness notes",
+                "title": "Hame notes",
                 "citations": {"enabled": true},
             })],
             ..scenario(

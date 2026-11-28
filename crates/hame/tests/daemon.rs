@@ -1,5 +1,5 @@
-//! End-to-end tests: real `harness` processes against a real daemon, each test in its own
-//! temporary HARNESS_HOME (kept short, since socket paths are length-limited).
+//! End-to-end tests: real `hame` processes against a real daemon, each test in its own
+//! temporary HAME_HOME (kept short, since socket paths are length-limited).
 
 mod common;
 
@@ -8,8 +8,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use common::{BIN, Home, wait_until};
-use harness_client::{Client, ClientError, ConnectOptions};
-use harness_proto::control::DaemonStatus;
+use hame_client::{Client, ClientError, ConnectOptions};
+use hame_proto::control::DaemonStatus;
 
 #[test]
 fn status_auto_starts_the_daemon_and_stop_cleans_up() {
@@ -107,7 +107,7 @@ fn too_long_socket_path_fails_clearly() {
     std::fs::create_dir_all(&long).unwrap();
     let out = Command::new(BIN)
         .arg("daemon")
-        .env("HARNESS_HOME", &long)
+        .env("HAME_HOME", &long)
         .output()
         .unwrap();
     assert!(!out.status.success());
@@ -163,10 +163,10 @@ async fn concurrent_calls_on_one_connection() {
 #[cfg(unix)]
 #[tokio::test]
 async fn unknown_method_keeps_the_connection_open() {
-    use harness_proto::control::Control;
-    use harness_proto::rpc::frame::{FrameReader, FrameWriter};
-    use harness_proto::rpc::handshake::{Hello, HelloReply};
-    use harness_proto::rpc::message::{ClientMessage, ErrorCode, Outcome, Request, ServerMessage};
+    use hame_proto::control::Control;
+    use hame_proto::rpc::frame::{FrameReader, FrameWriter};
+    use hame_proto::rpc::handshake::{Hello, HelloReply};
+    use hame_proto::rpc::message::{ClientMessage, ErrorCode, Outcome, Request, ServerMessage};
     use interprocess::local_socket::{GenericFilePath, tokio::Stream, tokio::prelude::*};
 
     let home = Home::new();

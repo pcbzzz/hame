@@ -5,10 +5,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use harness_llm::Provider;
-use harness_llm::anthropic::{Anthropic, AnthropicConfig};
-use harness_llm::catalog;
-use harness_proto::conversation::ProviderId;
+use hame_llm::Provider;
+use hame_llm::anthropic::{Anthropic, AnthropicConfig};
+use hame_llm::catalog;
+use hame_proto::conversation::ProviderId;
 
 use crate::config::ConfigService;
 use crate::credentials::Credentials;

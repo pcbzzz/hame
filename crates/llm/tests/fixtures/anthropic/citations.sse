@@ -20,10 +20,10 @@ event: content_block_start
 data: {"type":"content_block_start","index":1,"content_block":{"citations":[],"type":"text","text":""}     }
 
 event: content_block_delta
-data: {"type":"content_block_delta","index":1,"delta":{"type":"citations_delta","citation":{"type":"char_location","cited_text":"The harness daemon stores sessions in SQLite. ","document_index":0,"document_title":"Harness notes","start_char_index":0,"end_char_index":46}}        }
+data: {"type":"content_block_delta","index":1,"delta":{"type":"citations_delta","citation":{"type":"char_location","cited_text":"The hame daemon stores sessions in SQLite. ","document_index":0,"document_title":"Hame notes","start_char_index":0,"end_char_index":43}}        }
 
 event: content_block_delta
-data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"The harness daemon st"}   }
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"The hame daemon st"}   }
 
 event: content_block_delta
 data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"ores sessions in SQL"} }
@@ -50,7 +50,7 @@ event: content_block_start
 data: {"type":"content_block_start","index":3,"content_block":{"citations":[],"type":"text","text":""}    }
 
 event: content_block_delta
-data: {"type":"content_block_delta","index":3,"delta":{"type":"citations_delta","citation":{"type":"char_location","cited_text":"Each session is an append-only event log. ","document_index":0,"document_title":"Harness notes","start_char_index":46,"end_char_index":88}} }
+data: {"type":"content_block_delta","index":3,"delta":{"type":"citations_delta","citation":{"type":"char_location","cited_text":"Each session is an append-only event log. ","document_index":0,"document_title":"Hame notes","start_char_index":43,"end_char_index":85}} }
 
 event: content_block_delta
 data: {"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":"an append-only event"}}

@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use harness_proto::conversation::ToolDef;
+use hame_proto::conversation::ToolDef;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

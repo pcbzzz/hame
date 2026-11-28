@@ -2,16 +2,16 @@
 //! the data folder that only this user can read (what `gh`, the AWS CLI and Claude Code do
 //! on Linux). Encrypting that file with a key stored next to it would add nothing.
 //!
-//! `HARNESS_SECRET_STORE` picks explicitly: `keychain`, `file`, or `auto` (the default:
+//! `HAME_SECRET_STORE` picks explicitly: `keychain`, `file`, or `auto` (the default:
 //! keychain, falling back to the file when the keychain can't be used).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use harness_platform::fs::PrivatePath;
-use harness_platform::paths::Paths;
-use harness_proto::control::credential::Secret;
+use hame_platform::fs::PrivatePath;
+use hame_platform::paths::Paths;
+use hame_proto::control::credential::Secret;
 use tracing::warn;
 use zeroize::Zeroizing;
 
@@ -21,7 +21,7 @@ pub enum SecretError {
     Keychain(String),
     #[error("secrets file {path}: {message}")]
     File { path: PathBuf, message: String },
-    #[error("unknown HARNESS_SECRET_STORE value `{0}` (use keychain, file or auto)")]
+    #[error("unknown HAME_SECRET_STORE value `{0}` (use keychain, file or auto)")]
     UnknownStore(String),
 }
 
@@ -33,10 +33,10 @@ pub trait SecretStore: Send + Sync + std::fmt::Debug {
     fn delete(&self, id: &str) -> Result<(), SecretError>;
 }
 
-/// Opens the store chosen by `HARNESS_SECRET_STORE` (default `auto`).
+/// Opens the store chosen by `HAME_SECRET_STORE` (default `auto`).
 pub fn open(paths: &Paths) -> Result<Box<dyn SecretStore>, SecretError> {
     let file = FileStore::new(paths.data.join("credentials.json"));
-    let choice = std::env::var("HARNESS_SECRET_STORE").unwrap_or_else(|_| "auto".into());
+    let choice = std::env::var("HAME_SECRET_STORE").unwrap_or_else(|_| "auto".into());
     Ok(match choice.as_str() {
         "file" => Box::new(file),
         "keychain" => Box::new(KeychainStore::new(paths)),
@@ -49,7 +49,7 @@ pub fn open(paths: &Paths) -> Result<Box<dyn SecretStore>, SecretError> {
 }
 
 /// The OS keychain. Entries are named after the data folder, so separate installs
-/// (different `HARNESS_HOME`s) don't share secrets.
+/// (different `HAME_HOME`s) don't share secrets.
 #[derive(Debug)]
 pub struct KeychainStore {
     service: String,
@@ -58,7 +58,7 @@ pub struct KeychainStore {
 impl KeychainStore {
     pub fn new(paths: &Paths) -> Self {
         Self {
-            service: format!("harness ({})", paths.data.display()),
+            service: format!("hame ({})", paths.data.display()),
         }
     }
 
@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn file_store_round_trip_and_permissions() {
-        let dir = std::env::temp_dir().join(format!("harness-secrets-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hame-secrets-{}", std::process::id()));
         let store = FileStore::new(dir.join("credentials.json"));
         assert_eq!(store.get("a").unwrap(), None);
         store.set("a", &Secret::new("one")).unwrap();
@@ -220,12 +220,12 @@ mod tests {
     }
 
     /// Touches the real OS keychain, so it's skipped unless asked for:
-    /// `cargo nextest run -p harness-daemon --run-ignored only -E 'test(keychain)'`
+    /// `cargo nextest run -p hame-daemon --run-ignored only -E 'test(keychain)'`
     #[test]
     #[ignore = "uses the real OS keychain"]
     fn keychain_round_trip() {
         let store = KeychainStore {
-            service: format!("harness-keychain-test-{}", std::process::id()),
+            service: format!("hame-keychain-test-{}", std::process::id()),
         };
         let id = "test-credential";
         assert_eq!(store.get(id).unwrap(), None, "starts empty");

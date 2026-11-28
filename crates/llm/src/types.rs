@@ -1,8 +1,8 @@
 //! Types for talking to providers: the request, streaming events and the finished
 //! response. The conversation itself (messages, blocks, tools) is defined in
-//! `harness_proto::conversation` and re-exported here.
+//! `hame_proto::conversation` and re-exported here.
 
-pub use harness_proto::conversation::{
+pub use hame_proto::conversation::{
     Block, Message, ProviderId, Raw, Role, StopReason, ToolDef, Usage,
 };
 

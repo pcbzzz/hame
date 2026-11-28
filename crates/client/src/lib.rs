@@ -1,4 +1,4 @@
-//! Client library for the harness daemon: connect (starting the daemon if needed), then make
+//! Client library for the hame daemon: connect (starting the daemon if needed), then make
 //! typed control calls with [`Client::call`] and [`Client::stream`].
 
 mod spawn;
@@ -6,16 +6,16 @@ mod spawn;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use harness_platform::paths::Paths;
-use harness_platform::socket::ConnectError;
-use harness_proto::control::Control;
-use harness_proto::rpc::client;
-use harness_proto::rpc::frame::FrameError;
-use harness_proto::rpc::handshake::{Hello, Rejected, Welcome};
-use harness_proto::rpc::message::ErrorBody;
-use harness_proto::rpc::{Method, Service, Streaming};
+use hame_platform::paths::Paths;
+use hame_platform::socket::ConnectError;
+use hame_proto::control::Control;
+use hame_proto::rpc::client;
+use hame_proto::rpc::frame::FrameError;
+use hame_proto::rpc::handshake::{Hello, Rejected, Welcome};
+use hame_proto::rpc::message::ErrorBody;
+use hame_proto::rpc::{Method, Service, Streaming};
 
-pub use harness_proto::rpc::client::Subscription;
+pub use hame_proto::rpc::client::Subscription;
 pub use spawn::AutoStart;
 
 #[derive(Debug, thiserror::Error)]

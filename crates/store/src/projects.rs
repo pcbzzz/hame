@@ -1,7 +1,7 @@
 //! Trusted projects: adding a project is trusting it (D57). Stored here, in the daemon,
 //! never in the repo.
 
-use harness_proto::control::config::ProjectInfo;
+use hame_proto::control::config::ProjectInfo;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use tokio::sync::oneshot;
 

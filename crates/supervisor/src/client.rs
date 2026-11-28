@@ -1,13 +1,13 @@
 //! The daemon's side of the supervisor connection: connect, then typed supervisor calls.
 
-use harness_platform::paths::Paths;
-use harness_platform::socket::ConnectError;
-use harness_proto::rpc::client::{self, Subscription};
-use harness_proto::rpc::frame::FrameError;
-use harness_proto::rpc::handshake::{Hello, Rejected, Welcome};
-use harness_proto::rpc::message::ErrorBody;
-use harness_proto::rpc::{Method, Streaming};
-use harness_proto::supervisor::Supervisor;
+use hame_platform::paths::Paths;
+use hame_platform::socket::ConnectError;
+use hame_proto::rpc::client::{self, Subscription};
+use hame_proto::rpc::frame::FrameError;
+use hame_proto::rpc::handshake::{Hello, Rejected, Welcome};
+use hame_proto::rpc::message::ErrorBody;
+use hame_proto::rpc::{Method, Streaming};
+use hame_proto::supervisor::Supervisor;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {

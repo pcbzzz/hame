@@ -49,7 +49,7 @@ The per-turn ledger ([messaging.md](messaging.md)) uses the same mechanism later
 **Decided:**
 
 - **File names:** in each folder, `AGENTS.override.md` first, then `AGENTS.md`, then `CLAUDE.md` as a fallback when the folder has no `AGENTS.md`. At most one file per folder. (opencode and pi work this way; Claude Code now reads `AGENTS.md` too, as a fallback to its own `CLAUDE.md`.)
-- **Which folders:** the global file (`~/.config/harness/AGENTS.md`), then every folder from the workspace root down to the working directory (outside any workspace: from the git repository root, or just the working directory if it isn't in a repo), concatenated in that order. Because a workspace root like `~/Projects` sits above its projects, its `AGENTS.md` applies to every project inside with no special handling.
+- **Which folders:** the global file (`~/.config/hame/AGENTS.md`), then every folder from the workspace root down to the working directory (outside any workspace: from the git repository root, or just the working directory if it isn't in a repo), concatenated in that order. Because a workspace root like `~/Projects` sits above its projects, its `AGENTS.md` applies to every project inside with no special handling.
 - **Subfolders** load lazily: the first time the agent reads or edits a file in a folder with its own instruction file, that file is appended as a message (like Claude Code).
 - **`@path` imports**, resolved relative to the importing file, up to 4 levels deep (like Claude Code). Imports pointing outside the project ask first.
 - **Size budget:** 32 KiB total by default (like Codex), configurable.

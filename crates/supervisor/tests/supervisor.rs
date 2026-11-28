@@ -3,12 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use harness_platform::paths::Paths;
-use harness_proto::rpc::client::Subscription;
-use harness_proto::supervisor::{
+use hame_platform::paths::Paths;
+use hame_proto::rpc::client::Subscription;
+use hame_proto::supervisor::{
     Forget, List, ProcessInfo, ProcessState, Signal, Spawn, StopSignal, Watch,
 };
-use harness_supervisor::{ClientError, Options, SupervisorClient};
+use hame_supervisor::{ClientError, Options, SupervisorClient};
 
 struct Running {
     _dir: tempfile::TempDir,
@@ -31,7 +31,7 @@ async fn start() -> Running {
     let paths = Paths::in_folder(&root);
     let run_paths = paths.clone();
     let task = tokio::spawn(async move {
-        harness_supervisor::run(
+        hame_supervisor::run(
             run_paths,
             Options {
                 idle_timeout: Duration::from_secs(600),
@@ -141,9 +141,9 @@ async fn working_directory_and_environment() {
     let s = start().await;
     let client = SupervisorClient::connect(&s.paths).await.unwrap();
     let work = tempfile::tempdir().unwrap();
-    let mut spec = spec("env", &["sh", "-c", "pwd; echo \"$HARNESS_TEST_VAR\""]);
+    let mut spec = spec("env", &["sh", "-c", "pwd; echo \"$HAME_TEST_VAR\""]);
     spec.cwd = Some(work.path().display().to_string());
-    spec.env = vec![("HARNESS_TEST_VAR".into(), "set by spec".into())];
+    spec.env = vec![("HAME_TEST_VAR".into(), "set by spec".into())];
     let info = run_to_exit(&client, spec).await;
     let out = output(&info);
     let mut lines = out.lines();

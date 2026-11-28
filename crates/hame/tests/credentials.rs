@@ -7,7 +7,7 @@ use std::io::Write;
 use std::process::{Output, Stdio};
 
 use common::{FakeHttp, Home};
-use harness_proto::control::credential::CredentialInfo;
+use hame_proto::control::credential::CredentialInfo;
 
 const KEY_A: &str = "sk-ant-test-key-A-1234WXYZ";
 const KEY_B: &str = "sk-ant-test-key-B-9999ABCD";
@@ -17,7 +17,7 @@ const KEY_B: &str = "sk-ant-test-key-B-9999ABCD";
 fn start_daemon(home: &Home, base_url: &str) {
     let out = home
         .cmd(&["status"])
-        .env("HARNESS_ANTHROPIC_BASE_URL", base_url)
+        .env("HAME_ANTHROPIC_BASE_URL", base_url)
         .output()
         .unwrap();
     assert!(
@@ -110,7 +110,7 @@ fn secrets_never_leak_into_output_logs_or_the_database() {
     assert!(!stderr(&out).contains(KEY_A));
 
     let paths = home.paths();
-    for file in ["harness.db", "harness.db-wal", "harness.db-shm"] {
+    for file in ["hame.db", "hame.db-wal", "hame.db-shm"] {
         let path = paths.data.join(file);
         if let Ok(bytes) = std::fs::read(&path) {
             assert!(

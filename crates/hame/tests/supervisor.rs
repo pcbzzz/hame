@@ -1,4 +1,4 @@
-//! The real `harness supervisor` process: singleton, idle exit, starting on demand, and
+//! The real `hame supervisor` process: singleton, idle exit, starting on demand, and
 //! recovering after the supervisor itself is killed.
 
 mod common;
@@ -7,13 +7,13 @@ use std::process::{Child, Stdio};
 use std::time::Duration;
 
 use common::{Home, wait_until};
-use harness_proto::supervisor::{List, ProcessState, Spawn};
-use harness_supervisor::SupervisorClient;
+use hame_proto::supervisor::{List, ProcessState, Spawn};
+use hame_supervisor::SupervisorClient;
 
 fn spawn_supervisor(home: &Home, idle_secs: &str) -> Child {
     let child = home
         .cmd(&["supervisor"])
-        .env("HARNESS_SUPERVISOR_IDLE_SECS", idle_secs)
+        .env("HAME_SUPERVISOR_IDLE_SECS", idle_secs)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()

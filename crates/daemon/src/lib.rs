@@ -1,4 +1,4 @@
-//! The harness daemon: one per machine (per OS user), reached by every client.
+//! The hame daemon: one per machine (per OS user), reached by every client.
 //!
 //! Startup order matters:
 //! 1. Create the private runtime folder.
@@ -18,11 +18,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use harness_platform::fs::PrivatePath;
-use harness_platform::lock::{LockError, SingletonLock};
-use harness_platform::paths::Paths;
-use harness_platform::socket;
-use harness_store::{Store, StoreError};
+use hame_platform::fs::PrivatePath;
+use hame_platform::lock::{LockError, SingletonLock};
+use hame_platform::paths::Paths;
+use hame_platform::socket;
+use hame_store::{Store, StoreError};
 use interprocess::local_socket::tokio::prelude::*;
 use tokio::sync::watch;
 use tracing::{info, warn};
@@ -31,7 +31,7 @@ use tracing::{info, warn};
 pub enum RunError {
     #[error("a daemon is already running")]
     AlreadyRunning,
-    #[error("socket path {0} is too long for this OS (max {max} bytes); set HARNESS_HOME to a shorter folder", max = harness_platform::socket::MAX_PATH_LEN)]
+    #[error("socket path {0} is too long for this OS (max {max} bytes); set HAME_HOME to a shorter folder", max = hame_platform::socket::MAX_PATH_LEN)]
     SocketPathTooLong(PathBuf),
     #[error("opening the session store: {0}")]
     Store(#[from] StoreError),
@@ -124,10 +124,8 @@ pub async fn run(paths: Paths, stop: impl Future<Output = ()>) -> Result<(), Run
             home: std::env::var_os("HOME").map_or_else(|| "/".into(), Into::into),
             shell: std::env::var("SHELL")
                 .ok()
-                .and_then(|shell| harness_shell::Shell::from_path(&shell)),
-            search_path: harness_shell::SearchPath::new(
-                &std::env::var_os("PATH").unwrap_or_default(),
-            ),
+                .and_then(|shell| hame_shell::Shell::from_path(&shell)),
+            search_path: hame_shell::SearchPath::new(&std::env::var_os("PATH").unwrap_or_default()),
         }),
         agent::LoopOptions::default(),
         paths.results(),

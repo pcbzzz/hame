@@ -1,17 +1,17 @@
 //! The permission check before a tool call runs: the session's rules (config and stored
-//! grants), mode and folders, decided by `harness_permissions`.
+//! grants), mode and folders, decided by `hame_permissions`.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use harness_permissions::{Anchors, Context, Decision, Request, Rule, RuleSet};
-use harness_platform::paths::Paths;
-use harness_proto::control::config::{Level, Sourced};
-use harness_proto::control::session::{GrantScope, Remember, SessionId};
-use harness_shell::{SearchPath, Shell};
-use harness_store::{Grant, Store};
+use hame_permissions::{Anchors, Context, Decision, Request, Rule, RuleSet};
+use hame_platform::paths::Paths;
+use hame_proto::control::config::{Level, Sourced};
+use hame_proto::control::session::{GrantScope, Remember, SessionId};
+use hame_shell::{SearchPath, Shell};
+use hame_store::{Grant, Store};
 use tracing::warn;
 
 use crate::config::ConfigService;
@@ -70,7 +70,7 @@ pub(crate) struct ConfiguredGate {
 }
 
 impl ConfiguredGate {
-    /// Built-in protections: harness's own folders, never readable or writable by agents
+    /// Built-in protections: hame's own folders, never readable or writable by agents
     /// (the session's own folders are let through by `session_dirs`).
     fn forbidden(&self) -> Vec<PathBuf> {
         vec![
@@ -294,7 +294,7 @@ mod tests {
         );
         // A repo file can deny (anchored at the project) but not allow.
         write(
-            &Path::new(&app).join(".harness/config.toml"),
+            &Path::new(&app).join(".hame/config.toml"),
             "[permissions]\ndeny = [\"Edit(/secrets/**)\"]\nallow = [\"Bash(curl *)\"]\n",
         );
         let s = Uuid::now_v7();
@@ -309,7 +309,7 @@ mod tests {
             env.check(s, &app, secret).await,
             Decision::Deny { .. }
         ));
-        // Reads inside the project run; harness's own folders are off limits, except the
+        // Reads inside the project run; hame's own folders are off limits, except the
         // session's own.
         let inside = Access::Read(Path::new(&app).join("src/main.rs"));
         assert_eq!(env.check(s, &app, inside).await, Decision::Allow);

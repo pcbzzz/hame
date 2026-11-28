@@ -65,4 +65,4 @@ Grouped by area. When one is settled, record it in [decisions.md](decisions.md) 
 ## Project
 
 - **Minimum OS versions** for macOS, iOS and Linux.
-- **Product name.** `harness` is a working name; a real name comes later.
+- **Product name.** `hame` is a working name; a real name comes later.

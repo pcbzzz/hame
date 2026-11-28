@@ -7,7 +7,7 @@
 ```
 Workspace  ~/Projects              settings: credential pool, default model,
 │                                  permission rules, instructions
-└─ Project  ~/Projects/ai-harness  a folder; can be synced to other nodes;
+└─ Project  ~/Projects/hame  a folder; can be synced to other nodes;
    │                               settings override the workspace's
    ├─ Session  "event log design"
    ├─ Session  "fix socket lock"
@@ -42,9 +42,9 @@ A project can exist on several of your nodes. The daemon tracks where, so agents
 Replicated across your nodes through gossip ([networking.md](networking.md)):
 
 ```
-project: ai-harness
-  macbook:  ~/Projects/ai-harness   (source of truth)
-  x86-box:  ~/work/ai-harness       last synced from macbook at commit abc123, 2 min ago
+project: hame
+  macbook:  ~/Projects/hame   (source of truth)
+  x86-box:  ~/work/hame       last synced from macbook at commit abc123, 2 min ago
 ```
 
 - Agents use the project name; the daemon resolves the path on each node.
@@ -56,7 +56,7 @@ project: ai-harness
 
 **Git repos:**
 
-- **Your node is the git remote.** harness ships a git remote helper (`git-remote-harness`), so to git another of your nodes looks like any remote (`harness://macbook/ai-harness`). git does the work (packfiles, deltas, only what's missing); iroh carries the bytes.
+- **Your node is the git remote.** hame ships a git remote helper (`git-remote-hame`), so to git another of your nodes looks like any remote (`hame://macbook/hame`). git does the work (packfiles, deltas, only what's missing); iroh carries the bytes.
 - **The target needs no access to the git host:** no SSH key, no token, no route to GitHub. That's how a box on a private network gets a project.
 - **Unpushed commits and local branches come along,** which a clone from GitHub wouldn't give you.
 - **Uncommitted changes** (modified tracked files and new untracked ones) go across as a patch on top, so the copy matches the working tree, not just the last commit.

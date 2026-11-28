@@ -2,12 +2,12 @@
 
 use std::path::{Path, PathBuf};
 
-use harness_permissions::{Anchors, Context, Decision, Request, Rule, RuleSet};
-use harness_proto::control::config::PermissionMode::{self, AcceptEdits, AllowAll, Ask, ReadOnly};
-use harness_shell::{SearchPath, Shell};
+use hame_permissions::{Anchors, Context, Decision, Request, Rule, RuleSet};
+use hame_proto::control::config::PermissionMode::{self, AcceptEdits, AllowAll, Ask, ReadOnly};
+use hame_shell::{SearchPath, Shell};
 
-const HARNESS_DATA: &str = "/home/me/.local/share/harness";
-const SESSION: &str = "/home/me/.local/share/harness/sessions/s1";
+const HAME_DATA: &str = "/home/me/.local/share/hame";
+const SESSION: &str = "/home/me/.local/share/hame/sessions/s1";
 
 struct Setup {
     rules: RuleSet,
@@ -37,7 +37,7 @@ fn setup(allow: &[&str], ask: &[&str], deny: &[&str]) -> Setup {
         },
         search_path: SearchPath::new("/usr/local/bin:/usr/bin:/bin:.".as_ref()),
         roots: vec![PathBuf::from("/w/app")],
-        forbidden: vec![PathBuf::from(HARNESS_DATA)],
+        forbidden: vec![PathBuf::from(HAME_DATA)],
         session: vec![PathBuf::from(SESSION)],
     }
 }
@@ -110,20 +110,16 @@ fn reads_outside_the_project_ask_unless_a_rule_allows_them() {
 }
 
 #[test]
-fn harness_data_is_refused_even_in_allow_all_except_the_sessions_own() {
+fn hame_data_is_refused_even_in_allow_all_except_the_sessions_own() {
     let s = setup(&["Read"], &[], &[]);
 
+    assert!(denies(&s.read(AllowAll, &format!("{HAME_DATA}/hame.db"))));
+    assert!(denies(&s.write(AllowAll, &format!("{HAME_DATA}/config"))));
     assert!(denies(
-        &s.read(AllowAll, &format!("{HARNESS_DATA}/harness.db"))
+        &s.run(AllowAll, &format!("echo x > {HAME_DATA}/hame.db"))
     ));
     assert!(denies(
-        &s.write(AllowAll, &format!("{HARNESS_DATA}/config"))
-    ));
-    assert!(denies(
-        &s.run(AllowAll, &format!("echo x > {HARNESS_DATA}/harness.db"))
-    ));
-    assert!(denies(
-        &s.run(AllowAll, "echo x > ~/.local/share/harness/harness.db")
+        &s.run(AllowAll, "echo x > ~/.local/share/hame/hame.db")
     ));
     assert_eq!(
         s.read(Ask, &format!("{SESSION}/result.txt")),
@@ -152,7 +148,7 @@ fn protected_paths_ask_even_in_accept_edits() {
     let s = setup(&["Edit"], &[], &[]);
 
     assert!(asks(&s.write(AcceptEdits, "/w/app/.git/hooks/pre-commit")));
-    assert!(asks(&s.write(AcceptEdits, "/w/app/.harness/config.toml")));
+    assert!(asks(&s.write(AcceptEdits, "/w/app/.hame/config.toml")));
     assert!(asks(&s.write(AcceptEdits, "/w/app/.GITMODULES")));
     assert_eq!(
         s.write(AcceptEdits, "/w/app/.github/workflows/ci.yml"),

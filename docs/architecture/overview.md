@@ -31,8 +31,8 @@ One iroh endpoint per node serves several protocols, told apart by ALPN: our two
 
 | Traffic | Protocol (ALPN names proposed) | Between | Carries |
 |---|---|---|---|
-| Control | `harness/client/1` | client ↔ node | drive sessions, stream session events, answer permission prompts |
-| Peer | `harness/peer/1` | node ↔ node | envelopes: session messages, redirects, receipts |
+| Control | `hame/client/1` | client ↔ node | drive sessions, stream session events, answer permission prompts |
+| Peer | `hame/peer/1` | node ↔ node | envelopes: session messages, redirects, receipts |
 | Gossip | iroh-gossip | node ↔ node (own nodes) | device list, revocations, presence, session directory, node capabilities |
 | Blobs | iroh-blobs | node ↔ node | file and directory transfer |
 
@@ -48,9 +48,9 @@ It helps to think in three layers:
 
 ## Crate layout
 
-**Decided:** a crate is created only when there is code to put in it, never scaffolded empty ahead of time. Phase 1 needs `proto`, `platform`, `store`, `supervisor`, `config`, `shell`, `permissions`, `llm`, `daemon`, `client` and `harness`; the others appear in later phases. Folders are unprefixed; Cargo package names carry the project prefix (`harness-proto`). **Proposed:** the split into crates below.
+**Decided:** a crate is created only when there is code to put in it, never scaffolded empty ahead of time. Phase 1 needs `proto`, `platform`, `store`, `supervisor`, `config`, `shell`, `permissions`, `llm`, `daemon`, `client` and `hame`; the others appear in later phases. Folders are unprefixed; Cargo package names carry the project prefix (`hame-proto`). **Proposed:** the split into crates below.
 
-There is one `harness` binary (D42, D52), built by the `harness` crate: no arguments opens the TUI, subcommands are the CLI, and `harness daemon` and `harness supervisor` run the daemon library and the process supervisor. The TUI is part of that crate, not a crate of its own.
+There is one `hame` binary (D42, D52), built by the `hame` crate: no arguments opens the TUI, subcommands are the CLI, and `hame daemon` and `hame supervisor` run the daemon library and the process supervisor. The TUI is part of that crate, not a crate of its own.
 
 ```
 crates/
@@ -64,16 +64,16 @@ crates/
   shell             # reading shell commands with tree-sitter: plain parts, words, wrappers, redirects. Describes, decides nothing
   permissions       # permission decisions: rules, modes, protected paths, policy on commands read by shell. No I/O
   supervisor        # the process supervisor and the client the daemon uses
-  platform          # OS plumbing: where harness keeps its files, singleton lock, private files, local sockets, detached processes
+  platform          # OS plumbing: where hame keeps its files, singleton lock, private files, local sockets, detached processes
   client            # client library: connect (local or iroh), auth, subscribe, reconnect
   ffi               # UniFFI bindings over client, for Swift (and later Kotlin)
-  harness           # the `harness` binary: CLI, TUI, and entry points for daemon and supervisor
+  hame           # the `hame` binary: CLI, TUI, and entry points for daemon and supervisor
 apps/
   apple/            # one SwiftUI multiplatform app (iOS + macOS)
 service/            # later: self-hostable service node (relay, push gateway, store-and-forward)
 ```
 
-Dependency direction: `proto` ← `identity` ← `net` ← `daemon` / `client` ← `ffi` / `harness`. The daemon also depends on `llm`, which depends only on `proto`, where the canonical conversation types live (session events store them). Client code never depends on the daemon crate; only the binary's entry point links it.
+Dependency direction: `proto` ← `identity` ← `net` ← `daemon` / `client` ← `ffi` / `hame`. The daemon also depends on `llm`, which depends only on `proto`, where the canonical conversation types live (session events store them). Client code never depends on the daemon crate; only the binary's entry point links it.
 
 ## Where things live
 

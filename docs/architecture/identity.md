@@ -47,7 +47,7 @@ Proposed flow:
    During this step the user also chooses which provider credentials the new node receives: all, selected, or none ([credentials.md](credentials.md)).
 4. The new list gossips to all nodes.
 
-For headless boxes: `harness node add user@host` uses SSH once to install the daemon, then runs the same pairing over the SSH session. After that, SSH isn't needed.
+For headless boxes: `hame node add user@host` uses SSH once to install the daemon, then runs the same pairing over the SSH session. After that, SSH isn't needed.
 
 ## Revocation
 

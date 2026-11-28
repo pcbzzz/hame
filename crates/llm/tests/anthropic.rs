@@ -8,12 +8,12 @@ mod support;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use harness_llm::anthropic::{self, Anthropic, AnthropicConfig, request};
-use harness_llm::{
+use hame_llm::anthropic::{self, Anthropic, AnthropicConfig, request};
+use hame_llm::{
     Block, BlockKind, Completion, ErrorKind, Event, LlmError, Message, Provider, Request, Role,
     StopReason, ToolDef,
 };
-use harness_proto::control::credential::Secret;
+use hame_proto::control::credential::Secret;
 use serde_json::{Value, json};
 use support::{FakeServer, Reply};
 
@@ -26,7 +26,7 @@ fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|_| {
         panic!(
             "missing recording {}; record it with \
-             `ANTHROPIC_API_KEY=... cargo run -p harness-llm --example record {name}`",
+             `ANTHROPIC_API_KEY=... cargo run -p hame-llm --example record {name}`",
             path.display()
         )
     })
@@ -613,7 +613,7 @@ async fn api_keys_never_appear_in_debug_output() {
 }
 
 /// Talks to the real API. Skipped unless explicitly requested with a key:
-/// `ANTHROPIC_API_KEY=... cargo nextest run -p harness-llm --run-ignored only`
+/// `ANTHROPIC_API_KEY=... cargo nextest run -p hame-llm --run-ignored only`
 #[tokio::test]
 #[ignore = "calls the real Anthropic API"]
 async fn live_anthropic_round_trip() {

@@ -7,8 +7,8 @@
 
 use std::collections::HashSet;
 
-use harness_proto::control::session::{AbortReason, InputMode, SessionEvent, TurnOutcome};
-use harness_proto::conversation::{Block, Message, Role, StopReason};
+use hame_proto::control::session::{AbortReason, InputMode, SessionEvent, TurnOutcome};
+use hame_proto::conversation::{Block, Message, Role, StopReason};
 
 /// Wraps a message the user sent while the agent was working.
 pub(crate) fn steer_text(text: &str) -> String {
@@ -274,7 +274,7 @@ pub(crate) struct Unfinished {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use harness_proto::conversation::Usage;
+    use hame_proto::conversation::Usage;
     use serde_json::json;
     use uuid::Uuid;
 
@@ -451,8 +451,8 @@ mod tests {
     fn cut_off_responses_drop_their_calls_and_ask_to_resume() {
         let reasoning = Block::Reasoning {
             summary: None,
-            raw: harness_proto::conversation::Raw {
-                provider: harness_proto::conversation::ProviderId::Anthropic,
+            raw: hame_proto::conversation::Raw {
+                provider: hame_proto::conversation::ProviderId::Anthropic,
                 model: "m".into(),
                 credential: "c".into(),
                 json: json!({"type": "thinking"}),

@@ -1,10 +1,10 @@
 //! Credential metadata: defaults per provider and ids that are never reused.
 
-use harness_store::{Store, StoreError};
+use hame_store::{Store, StoreError};
 
 fn store() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(&dir.path().join("harness.db")).unwrap();
+    let store = Store::open(&dir.path().join("hame.db")).unwrap();
     (dir, store)
 }
 
@@ -12,7 +12,7 @@ async fn add(
     store: &Store,
     provider: &str,
     label: &str,
-) -> harness_proto::control::credential::CredentialInfo {
+) -> hame_proto::control::credential::CredentialInfo {
     store
         .add_credential(provider.into(), Some(label.into()), "abcd".into())
         .await

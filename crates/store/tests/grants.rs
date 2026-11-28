@@ -1,13 +1,13 @@
 //! "Don't ask again" grants, and the waiting-for-approval state.
 
-use harness_proto::control::session::{Answer, GrantScope, SessionEvent, SessionState};
-use harness_store::{Grant, Store};
+use hame_proto::control::session::{Answer, GrantScope, SessionEvent, SessionState};
+use hame_store::{Grant, Store};
 use uuid::Uuid;
 
 #[tokio::test]
 async fn grants_apply_by_session_project_and_workspace() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(&dir.path().join("harness.db")).unwrap();
+    let store = Store::open(&dir.path().join("hame.db")).unwrap();
     let a = store
         .create_session(None, "/work".into())
         .await
@@ -59,7 +59,7 @@ async fn grants_apply_by_session_project_and_workspace() {
 #[tokio::test]
 async fn prompts_set_the_waiting_state() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(&dir.path().join("harness.db")).unwrap();
+    let store = Store::open(&dir.path().join("hame.db")).unwrap();
     let s = store
         .create_session(None, "/work".into())
         .await

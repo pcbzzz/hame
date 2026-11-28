@@ -30,15 +30,15 @@ impl PermissionMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
-    /// Harness's own default.
+    /// Hame's own default.
     Builtin,
-    /// `~/.config/harness/config.toml`: only you control it.
+    /// `~/.config/hame/config.toml`: only you control it.
     Global,
-    /// `<workspace>/.harness/config.toml`
+    /// `<workspace>/.hame/config.toml`
     Workspace,
-    /// `<project>/.harness/config.toml`
+    /// `<project>/.hame/config.toml`
     Project,
-    /// `<project>/.harness/config.local.toml`
+    /// `<project>/.hame/config.local.toml`
     ProjectLocal,
     /// Chosen for one session in a client.
     Session,

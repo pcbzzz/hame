@@ -4,11 +4,11 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use harness_platform::socket::PeerCheck;
-use harness_proto::rpc::message::ErrorBody;
-use harness_proto::rpc::server::{Handler, Incoming, Items};
-use harness_proto::rpc::{Done, Method};
-use harness_proto::supervisor::{
+use hame_platform::socket::PeerCheck;
+use hame_proto::rpc::message::ErrorBody;
+use hame_proto::rpc::server::{Handler, Incoming, Items};
+use hame_proto::rpc::{Done, Method};
+use hame_proto::supervisor::{
     Forget, List, ProcessInfo, Processes, Signal, Spawn, Supervisor, Watch,
 };
 use interprocess::local_socket::tokio::Stream;

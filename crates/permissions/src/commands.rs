@@ -3,7 +3,7 @@
 //! (docs/architecture/tools.md), deliberately narrower where flags would need a full
 //! per-flag table: anything not recognized asks.
 
-use harness_shell::Command;
+use hame_shell::Command;
 
 /// Environment variables that don't change what a command does in a way that matters for
 /// permissions. Any other assignment in front of a command stops allow rules matching it.

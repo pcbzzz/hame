@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use harness_platform::paths::Paths;
-use harness_platform::socket::ConnectError;
+use hame_platform::paths::Paths;
+use hame_platform::socket::ConnectError;
 use interprocess::local_socket::tokio::Stream;
 use tracing::debug;
 
@@ -15,7 +15,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(5);
 /// The longest wait between connection attempts while it starts.
 const MAX_RETRY_DELAY: Duration = Duration::from_millis(200);
 
-/// Starts the daemon when none is running: `program daemon`, normally the `harness` binary
+/// Starts the daemon when none is running: `program daemon`, normally the `hame` binary
 /// itself.
 #[derive(Debug, Clone)]
 pub struct AutoStart {
@@ -35,13 +35,12 @@ impl AutoStart {
     /// others exit with "already running" and every client connects to the winner.
     pub(crate) async fn start_and_connect(&self, paths: &Paths) -> Result<Stream, ClientError> {
         let log = paths.daemon_log();
-        let pid =
-            harness_platform::spawn::start_daemon(&self.program, paths).map_err(|source| {
-                ClientError::StartFailed {
-                    log: log.clone(),
-                    source,
-                }
-            })?;
+        let pid = hame_platform::spawn::start_daemon(&self.program, paths).map_err(|source| {
+            ClientError::StartFailed {
+                log: log.clone(),
+                source,
+            }
+        })?;
         debug!(pid, "started daemon");
 
         let deadline = Instant::now() + START_TIMEOUT;

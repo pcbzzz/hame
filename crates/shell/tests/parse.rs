@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use harness_shell::{Command, Parsed, Redirect, SearchPath, Shell, Timeout};
+use hame_shell::{Command, Parsed, Redirect, SearchPath, Shell, Timeout};
 
 const SHELLS: [Shell; 2] = [Shell::Bash, Shell::Zsh];
 

@@ -1,6 +1,6 @@
 [package]
-name = "harness-platform"
-description = "OS plumbing shared by the harness daemon, supervisor and clients"
+name = "hame-platform"
+description = "OS plumbing shared by the hame daemon, supervisor and clients"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

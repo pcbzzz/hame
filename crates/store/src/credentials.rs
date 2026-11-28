@@ -2,7 +2,7 @@
 //! default per provider. Secrets themselves are never stored here (the daemon keeps them
 //! in the OS keychain or a private file).
 
-use harness_proto::control::credential::{CredentialId, CredentialInfo};
+use hame_proto::control::credential::{CredentialId, CredentialInfo};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use tokio::sync::oneshot;
 use uuid::Uuid;

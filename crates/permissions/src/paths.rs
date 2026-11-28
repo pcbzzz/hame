@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 /// modes whatever the allow rules say.
 const PROTECTED_DIRS: &[&str] = &[
     ".git",
-    ".harness",
+    ".hame",
     ".vscode",
     ".idea",
     ".husky",

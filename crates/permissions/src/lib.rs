@@ -1,5 +1,5 @@
 //! Permission decisions for tool calls (docs/architecture/tools.md): rules with Claude
-//! Code's syntax, shell commands (read by `harness-shell`) checked part by part, read-only
+//! Code's syntax, shell commands (read by `hame-shell`) checked part by part, read-only
 //! commands, protected paths and the session's mode. No I/O: the daemon gathers rules and
 //! grants, and asks a person on [`Decision::Ask`].
 

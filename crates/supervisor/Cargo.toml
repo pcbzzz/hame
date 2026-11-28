@@ -1,14 +1,14 @@
 [package]
-name = "harness-supervisor"
-description = "The harness process supervisor: runs commands so they outlive the daemon"
+name = "hame-supervisor"
+description = "The hame process supervisor: runs commands so they outlive the daemon"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-harness-platform.workspace = true
-harness-proto.workspace = true
+hame-platform.workspace = true
+hame-proto.workspace = true
 interprocess.workspace = true
 serde.workspace = true
 serde_json.workspace = true

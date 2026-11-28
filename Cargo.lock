@@ -993,16 +993,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness"
+name = "hame"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "harness-client",
- "harness-daemon",
- "harness-platform",
- "harness-proto",
- "harness-supervisor",
+ "hame-client",
+ "hame-daemon",
+ "hame-platform",
+ "hame-proto",
+ "hame-supervisor",
  "interprocess",
  "rpassword",
  "rustix",
@@ -1016,11 +1016,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness-client"
+name = "hame-client"
 version = "0.1.0"
 dependencies = [
- "harness-platform",
- "harness-proto",
+ "hame-platform",
+ "hame-proto",
  "interprocess",
  "thiserror",
  "tokio",
@@ -1028,10 +1028,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness-config"
+name = "hame-config"
 version = "0.1.0"
 dependencies = [
- "harness-proto",
+ "hame-proto",
  "serde",
  "serde_ignored",
  "tempfile",
@@ -1040,20 +1040,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness-daemon"
+name = "hame-daemon"
 version = "0.1.0"
 dependencies = [
  "base64",
  "grep-matcher",
  "grep-regex",
  "grep-searcher",
- "harness-config",
- "harness-llm",
- "harness-permissions",
- "harness-platform",
- "harness-proto",
- "harness-shell",
- "harness-store",
+ "hame-config",
+ "hame-llm",
+ "hame-permissions",
+ "hame-platform",
+ "hame-proto",
+ "hame-shell",
+ "hame-store",
  "ignore",
  "image",
  "interprocess",
@@ -1072,11 +1072,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness-llm"
+name = "hame-llm"
 version = "0.1.0"
 dependencies = [
  "bytes",
- "harness-proto",
+ "hame-proto",
  "reqwest",
  "serde",
  "serde_json",
@@ -1086,18 +1086,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness-permissions"
+name = "hame-permissions"
 version = "0.1.0"
 dependencies = [
- "harness-proto",
- "harness-shell",
+ "hame-proto",
+ "hame-shell",
  "ignore",
  "regex",
  "thiserror",
 ]
 
 [[package]]
-name = "harness-platform"
+name = "hame-platform"
 version = "0.1.0"
 dependencies = [
  "interprocess",
@@ -1107,7 +1107,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness-proto"
+name = "hame-proto"
 version = "0.1.0"
 dependencies = [
  "bytes",
@@ -1123,7 +1123,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness-shell"
+name = "hame-shell"
 version = "0.1.0"
 dependencies = [
  "getopts",
@@ -1133,10 +1133,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness-store"
+name = "hame-store"
 version = "0.1.0"
 dependencies = [
- "harness-proto",
+ "hame-proto",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1148,11 +1148,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness-supervisor"
+name = "hame-supervisor"
 version = "0.1.0"
 dependencies = [
- "harness-platform",
- "harness-proto",
+ "hame-platform",
+ "hame-proto",
  "interprocess",
  "rustix",
  "serde",

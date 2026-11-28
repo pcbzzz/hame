@@ -16,16 +16,16 @@ missing_debug_implementations = "warn"
 all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
-harness-proto = { path = "crates/proto" }
-harness-daemon = { path = "crates/daemon" }
-harness-client = { path = "crates/client" }
-harness-config = { path = "crates/config" }
-harness-store = { path = "crates/store" }
-harness-llm = { path = "crates/llm" }
-harness-platform = { path = "crates/platform" }
-harness-supervisor = { path = "crates/supervisor" }
-harness-permissions = { path = "crates/permissions" }
-harness-shell = { path = "crates/shell" }
+hame-proto = { path = "crates/proto" }
+hame-daemon = { path = "crates/daemon" }
+hame-client = { path = "crates/client" }
+hame-config = { path = "crates/config" }
+hame-store = { path = "crates/store" }
+hame-llm = { path = "crates/llm" }
+hame-platform = { path = "crates/platform" }
+hame-supervisor = { path = "crates/supervisor" }
+hame-permissions = { path = "crates/permissions" }
+hame-shell = { path = "crates/shell" }
 
 anyhow = "1"
 getopts = "0.2"

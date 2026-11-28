@@ -87,11 +87,11 @@ Several credentials per provider, sticky per session, switching on rate or quota
 Other login types come later through provider plugins (D33).
 **Why:** Anthropic does not allow third-party apps to offer Claude subscription login or handle its tokens; the API key is the supported route. See [credentials.md](architecture/credentials.md).
 
-### D27. The project is called `harness`
-Cargo package names carry the prefix (`harness-proto`); crate folders don't. The command is `harness` too, with no alias for now. A real product name comes later.
+### D27. The project is called `hame`
+Cargo package names carry the prefix (`hame-proto`); crate folders don't. The command is `hame` too, with no alias for now. A real product name comes later.
 
 ### D28. Crates are created only when they have code
-No empty crates scaffolded ahead of time. Phase 1 needs `proto`, `llm`, `daemon`, `client` and `harness` (the binary, which also holds the TUI).
+No empty crates scaffolded ahead of time. Phase 1 needs `proto`, `llm`, `daemon`, `client` and `hame` (the binary, which also holds the TUI).
 
 ### D29. Sessions and file tools run in the daemon; commands run under a process supervisor
 One shared supervisor runs every command and outlives the daemon, so updates and daemon crashes don't kill running builds or servers. It exits once it has no processes and no daemon. See [daemon.md](architecture/daemon.md).
@@ -103,7 +103,7 @@ Local connections use the `interprocess` crate from the start, so Windows needs 
 Message types are defined in Rust in `proto` and shared by the daemon and every client. Encoding and framing are in D55.
 
 ### D32. The phase 1 tool set follows Claude Code's tools
-Claude Code's tools are the baseline list; each is built once the harness has what it needs (e.g. web tools, subagents and skills come later).
+Claude Code's tools are the baseline list; each is built once hame has what it needs (e.g. web tools, subagents and skills come later).
 **Why:** models are heavily trained on tools of this shape, and it's a proven, complete set for coding work.
 
 ### D33. Plugins are written in Luau; tools come from MCP
@@ -137,7 +137,7 @@ Tool names, parameters, descriptions, behaviors and prompt conventions follow wh
 ### D41. Toolchain: edition 2024, tokio, rusqlite, thiserror/anyhow, tracing, clap, interprocess
 SQLite over RocksDB: the data is relational, write volume is small, and it builds everywhere. See [development.md](development.md).
 
-### D42. One `harness` binary for the CLI and TUI
+### D42. One `hame` binary for the CLI and TUI
 No arguments opens the TUI; subcommands are the CLI.
 
 ### D43. Three layers of tests
@@ -165,10 +165,10 @@ Claude-family models get a Claude Code–style prompt, GPT-family models a Codex
 Per folder: `AGENTS.override.md`, then `AGENTS.md`, then `CLAUDE.md`. Global file, then the workspace root down to the working directory; subfolders load lazily; `@path` imports; 32 KiB default budget.
 
 ### D51. XDG folders on Linux and macOS
-`~/.config/harness`, `~/.local/share/harness`, `~/.local/state/harness`, `~/.cache/harness`, with a `HARNESS_HOME` override. No new dot folder in the home directory. See [development.md](development.md).
+`~/.config/hame`, `~/.local/share/hame`, `~/.local/state/hame`, `~/.cache/hame`, with a `HAME_HOME` override. No new dot folder in the home directory. See [development.md](development.md).
 
 ### D52. One binary everywhere, installed in one place
-The daemon is the same `harness` binary (`harness daemon`). The Mac app and the CLI installer install it into the same versions folder and share whatever is already there. Adding it to the PATH is done by the CLI installer or an option in the app's settings.
+The daemon is the same `hame` binary (`hame daemon`). The Mac app and the CLI installer install it into the same versions folder and share whatever is already there. Adding it to the PATH is done by the CLI installer or an option in the app's settings.
 
 ### D53. Edited instruction files become one squashed update
 Compared against the last version the model saw when the next request is built, so several saves become one update and a reverted edit becomes none. The agent's own edits produce no update.
@@ -181,7 +181,7 @@ Our own, over any byte stream (local socket, iroh streams, WebSocket later). Sha
 **Why:** irpc only runs over QUIC, uses postcard (fragile across versions) and is hard to use from a browser; using it only between daemons would mean two RPC systems.
 
 ### D56. TOML config files at every level
-`~/.config/harness/config.toml` globally; `.harness/config.toml` in workspaces and projects (committable), plus `.harness/config.local.toml` for personal project overrides. Session settings live in the database. Workspaces are registered in the global config. See [config.md](architecture/config.md).
+`~/.config/hame/config.toml` globally; `.hame/config.toml` in workspaces and projects (committable), plus `.hame/config.local.toml` for personal project overrides. Session settings live in the database. Workspaces are registered in the global config. See [config.md](architecture/config.md).
 
 ### D57. Projects define trust; adding a project is trusting it
 Nothing in a project folder is read until it's added, and sessions only run in added projects. Projects synced from your own nodes arrive trusted; folders from elsewhere ask, wherever they are. Trust is stored in the daemon, never in the repo. See [config.md](architecture/config.md).
@@ -213,8 +213,8 @@ The process writes straight to the file, so the supervisor never copies output a
 Each command's pid and OS start time are recorded; a leftover group is stopped only when both match, then reported lost.
 **Why:** children outlive their parent on Unix; the start time check means a reused pid is never killed by mistake.
 
-### D66. Harness processes started by other harness processes inherit their environment
-The CLI works out its folders from the environment, and the daemon and supervisor it starts inherit that environment, so they work out the same folders. Folders are set only through the XDG variables and `HARNESS_HOME`.
+### D66. Hame processes started by other hame processes inherit their environment
+The CLI works out its folders from the environment, and the daemon and supervisor it starts inherit that environment, so they work out the same folders. Folders are set only through the XDG variables and `HAME_HOME`.
 **Why:** one way to set folders. A process starter that took a folder layout and handed down only part of it would let a child silently use different folders (a test once started a supervisor in the real home folder that way).
 
 ### D67. Sessions are used through clients, not CLI commands
@@ -225,7 +225,7 @@ Allow rules and looser permission modes come only from your global config and fr
 **Why:** a repo file, or a `git pull`, must never be able to loosen what an agent may do.
 
 ### D69. Git repos sync between your nodes the git way
-Your own node is the git remote (a `git-remote-harness` helper over iroh): unpushed commits and branches come along, uncommitted changes follow as a patch, and the target needs no git-host access. Ignored files are never copied unless a project lists them (secrets included, sent encrypted and written private). Folders that aren't repos use file sync. See [projects.md](architecture/projects.md).
+Your own node is the git remote (a `git-remote-hame` helper over iroh): unpushed commits and branches come along, uncommitted changes follow as a patch, and the target needs no git-host access. Ignored files are never copied unless a project lists them (secrets included, sent encrypted and written private). Folders that aren't repos use file sync. See [projects.md](architecture/projects.md).
 
 ### D70. The node with git-host access does the pushing
 Work from other nodes comes back to it by fetching over iroh. No keys are copied and no SSH agent is forwarded by default.

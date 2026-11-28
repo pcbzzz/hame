@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use harness_proto::control::config::PermissionMode;
+use hame_proto::control::config::PermissionMode;
 use serde::Deserialize;
 
 /// The contents of a `config.toml` at any level. Every section is optional.

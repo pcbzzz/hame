@@ -3,12 +3,12 @@
 
 use std::time::Duration;
 
-use harness_proto::control::session::{Seq, SessionEvent, SessionId, SessionInfo};
-use harness_store::{Item, SCHEMA_VERSION, Store, StoreError, StoreOptions, Subscription};
+use hame_proto::control::session::{Seq, SessionEvent, SessionId, SessionInfo};
+use hame_store::{Item, SCHEMA_VERSION, Store, StoreError, StoreOptions, Subscription};
 
 fn temp_db() -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("harness.db");
+    let path = dir.path().join("hame.db");
     (dir, path)
 }
 
@@ -49,7 +49,7 @@ async fn catch_up(sub: &mut Subscription) -> (Vec<Seq>, Seq) {
 
 /// Rebuilds a session's state from its events, to check the derived table.
 fn fold(
-    events: &[harness_proto::control::session::EventRecord],
+    events: &[hame_proto::control::session::EventRecord],
 ) -> (Option<String>, String, bool, Seq) {
     let mut state = (None, String::new(), false, 0);
     for record in events {

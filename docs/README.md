@@ -54,7 +54,7 @@ Start with [vision.md](vision.md), then [architecture/overview.md](architecture/
 | **Worker** | A session on another node that does work for a sender, e.g. reached at `node/project`. The exact model is still open ([messaging.md](architecture/messaging.md)). |
 | **Thread** | A conversation between sessions. Open (waiting for a reply), answered, or closed. A task is an open thread. |
 | **Ledger** | The short summary of open threads, workers and projects the daemon puts in a session's context every turn. |
-| **Process supervisor** | A small process (`harness supervisor`) that runs every command for the daemon and outlives it, so updates and crashes don't kill running commands. |
+| **Process supervisor** | A small process (`hame supervisor`) that runs every command for the daemon and outlives it, so updates and crashes don't kill running commands. |
 | **Handover** | How an update works: the new daemon takes over the socket and each session at its next safe point, while the old one finishes what's in flight. |
 | **Inbox** | A session's saved list of messages sent while the agent works. Each is **queued** (delivered after the agent stops) or **steering** (delivered at the next safe point, after the current batch of tool calls). |
 | **Context update** | A small message appended when part of the model's context changes (directory, date, permission mode, an instruction file), instead of editing the prompt. |

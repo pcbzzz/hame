@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use harness_platform::paths::Paths;
-use harness_proto::control::Status;
+use hame_platform::paths::Paths;
+use hame_proto::control::Status;
 
-pub const BIN: &str = env!("CARGO_BIN_EXE_harness");
+pub const BIN: &str = env!("CARGO_BIN_EXE_hame");
 
-/// A temporary HARNESS_HOME. Stops any daemon left running when dropped.
+/// A temporary HAME_HOME. Stops any daemon left running when dropped.
 pub struct Home {
     dir: tempfile::TempDir,
 }
@@ -47,15 +47,15 @@ impl Home {
     pub fn cmd(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(BIN);
         cmd.args(args)
-            .env("HARNESS_HOME", self.path())
+            .env("HAME_HOME", self.path())
             // Tests must never touch the real keychain.
-            .env("HARNESS_SECRET_STORE", "file")
+            .env("HAME_SECRET_STORE", "file")
             .env_remove("RUST_LOG");
         cmd
     }
 
     pub fn run(&self, args: &[&str]) -> Output {
-        self.cmd(args).output().expect("run harness")
+        self.cmd(args).output().expect("run hame")
     }
 
     pub fn status(&self) -> Status {
@@ -68,7 +68,7 @@ impl Home {
         serde_json::from_slice(&out.stdout).expect("status json")
     }
 
-    /// Starts `harness daemon` in the foreground and waits until its socket exists. The socket
+    /// Starts `hame daemon` in the foreground and waits until its socket exists. The socket
     /// is only created after the lock is taken, so this child is then the running daemon.
     pub fn spawn_foreground_daemon(&self) -> Child {
         let child = self

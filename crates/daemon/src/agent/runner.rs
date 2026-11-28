@@ -12,14 +12,14 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use harness_llm::{BlockKind, Event, EventStream, LlmError, Request};
-use harness_permissions::Decision;
-use harness_proto::control::session::{
+use hame_llm::{BlockKind, Event, EventStream, LlmError, Request};
+use hame_permissions::Decision;
+use hame_proto::control::session::{
     AbortReason, Answer, EventRecord, InputId, InputMode, LiveKind, LiveTool, PromptId,
     SessionEvent, SessionId, TurnOutcome,
 };
-use harness_proto::conversation::{Block, StopReason};
-use harness_store::{Store, StoreError};
+use hame_proto::conversation::{Block, StopReason};
+use hame_store::{Store, StoreError};
 use serde_json::Value;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
@@ -435,7 +435,7 @@ impl Runner {
                 Some(Err(e)) => return Ok(Streamed::Failed(e)),
                 None => {
                     return Ok(Streamed::Failed(LlmError::new(
-                        harness_llm::ErrorKind::Network,
+                        hame_llm::ErrorKind::Network,
                         "the response stream ended early",
                     )));
                 }
@@ -474,7 +474,7 @@ impl Runner {
         let delay = error
             .retry_after
             .unwrap_or_else(|| self.options.retry_base * 2u32.saturating_pow(attempt - 1));
-        let retry_at = harness_now_ms() + i64::try_from(delay.as_millis()).unwrap_or(i64::MAX);
+        let retry_at = hame_now_ms() + i64::try_from(delay.as_millis()).unwrap_or(i64::MAX);
         debug!(session = %self.session, attempt, ?delay, error = %error, "retrying model request");
         self.live
             .retrying(attempt, self.options.max_retries, retry_at, &error.message);
@@ -820,7 +820,7 @@ async fn interrupted(rx: &mut watch::Receiver<u64>, since: u64) {
     }
 }
 
-fn harness_now_ms() -> i64 {
+fn hame_now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))

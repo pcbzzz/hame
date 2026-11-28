@@ -1,13 +1,13 @@
 [package]
-name = "harness-config"
-description = "Settings for harness: parsing, merging the cascade, and resolving folders to projects"
+name = "hame-config"
+description = "Settings for hame: parsing, merging the cascade, and resolving folders to projects"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-harness-proto.workspace = true
+hame-proto.workspace = true
 serde.workspace = true
 serde_ignored.workspace = true
 thiserror.workspace = true

@@ -1,15 +1,15 @@
 //! The inbox projection and session state: items can be changed only while waiting, and
 //! delivery takes an item's current text in the same transaction that removes it.
 
-use harness_proto::control::session::{
+use hame_proto::control::session::{
     InboxItem, InputMode, SessionEvent, SessionId, SessionState, TurnOutcome,
 };
-use harness_store::{Store, StoreError};
+use hame_store::{Store, StoreError};
 use uuid::Uuid;
 
 async fn setup() -> (tempfile::TempDir, Store, SessionId) {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(&dir.path().join("harness.db")).unwrap();
+    let store = Store::open(&dir.path().join("hame.db")).unwrap();
     let session = store
         .create_session(None, "/work".into())
         .await

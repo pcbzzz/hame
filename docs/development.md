@@ -26,7 +26,7 @@ How the code is built and tested. Crates are created when they have code (D28).
 
 ## Binary
 
-**Decided:** one binary, `harness`. With no arguments it opens the TUI; subcommands manage the daemon and local setup (`harness daemon`, `harness credential …`), not sessions ([clients.md](architecture/clients.md)). The daemon is the same binary, started as `harness daemon`. A freshly started client and daemon come from the same binary; a running daemon can be older until it hands over to the new version ([daemon.md](architecture/daemon.md)). launchd or systemd just point at `harness daemon`.
+**Decided:** one binary, `hame`. With no arguments it opens the TUI; subcommands manage the daemon and local setup (`hame daemon`, `hame credential …`), not sessions ([clients.md](architecture/clients.md)). The daemon is the same binary, started as `hame daemon`. A freshly started client and daemon come from the same binary; a running daemon can be older until it hands over to the new version ([daemon.md](architecture/daemon.md)). launchd or systemd just point at `hame daemon`.
 
 ## Where files live
 
@@ -34,39 +34,39 @@ How the code is built and tested. Crates are created when they have code (D28).
 
 | What | Where |
 |---|---|
-| Config, global `AGENTS.md` | `$XDG_CONFIG_HOME/harness`, default `~/.config/harness` |
-| Data: session databases, blobs, installed versions | `$XDG_DATA_HOME/harness`, default `~/.local/share/harness` |
-| State: logs | `$XDG_STATE_HOME/harness`, default `~/.local/state/harness` |
-| Cache | `$XDG_CACHE_HOME/harness`, default `~/.cache/harness` |
-| Temp: session scratchpads and command output | `$TMPDIR/harness-<user>`, default `/tmp/harness-<user>` |
-| Daemon socket | `$XDG_RUNTIME_DIR/harness` on Linux; the state folder on macOS |
-| Windows | `%APPDATA%\harness` for config (it roams with the user), `%LOCALAPPDATA%\harness\{data,state,cache}` for the rest, temp in `%TEMP%\harness-<user>` |
+| Config, global `AGENTS.md` | `$XDG_CONFIG_HOME/hame`, default `~/.config/hame` |
+| Data: session databases, blobs, installed versions | `$XDG_DATA_HOME/hame`, default `~/.local/share/hame` |
+| State: logs | `$XDG_STATE_HOME/hame`, default `~/.local/state/hame` |
+| Cache | `$XDG_CACHE_HOME/hame`, default `~/.cache/hame` |
+| Temp: session scratchpads and command output | `$TMPDIR/hame-<user>`, default `/tmp/hame-<user>` |
+| Daemon socket | `$XDG_RUNTIME_DIR/hame` on Linux; the state folder on macOS |
+| Windows | `%APPDATA%\hame` for config (it roams with the user), `%LOCALAPPDATA%\hame\{data,state,cache}` for the rest, temp in `%TEMP%\hame-<user>` |
 
-A single `HARNESS_HOME` variable can move everything into one folder (useful for tests and multiple installs).
+A single `HAME_HOME` variable can move everything into one folder (useful for tests and multiple installs).
 
 Other environment variables:
 
 | Variable | Effect |
 |---|---|
-| `HARNESS_SECRET_STORE` | `keychain`, `file` or `auto` (default). Tests always use `file`, so they never touch the real keychain. |
-| `HARNESS_ANTHROPIC_BASE_URL` | Where the daemon checks Anthropic keys (tests point it at a fake server). |
-| `HARNESS_SUPERVISOR_IDLE_SECS` | How long the supervisor stays up with nothing to do (default 30; tests shorten it). |
+| `HAME_SECRET_STORE` | `keychain`, `file` or `auto` (default). Tests always use `file`, so they never touch the real keychain. |
+| `HAME_ANTHROPIC_BASE_URL` | Where the daemon checks Anthropic keys (tests point it at a fake server). |
+| `HAME_SUPERVISOR_IDLE_SECS` | How long the supervisor stays up with nothing to do (default 30; tests shorten it). |
 
 Tests that touch the outside world are skipped unless asked for:
 
-- The real OS keychain: `cargo nextest run -p harness-daemon --run-ignored only -E 'test(keychain)'` (stores, reads, overwrites and deletes a throwaway entry).
-- The real Anthropic API: `ANTHROPIC_API_KEY=... cargo nextest run -p harness-llm --run-ignored only`.
+- The real OS keychain: `cargo nextest run -p hame-daemon --run-ignored only -E 'test(keychain)'` (stores, reads, overwrites and deletes a throwaway entry).
+- The real Anthropic API: `ANTHROPIC_API_KEY=... cargo nextest run -p hame-llm --run-ignored only`.
 
 ### Binaries
 
 | Install method | Location |
 |---|---|
-| Install script, self-update | `~/.local/bin/harness`, a link to the current version under `~/.local/share/harness/versions/<version>/` |
-| Homebrew | `/opt/homebrew/bin/harness` |
-| `cargo install` (early phases) | `~/.cargo/bin/harness` |
-| Linux packages | `/usr/bin/harness` |
-| Windows | `%LOCALAPPDATA%\Programs\harness\` |
-| Mac app (phase 4) | The app installs the binary into the same versions folder the CLI installer uses, and uses whatever is already installed there if it's current. Putting `harness` on the PATH is done by the CLI installer, or by an option in the app's settings |
+| Install script, self-update | `~/.local/bin/hame`, a link to the current version under `~/.local/share/hame/versions/<version>/` |
+| Homebrew | `/opt/homebrew/bin/hame` |
+| `cargo install` (early phases) | `~/.cargo/bin/hame` |
+| Linux packages | `/usr/bin/hame` |
+| Windows | `%LOCALAPPDATA%\Programs\hame\` |
+| Mac app (phase 4) | The app installs the binary into the same versions folder the CLI installer uses, and uses whatever is already installed there if it's current. Putting `hame` on the PATH is done by the CLI installer, or by an option in the app's settings |
 
 Keeping versioned copies means an update never replaces the binary a running daemon was started from; a running daemon or supervisor keeps its binary until it hands over or exits, and rolling back is just moving the link.
 

@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use harness_proto::control::session::SessionId;
-use harness_proto::conversation::{Block, ToolDef};
+use hame_proto::control::session::SessionId;
+use hame_proto::conversation::{Block, ToolDef};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -162,7 +162,7 @@ fn parse<T: DeserializeOwned>(input: Value) -> Result<T, ToolOutput> {
 fn absolute(path: &str) -> Result<PathBuf, ToolOutput> {
     let path = Path::new(path);
     if path.is_absolute() {
-        Ok(harness_permissions::paths::normalize(path))
+        Ok(hame_permissions::paths::normalize(path))
     } else {
         Err(ToolOutput::error(format!(
             "`{}` isn't an absolute path; give the full path.",
@@ -191,7 +191,7 @@ fn resolved(path: &Path) -> PathBuf {
 fn input_path(input: &Value, key: &str, ctx: &ToolContext) -> PathBuf {
     match input[key].as_str() {
         Some(path) if Path::new(path).is_absolute() => {
-            resolved(&harness_permissions::paths::normalize(Path::new(path)))
+            resolved(&hame_permissions::paths::normalize(Path::new(path)))
         }
         _ => ctx.working_dir.clone(),
     }

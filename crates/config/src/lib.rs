@@ -1,4 +1,4 @@
-//! Settings for harness: parsing config files, merging the cascade (global → workspace →
+//! Settings for hame: parsing config files, merging the cascade (global → workspace →
 //! project → session) with each value's source, and resolving a folder to its workspace
 //! and project. Pure apart from parsing text; the daemon does the file reading, caching and
 //! watching. See docs/architecture/config.md.

@@ -10,7 +10,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use harness_proto::supervisor::{ProcessInfo, ProcessState, StopSignal};
+use hame_proto::supervisor::{ProcessInfo, ProcessState, StopSignal};
 use tracing::{info, warn};
 
 use crate::process::{Meta, alive, now_ms, signal_group, start_marker, write_json};

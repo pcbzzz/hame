@@ -31,9 +31,9 @@ The shared client library:
 
 ## TUI and CLI (Rust)
 
-**Decided:** ratatui for the terminal UI, in the single `harness` binary that also runs the daemon (D42, D52).
+**Decided:** ratatui for the terminal UI, in the single `hame` binary that also runs the daemon (D42, D52).
 
-**Decided:** sessions are used through a client connected to the daemon (the TUI, later the app), not through one-off CLI commands. The CLI only does what needs no client: managing the daemon (`harness daemon`, `daemon stop`, `status`) and setup local to one machine, like `harness credential …` (credential calls are local-only, so on a headless node the CLI is how a key gets there) and later `harness node add …`.
+**Decided:** sessions are used through a client connected to the daemon (the TUI, later the app), not through one-off CLI commands. The CLI only does what needs no client: managing the daemon (`hame daemon`, `daemon stop`, `status`) and setup local to one machine, like `hame credential …` (credential calls are local-only, so on a headless node the CLI is how a key gets there) and later `hame node add …`.
 
 Build it first: it's the fastest way to exercise the daemon and protocol before any GUI exists.
 

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use base64::Engine;
-use harness_proto::conversation::{Block, ToolDef};
+use hame_proto::conversation::{Block, ToolDef};
 use serde::Deserialize;
 use serde_json::{Value, json};
 

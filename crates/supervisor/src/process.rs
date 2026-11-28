@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
 
-use harness_platform::fs::PrivatePath;
-use harness_proto::rpc::message::{ErrorBody, ErrorCode};
-use harness_proto::supervisor::{ProcessId, ProcessInfo, ProcessState, Spawn, StopSignal};
+use hame_platform::fs::PrivatePath;
+use hame_proto::rpc::message::{ErrorBody, ErrorCode};
+use hame_proto::supervisor::{ProcessId, ProcessInfo, ProcessState, Spawn, StopSignal};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tracing::{info, warn};

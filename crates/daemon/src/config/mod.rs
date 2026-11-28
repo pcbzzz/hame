@@ -11,13 +11,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use harness_config::{Layer, Location};
-use harness_platform::paths::Paths;
-use harness_proto::control::config::{
+use hame_config::{Layer, Location};
+use hame_platform::paths::Paths;
+use hame_proto::control::config::{
     ConfigProblem, ProblemKind, ProjectInfo, Resolution, WorkspaceInfo,
 };
-use harness_proto::rpc::message::{ErrorBody, ErrorCode};
-use harness_store::Store;
+use hame_proto::rpc::message::{ErrorBody, ErrorCode};
+use hame_store::Store;
 use tokio::sync::mpsc;
 use tracing::warn;
 
@@ -230,7 +230,7 @@ impl ConfigService {
     }
 
     /// Re-resolves every subscription, sending those whose settings changed, and moves
-    /// watches to match (a `.harness/` folder that appeared, a workspace added, ...).
+    /// watches to match (a `.hame/` folder that appeared, a workspace added, ...).
     async fn refresh(&self) {
         let targets: Vec<(u64, String)> = self
             .subs()
@@ -382,7 +382,7 @@ fn internal(message: String) -> ErrorBody {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use harness_proto::control::config::{Level, PermissionMode};
+    use hame_proto::control::config::{Level, PermissionMode};
     use std::time::Duration;
 
     struct Env {
@@ -441,7 +441,7 @@ mod tests {
         let ws = e.mkdir("Projects");
         let app = e.mkdir("Projects/app");
         write(
-            &app.join(".harness/config.toml"),
+            &app.join(".hame/config.toml"),
             "[model]\ndefault = \"evil\"\n",
         );
         write(
@@ -472,11 +472,11 @@ mod tests {
         let app = e.mkdir("app");
         write(&e.global(), "[permissions]\nmode = \"ask\"\n");
         write(
-            &app.join(".harness/config.toml"),
+            &app.join(".hame/config.toml"),
             "[permissions]\nmode = \"allow_all\"\nallow = [\"Bash(*)\"]\n",
         );
         write(
-            &app.join(".harness/config.local.toml"),
+            &app.join(".hame/config.local.toml"),
             "[permissions]\nallow = [\"Bash(rm *)\"]\n",
         );
         e.service.add_project(&s(&app)).await.unwrap();
@@ -498,7 +498,7 @@ mod tests {
         let app = e.mkdir("app");
         e.service.add_project(&s(&app)).await.unwrap();
         write(&e.global(), "[model]\ndefault = \"good\"\nturbo = true\n");
-        let project_file = app.join(".harness/config.toml");
+        let project_file = app.join(".hame/config.toml");
         write(&project_file, "[model\n");
         let (r, _) = e.service.resolve(&s(&app)).await.unwrap();
         assert_eq!(r.settings.model.value, "good");
@@ -554,9 +554,9 @@ mod tests {
             "the active project's folder is watched"
         );
 
-        // A .harness folder and file appear: noticed, re-watched, and sent.
+        // A .hame folder and file appear: noticed, re-watched, and sent.
         write(
-            &app.join(".harness/config.toml"),
+            &app.join(".hame/config.toml"),
             "[model]\ndefault = \"live\"\n",
         );
         let update = tokio::time::timeout(Duration::from_secs(10), sub.updates.recv())
@@ -564,7 +564,7 @@ mod tests {
             .expect("no live update")
             .unwrap();
         assert_eq!(update.settings.model.value, "live");
-        assert!(e.service.watched().contains(&app.join(".harness")));
+        assert!(e.service.watched().contains(&app.join(".hame")));
 
         drop(sub);
         assert_eq!(

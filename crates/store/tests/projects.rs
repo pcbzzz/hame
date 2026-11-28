@@ -1,11 +1,11 @@
 //! Trusted projects.
 
-use harness_store::{Store, StoreError};
+use hame_store::{Store, StoreError};
 
 #[tokio::test]
 async fn a_project_added_twice_keeps_its_first_record_until_removed() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(&dir.path().join("harness.db")).unwrap();
+    let store = Store::open(&dir.path().join("hame.db")).unwrap();
     assert!(store.list_projects().await.unwrap().is_empty());
 
     let a = store.add_project("/h/P/a".into()).await.unwrap();

@@ -1,4 +1,4 @@
-//! `harness credential ...`: add, list, remove and choose default provider credentials.
+//! `hame credential ...`: add, list, remove and choose default provider credentials.
 //!
 //! Keys are never taken as command-line arguments (they'd end up in shell history): they're
 //! typed at a hidden prompt, or piped in on stdin.
@@ -8,8 +8,8 @@ use std::process::ExitCode;
 
 use anyhow::{Context, bail};
 use clap::Subcommand;
-use harness_client::Client;
-use harness_proto::control::credential::{
+use hame_client::Client;
+use hame_proto::control::credential::{
     CredentialAdd, CredentialInfo, CredentialList, CredentialRemove, CredentialSetDefault, Secret,
 };
 use zeroize::Zeroizing;

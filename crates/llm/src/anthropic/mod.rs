@@ -8,7 +8,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use harness_proto::control::credential::Secret;
+use hame_proto::control::credential::Secret;
 use reqwest::header::HeaderValue;
 use tokio::sync::mpsc;
 

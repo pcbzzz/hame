@@ -6,23 +6,21 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use harness_llm::{
-    BlockKind, Completion, ErrorKind, Event, EventStream, LlmError, Provider, Request,
-};
-use harness_proto::control::session::SendMode;
-use harness_proto::control::session::{
+use hame_llm::{BlockKind, Completion, ErrorKind, Event, EventStream, LlmError, Provider, Request};
+use hame_proto::control::session::SendMode;
+use hame_proto::control::session::{
     AbortReason, EventRecord, InputMode, SessionEvent, SessionId, SessionState, SubscriptionItem,
     TurnOutcome,
 };
-use harness_proto::conversation::{Block, Message, ProviderId, Role, StopReason, ToolDef, Usage};
-use harness_store::Store;
+use hame_proto::conversation::{Block, Message, ProviderId, Role, StopReason, ToolDef, Usage};
+use hame_store::Store;
 use serde_json::{Value, json};
 use tokio::sync::{Barrier, Notify};
 
-use harness_permissions::{Anchors, Context, Decision, Rule, RuleSet};
-use harness_proto::control::config::PermissionMode;
-use harness_proto::control::session::{Answer, GrantScope, Remember};
-use harness_shell::{SearchPath, Shell};
+use hame_permissions::{Anchors, Context, Decision, Rule, RuleSet};
+use hame_proto::control::config::PermissionMode;
+use hame_proto::control::session::{Answer, GrantScope, Remember};
+use hame_shell::{SearchPath, Shell};
 
 use super::gate::{Gate, GateFuture, decide_access};
 use super::models::{ChoiceFuture, ModelChoice, ModelSource};
@@ -414,7 +412,7 @@ fn def(name: &str) -> ToolDef {
     }
 }
 
-// ---- the harness ----
+// ---- hame itself ----
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -453,7 +451,7 @@ async fn fixture_with(
         remembered: Mutex::new(Vec::new()),
     });
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(&dir.path().join("harness.db")).unwrap();
+    let store = Store::open(&dir.path().join("hame.db")).unwrap();
     let model = Arc::new(Scripted::default());
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());

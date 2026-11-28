@@ -88,7 +88,7 @@ impl Watches {
 }
 
 /// The folders to watch for one place: each config folder that exists, plus the folder it
-/// would appear in, so a newly created `.harness/` is noticed.
+/// would appear in, so a newly created `.hame/` is noticed.
 pub(crate) fn dirs_for(
     global_dir: &Path,
     workspace: Option<&Path>,
@@ -97,9 +97,9 @@ pub(crate) fn dirs_for(
     let mut dirs = vec![global_dir.to_path_buf()];
     for root in [workspace, project].into_iter().flatten() {
         dirs.push(root.to_path_buf());
-        let harness = root.join(".harness");
-        if harness.is_dir() {
-            dirs.push(harness);
+        let hame = root.join(".hame");
+        if hame.is_dir() {
+            dirs.push(hame);
         }
     }
     dirs.retain(|d| d.is_dir());

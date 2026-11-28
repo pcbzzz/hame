@@ -1,4 +1,4 @@
-//! The process supervisor: a small separate process (`harness supervisor`) that runs every
+//! The process supervisor: a small separate process (`hame supervisor`) that runs every
 //! command for the daemon, so commands keep running when the daemon restarts or crashes.
 //!
 //! It does almost nothing on purpose: start processes (each in its own process group, with
@@ -15,10 +15,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use harness_platform::fs::PrivatePath;
-use harness_platform::lock::{LockError, SingletonLock};
-use harness_platform::paths::Paths;
-use harness_platform::socket;
+use hame_platform::fs::PrivatePath;
+use hame_platform::lock::{LockError, SingletonLock};
+use hame_platform::paths::Paths;
+use hame_platform::socket;
 use interprocess::local_socket::tokio::prelude::*;
 use tracing::{info, warn};
 

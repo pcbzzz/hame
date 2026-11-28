@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use harness_permissions::{Anchors, Rule, RuleError};
+use hame_permissions::{Anchors, Rule, RuleError};
 
 fn parse(text: &str) -> Result<Rule, RuleError> {
     let anchors = Anchors {

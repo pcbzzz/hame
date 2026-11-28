@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use harness_proto::control::session::{
+use hame_proto::control::session::{
     EventRecord, GrantScope, InboxItem, InputMode, Seq, SessionEvent, SessionId, SessionInfo,
     SessionState,
 };

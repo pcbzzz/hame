@@ -1,4 +1,4 @@
-//! The `harness` command: subcommands are the CLI, and `harness daemon` runs the daemon
+//! The `hame` command: subcommands are the CLI, and `hame daemon` runs the daemon
 //! itself.
 
 mod credential;
@@ -7,13 +7,13 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use harness_client::{AutoStart, Client, ClientError, ConnectOptions};
-use harness_platform::paths::Paths;
-use harness_proto::control::{DaemonShutdown, DaemonStatus};
+use hame_client::{AutoStart, Client, ClientError, ConnectOptions};
+use hame_platform::paths::Paths;
+use hame_proto::control::{DaemonShutdown, DaemonStatus};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
-#[command(name = "harness", version, about = "An AI agent harness")]
+#[command(name = "hame", version, about = "An AI agent harness")]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -67,7 +67,7 @@ fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
-    let paths = Paths::from_env().context("resolving harness folders")?;
+    let paths = Paths::from_env().context("resolving hame folders")?;
     match cli.command {
         None => {
             use clap::CommandFactory;
@@ -91,16 +91,16 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
 
 /// Connects to the daemon, starting it if needed.
 async fn connect(paths: Paths) -> anyhow::Result<Client> {
-    let exe = std::env::current_exe().context("finding the harness executable")?;
+    let exe = std::env::current_exe().context("finding the hame executable")?;
     let options = ConnectOptions::new(paths, "cli").auto_start(AutoStart::new(exe));
     Ok(Client::connect(options).await?)
 }
 
 async fn run_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
     init_logging("info");
-    match harness_daemon::run(paths, stop_signal()).await {
+    match hame_daemon::run(paths, stop_signal()).await {
         Ok(()) => Ok(ExitCode::SUCCESS),
-        Err(e @ harness_daemon::RunError::AlreadyRunning) => {
+        Err(e @ hame_daemon::RunError::AlreadyRunning) => {
             eprintln!("{e}");
             Ok(ExitCode::from(2))
         }
@@ -110,16 +110,16 @@ async fn run_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
 
 async fn run_supervisor(paths: Paths) -> anyhow::Result<ExitCode> {
     init_logging("info");
-    let mut options = harness_supervisor::Options::default();
-    if let Some(secs) = std::env::var("HARNESS_SUPERVISOR_IDLE_SECS")
+    let mut options = hame_supervisor::Options::default();
+    if let Some(secs) = std::env::var("HAME_SUPERVISOR_IDLE_SECS")
         .ok()
         .and_then(|s| s.parse::<f64>().ok())
     {
         options.idle_timeout = std::time::Duration::from_secs_f64(secs);
     }
-    match harness_supervisor::run(paths, options, stop_signal()).await {
+    match hame_supervisor::run(paths, options, stop_signal()).await {
         Ok(()) => Ok(ExitCode::SUCCESS),
-        Err(e @ harness_supervisor::SupervisorError::AlreadyRunning) => {
+        Err(e @ hame_supervisor::SupervisorError::AlreadyRunning) => {
             eprintln!("{e}");
             Ok(ExitCode::from(2))
         }

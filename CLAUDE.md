@@ -1,4 +1,4 @@
-# harness
+# hame
 
 An AI agent harness: a per-machine daemon reached by clients over a local socket and iroh. Design docs live in `docs/` (start at `docs/README.md`); decisions are in `docs/decisions.md`.
 

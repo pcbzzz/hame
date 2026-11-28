@@ -5,7 +5,7 @@
 use std::ops::Deref;
 use std::sync::Arc;
 
-use harness_proto::control::session::{
+use hame_proto::control::session::{
     EventRecord, InboxItem, InputId, SessionEvent, SessionId, SessionInfo, SessionState,
     TurnOutcome,
 };

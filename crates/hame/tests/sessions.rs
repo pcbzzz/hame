@@ -5,14 +5,14 @@ mod common;
 use std::time::Duration;
 
 use common::Home;
-use harness_client::{Client, ClientError, ConnectOptions, Subscription};
-use harness_proto::control::DaemonStatus;
-use harness_proto::control::config::ProjectAdd;
-use harness_proto::control::session::{
+use hame_client::{Client, ClientError, ConnectOptions, Subscription};
+use hame_proto::control::DaemonStatus;
+use hame_proto::control::config::ProjectAdd;
+use hame_proto::control::session::{
     SessionArchive, SessionCreate, SessionList, SessionRename, SessionSubscribe, SessionUnarchive,
 };
-use harness_proto::control::session::{SessionEvent, SessionInfo, SubscriptionItem};
-use harness_proto::rpc::message::ErrorCode;
+use hame_proto::control::session::{SessionEvent, SessionInfo, SubscriptionItem};
+use hame_proto::rpc::message::ErrorCode;
 
 async fn client(home: &Home) -> Client {
     home.status(); // starts the daemon
@@ -225,7 +225,7 @@ async fn subscribing_to_a_missing_session_fails() {
         .await
         .unwrap();
     match sub.next().await {
-        Some(Err(harness_proto::rpc::client::Error::Remote(e))) => {
+        Some(Err(hame_proto::rpc::client::Error::Remote(e))) => {
             assert_eq!(e.code, ErrorCode::NotFound)
         }
         other => panic!("expected not found, got {other:?}"),
@@ -270,10 +270,10 @@ async fn dropping_a_subscription_leaves_the_connection_usable() {
 #[cfg(unix)]
 #[tokio::test]
 async fn cancel_ends_the_stream_on_the_daemon() {
-    use harness_proto::control::Control;
-    use harness_proto::rpc::frame::{FrameReader, FrameWriter};
-    use harness_proto::rpc::handshake::{Hello, HelloReply};
-    use harness_proto::rpc::message::{ClientMessage, Outcome, Request, ServerMessage};
+    use hame_proto::control::Control;
+    use hame_proto::rpc::frame::{FrameReader, FrameWriter};
+    use hame_proto::rpc::handshake::{Hello, HelloReply};
+    use hame_proto::rpc::message::{ClientMessage, Outcome, Request, ServerMessage};
     use interprocess::local_socket::{GenericFilePath, tokio::Stream, tokio::prelude::*};
 
     let home = Home::new();

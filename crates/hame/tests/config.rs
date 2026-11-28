@@ -6,14 +6,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::Home;
-use harness_client::{Client, ClientError, ConnectOptions, Subscription};
-use harness_proto::control::config::{
+use hame_client::{Client, ClientError, ConnectOptions, Subscription};
+use hame_proto::control::config::{
     ConfigResolve, ConfigSubscribe, ProjectAdd, ProjectList, ProjectRemove, WorkspaceAdd,
     WorkspaceList, WorkspaceRemove,
 };
-use harness_proto::control::config::{Level, PermissionMode, ProblemKind, Resolution};
-use harness_proto::control::session::SessionCreate;
-use harness_proto::rpc::message::ErrorCode;
+use hame_proto::control::config::{Level, PermissionMode, ProblemKind, Resolution};
+use hame_proto::control::session::SessionCreate;
+use hame_proto::rpc::message::ErrorCode;
 
 async fn client(home: &Home) -> Client {
     home.status(); // starts the daemon
@@ -162,7 +162,7 @@ async fn nothing_in_an_untrusted_folder_is_read() {
     let client = client(&home).await;
     let repo = home.folder("cloned");
     write(
-        &repo.join(".harness/config.toml"),
+        &repo.join(".hame/config.toml"),
         "[model]\ndefault = \"from-the-repo\"\n",
     );
 
@@ -187,7 +187,7 @@ async fn repo_files_can_restrict_but_not_grant() {
         &home.paths().config.join("config.toml"),
         "[permissions]\nmode = \"accept_edits\"\nallow = [\"Bash(git status)\"]\n",
     );
-    let project_file = app.join(".harness/config.toml");
+    let project_file = app.join(".hame/config.toml");
     write(
         &project_file,
         "[permissions]\nmode = \"allow_all\"\nallow = [\"Bash(rm -rf *)\"]\ndeny = [\"Bash(curl *)\"]\n",
@@ -225,16 +225,16 @@ async fn config_updates_arrive_live() {
     let initial = next(&mut sub).await;
     assert_eq!(initial.settings.model.source.level, Level::Builtin);
 
-    // A project config file appearing (its .harness folder too) is noticed.
+    // A project config file appearing (its .hame folder too) is noticed.
     write(
-        &app.join(".harness/config.toml"),
+        &app.join(".hame/config.toml"),
         "[model]\ndefault = \"live\"\n",
     );
     let updated = next(&mut sub).await;
     assert_eq!(updated.settings.model.value, "live");
 
     // A broken edit keeps the last good settings and reports why.
-    write(&app.join(".harness/config.toml"), "[model\n");
+    write(&app.join(".hame/config.toml"), "[model\n");
     let broken = next(&mut sub).await;
     assert_eq!(broken.settings.model.value, "live");
     assert!(
@@ -245,7 +245,7 @@ async fn config_updates_arrive_live() {
 
     // Fixing it clears the problem.
     write(
-        &app.join(".harness/config.toml"),
+        &app.join(".hame/config.toml"),
         "[model]\nreasoning = \"high\"\n",
     );
     let fixed = next(&mut sub).await;

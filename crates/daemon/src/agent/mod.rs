@@ -13,12 +13,12 @@ mod tests;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use harness_proto::control::session::{
+use hame_proto::control::session::{
     AbortReason, Answer, InboxItem, InputId, InputMode, PromptId, SendMode, SessionEvent,
     SessionId, SessionState, TurnOutcome,
 };
-use harness_proto::rpc::message::{ErrorBody, ErrorCode};
-use harness_store::{Store, StoreError};
+use hame_proto::rpc::message::{ErrorBody, ErrorCode};
+use hame_store::{Store, StoreError};
 use tracing::info;
 use uuid::Uuid;
 
@@ -238,7 +238,7 @@ impl Agents {
                         info.id,
                         SessionEvent::ToolResult {
                             tool_use_id: id,
-                            content: vec![harness_proto::conversation::Block::text(
+                            content: vec![hame_proto::conversation::Block::text(
                                 history::INTERRUPTED_TOOL,
                             )],
                             is_error: true,

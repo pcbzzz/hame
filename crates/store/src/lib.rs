@@ -1,4 +1,4 @@
-//! SQLite event store for harness sessions.
+//! SQLite event store for hame sessions.
 //!
 //! - One database per daemon, in WAL mode.
 //! - One writer thread assigns each session's gapless `seq` and commits events together
@@ -19,12 +19,12 @@ mod writer;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use harness_proto::control::config::ProjectInfo;
-use harness_proto::control::credential::{CredentialId, CredentialInfo};
-use harness_proto::control::session::{
+use hame_proto::control::config::ProjectInfo;
+use hame_proto::control::credential::{CredentialId, CredentialInfo};
+use hame_proto::control::session::{
     EventDecodeError, EventRecord, InboxItem, InputId, Seq, SessionEvent, SessionId, SessionInfo,
 };
-use harness_proto::rpc::message::{ErrorBody, ErrorCode};
+use hame_proto::rpc::message::{ErrorBody, ErrorCode};
 use rusqlite::Connection;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -47,7 +47,7 @@ pub enum StoreError {
     #[error("invalid event: {0}")]
     InvalidEvent(String),
     #[error(
-        "the database was written by a newer harness (schema {found}, this build supports {supported})"
+        "the database was written by a newer version of hame (schema {found}, this build supports {supported})"
     )]
     NewerSchema { found: u32, supported: u32 },
     #[error("stored event could not be read: {0}")]
@@ -147,7 +147,7 @@ impl Store {
         let (events, _) = broadcast::channel(options.broadcast_capacity);
         let writer_events = events.clone();
         std::thread::Builder::new()
-            .name("harness-store-writer".into())
+            .name("hame-store-writer".into())
             .spawn(move || writer::Writer::new(conn, writer_events).run(receiver))
             .expect("the writer thread can start");
 

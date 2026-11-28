@@ -1,6 +1,6 @@
 [package]
-name = "harness-llm"
-description = "Model provider interface and adapters for harness"
+name = "hame-llm"
+description = "Model provider interface and adapters for hame"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 bytes.workspace = true
-harness-proto.workspace = true
+hame-proto.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

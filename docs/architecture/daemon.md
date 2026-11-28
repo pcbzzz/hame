@@ -6,7 +6,7 @@
 
 ### A lock file plus the socket (Decided, built)
 
-The socket and lock live in a private runtime folder (`0700`): `$XDG_RUNTIME_DIR/harness` on Linux, the state folder on macOS, a named pipe on Windows ([development.md](../development.md)).
+The socket and lock live in a private runtime folder (`0700`): `$XDG_RUNTIME_DIR/hame` on Linux, the state folder on macOS, a named pipe on Windows ([development.md](../development.md)).
 
 1. Take an exclusive OS lock on `daemon.lock` (std's file lock), held for the daemon's whole life. If another process holds it, a daemon is already running: exit with "a daemon is already running". Clients don't look at the lock; they connect to the socket.
 2. Holding the lock, remove any socket file left by a crashed daemon, then bind the socket (`0600`).
@@ -14,7 +14,7 @@ The socket and lock live in a private runtime folder (`0700`): `$XDG_RUNTIME_DIR
 
 Why not the socket alone: two daemons starting at the same moment could each decide the other's socket is stale and delete it. The lock makes exactly one of them win. Connecting clients are also checked against the daemon's own OS user ID, on top of the file permissions.
 
-Socket paths are limited to about 104 bytes on macOS (108 on Linux); a daemon whose socket path is too long fails with a clear error suggesting a shorter `HARNESS_HOME`.
+Socket paths are limited to about 104 bytes on macOS (108 on Linux); a daemon whose socket path is too long fails with a clear error suggesting a shorter `HAME_HOME`.
 
 ### Starting it
 
@@ -67,7 +67,7 @@ daemon v1.4 ──► supervisor v1.4 ──► cargo build
 - **Output goes straight to a file (built).** Each command's stdout and stderr share one file, `state/processes/<id>/output`, in the order produced, like a terminal shows them. The process writes there directly; the supervisor never copies output, so output survives even a supervisor crash, and the daemon reads it from any offset. Agents can still separate the streams per command (`2>errors.txt`).
 - **Each command runs in its own process group (built),** with stdin closed, so a signal reaches everything it started (`bash -c 'sleep 100 & …'` stops entirely). Terminal support comes later, with the remote terminal.
 - **Exits are recorded on disk** (`exit.json`), and a daemon watching for exits (`process.watch`) first gets every command that ended and isn't forgotten, then each one as it ends, so a daemon that was down when a command finished still finds out.
-- **It's the same binary,** started as `harness supervisor`.
+- **It's the same binary,** started as `hame supervisor`.
 - **When an update changes the supervisor,** the old one keeps its existing processes, new commands go to a new one, and the old one exits after its last process finishes. At most two exist briefly. The versions folder keeps the old binary on disk until nothing uses it ([development.md](../development.md)).
 - **No leaks.** A supervisor exits on its own after 30 seconds with no processes and no daemon connected. Each has a known socket in the runtime folder, so a starting daemon finds the live supervisor and reattaches; finished commands are deleted once the daemon has recorded them, and any left over are cleaned up after 7 days.
 - **If the supervisor itself crashes,** its commands keep running: on Unix a parent's death doesn't kill its children, and commands here have no terminal and write to files, not pipes. Each command's pid and OS start time are recorded when it starts. The next supervisor stops any leftover group it can positively identify (same pid *and* start time, so a reused pid is never touched) and reports those commands as lost, with their output intact. Keeping the supervisor tiny is what makes this rare.

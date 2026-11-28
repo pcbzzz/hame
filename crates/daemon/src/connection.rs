@@ -3,24 +3,24 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use harness_platform::socket::PeerCheck;
-use harness_proto::control::config::{
+use hame_platform::socket::PeerCheck;
+use hame_proto::control::config::{
     ConfigResolve, ConfigSubscribe, ProjectAdd, ProjectList, ProjectRemove, Projects, Resolution,
     WorkspaceAdd, WorkspaceList, WorkspaceRemove, Workspaces,
 };
-use harness_proto::control::credential::{
+use hame_proto::control::credential::{
     CredentialAdd, CredentialList, CredentialRemove, CredentialSetDefault, Credentials,
 };
-use harness_proto::control::session::{
+use hame_proto::control::session::{
     InputCancel, InputEdit, InputSend, InputSent, InputSetMode, PermissionAnswer, SessionArchive,
     SessionCreate, SessionEvent, SessionInfo, SessionInterrupt, SessionList, SessionRename,
     SessionSubscribe, SessionUnarchive, Sessions, SubscriptionItem,
 };
-use harness_proto::control::{Control, DaemonShutdown, DaemonStatus, Status};
-use harness_proto::rpc::message::{ErrorBody, ErrorCode};
-use harness_proto::rpc::server::{Handler, Incoming, Items};
-use harness_proto::rpc::{Done, Method};
-use harness_store::{Item, StoreError};
+use hame_proto::control::{Control, DaemonShutdown, DaemonStatus, Status};
+use hame_proto::rpc::message::{ErrorBody, ErrorCode};
+use hame_proto::rpc::server::{Handler, Incoming, Items};
+use hame_proto::rpc::{Done, Method};
+use hame_store::{Item, StoreError};
 use interprocess::local_socket::tokio::Stream;
 
 use crate::Shared;
@@ -67,7 +67,7 @@ impl Handler for ControlHandler {
             DaemonStatus::NAME => {
                 call.run(async |_: DaemonStatus| {
                     Ok(Status {
-                        daemon_version: harness_proto::VERSION.to_string(),
+                        daemon_version: hame_proto::VERSION.to_string(),
                         protocol_version,
                         pid: std::process::id(),
                         uptime_secs: shared.started.elapsed().as_secs(),

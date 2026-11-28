@@ -4,9 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use harness_proto::control::config::PermissionMode;
+use hame_proto::control::config::PermissionMode;
 
-use harness_shell::{Command, SearchPath, Shell};
+use hame_shell::{Command, SearchPath, Shell};
 
 use crate::commands::Vouched;
 use crate::paths;
@@ -48,7 +48,7 @@ pub struct Context<'a> {
     /// The folders the agent works in (the project and any added folders): reads inside
     /// run, and Accept-edits writes inside run.
     pub roots: &'a [PathBuf],
-    /// Harness's own data: never read or written, whatever the rules or mode.
+    /// Hame's own data: never read or written, whatever the rules or mode.
     pub forbidden: &'a [PathBuf],
     /// The session's own folders: read and written without asking, even inside
     /// `forbidden`.
@@ -101,7 +101,7 @@ impl Context<'_> {
         let rules = self.rules;
         if self.forbidden(path) {
             return Decision::deny(format!(
-                "{} belongs to harness itself; agents can't read it",
+                "{} belongs to hame itself; agents can't read it",
                 path.display()
             ));
         }
@@ -140,7 +140,7 @@ impl Context<'_> {
         let rules = self.rules;
         if self.forbidden(path) {
             return Decision::deny(format!(
-                "{} belongs to harness itself; agents can't change it",
+                "{} belongs to hame itself; agents can't change it",
                 path.display()
             ));
         }
@@ -230,7 +230,7 @@ impl Context<'_> {
         for redirect in &parsed.all_redirects {
             let target = self.resolve(&redirect.target);
             if self.forbidden(&target) {
-                return Decision::deny(format!("{} belongs to harness itself", target.display()));
+                return Decision::deny(format!("{} belongs to hame itself", target.display()));
             }
         }
         if let Some(reason) = asked_by {

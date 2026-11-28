@@ -6,17 +6,17 @@
 
 | Level | File | Who controls it |
 |---|---|---|
-| Global | `~/.config/harness/config.toml` | You only |
-| Workspace | `<workspace>/.harness/config.toml`, e.g. `~/Projects/.harness/config.toml` | Whoever controls that folder; it may be a repo |
-| Project | `<project>/.harness/config.toml` | The repo: shared with anyone who clones it |
-| Project, personal | `<project>/.harness/config.local.toml` | Meant to be yours, but it sits in the repo folder, so a repo could ship one |
+| Global | `~/.config/hame/config.toml` | You only |
+| Workspace | `<workspace>/.hame/config.toml`, e.g. `~/Projects/.hame/config.toml` | Whoever controls that folder; it may be a repo |
+| Project | `<project>/.hame/config.toml` | The repo: shared with anyone who clones it |
+| Project, personal | `<project>/.hame/config.local.toml` | Meant to be yours, but it sits in the repo folder, so a repo could ship one |
 | Session | The daemon's database | Lives with the session |
 
 This follows Claude Code (user settings, a committed project file and a personal local file) and Codex (a user `config.toml` plus a project file).
 
 - **TOML:** easy to read and edit by hand, the Rust convention, and what Codex uses. When the daemon writes a change it uses `toml_edit`, which keeps comments and formatting.
 - **No CLI for config** (D67). Settings are edited in the files or, later, from the TUI; clients read and change them through daemon calls.
-- **Overrides:** `HARNESS_HOME` moves every folder ([development.md](../development.md)).
+- **Overrides:** `HAME_HOME` moves every folder ([development.md](../development.md)).
 
 ## Settings
 
@@ -61,7 +61,7 @@ Workspace and project files (personal ones included) can make things stricter (d
 
 ## Trust
 
-**Decided:** projects define trust, and **adding a project is trusting it**. Nothing in a project folder is read until then: not its `.harness/` config, not its `AGENTS.md`.
+**Decided:** projects define trust, and **adding a project is trusting it**. Nothing in a project folder is read until then: not its `.hame/` config, not its `AGENTS.md`.
 
 - **Sessions only run in trusted projects.** You add a project from a client by picking its folder; that's the trust decision.
 - **A project synced from one of your own nodes arrives trusted:** the receiving daemon knows the copy came from your node (verified by its device key), so trust travels with it ([projects.md](projects.md)).
@@ -75,9 +75,9 @@ Registering a workspace (editing `[[workspace]]` in your global config) trusts t
 
 **Decided:** config changes apply live, and clients see them as they happen.
 
-- **The daemon watches only what's active.** The global config is always watched. A project's `.harness/` folder is watched only while the project is active: a client is subscribed to its config, or one of its sessions is running a turn or has messages waiting in its inbox. Watching stops shortly after the last of those ends. A workspace's `.harness/` folder is watched while any of its projects is active.
+- **The daemon watches only what's active.** The global config is always watched. A project's `.hame/` folder is watched only while the project is active: a client is subscribed to its config, or one of its sessions is running a turn or has messages waiting in its inbox. Watching stops shortly after the last of those ends. A workspace's `.hame/` folder is watched while any of its projects is active.
 - **Changes made while a project wasn't watched still count:** before a session starts a turn, the daemon checks that project's config files for changes (a cheap modification-time and size check) and reloads them if needed.
-- **How it watches:** folders rather than files (editors often save by writing a temporary file and renaming it), noticing a `.harness/` folder that appears, and debouncing briefly so one save is one reload.
+- **How it watches:** folders rather than files (editors often save by writing a temporary file and renaming it), noticing a `.hame/` folder that appears, and debouncing briefly so one save is one reload.
 - **`config.subscribe {path}`** streams the effective settings (with sources and errors), then a fresh version whenever something changes. A TUI showing the current model or mode updates the moment a file is saved.
 - **Running sessions** pick up changes at their next turn; where the model needs to know (e.g. a new permission mode), it gets a context update ([context.md](context.md)).
 - **Changing the workspace list** starts or stops watching those workspaces.

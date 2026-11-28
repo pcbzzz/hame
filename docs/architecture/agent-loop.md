@@ -48,7 +48,7 @@ The loop that runs a session's turns: call the model, run the tools it asks for,
 
 ### How a steer looks to the model
 
-- **Anthropic:** the user's words go as a text block **after** the last tool result in the same user message, marked as sent by the user while the agent was working (e.g. "The user sent the following message while you were working: …"). Anthropic's docs recommend a mid-conversation system message for most current models, but say Sonnet 5.5 and Haiku 5.5 may treat system-role injections as untrusted and should get the text block instead. The adapter picks per model. Harness notices go in a separate block, never mixed with the user's words.
+- **Anthropic:** the user's words go as a text block **after** the last tool result in the same user message, marked as sent by the user while the agent was working (e.g. "The user sent the following message while you were working: …"). Anthropic's docs recommend a mid-conversation system message for most current models, but say Sonnet 5.5 and Haiku 5.5 may treat system-role injections as untrusted and should get the text block instead. The adapter picks per model. Hame's own notices go in a separate block, never mixed with the user's words.
 - **OpenAI Responses:** a user message item after all the function call outputs.
 - Always appended; earlier history is never edited, so prompt caches stay valid.
 

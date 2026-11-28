@@ -1,5 +1,5 @@
-//! Where harness keeps its files: the XDG layout on Linux and macOS (D51), the app data
-//! folders on Windows, and a `HARNESS_HOME` override that puts everything in one folder.
+//! Where hame keeps its files: the XDG layout on Linux and macOS (D51), the app data
+//! folders on Windows, and a `HAME_HOME` override that puts everything in one folder.
 //!
 //! Resolution is pure: callers pass an environment lookup, so tests don't touch the real
 //! environment.
@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 
 use crate::socket::SocketPath;
 
-const APP: &str = "harness";
+const APP: &str = "hame";
 
-/// Folders harness uses.
+/// Folders hame uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
     /// Config and the global `AGENTS.md`.
@@ -29,7 +29,7 @@ pub struct Paths {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PathsError {
     #[error(
-        "cannot find the user's folders: set HOME (APPDATA, LOCALAPPDATA and TEMP on Windows) or HARNESS_HOME"
+        "cannot find the user's folders: set HOME (APPDATA, LOCALAPPDATA and TEMP on Windows) or HAME_HOME"
     )]
     NoHome,
 }
@@ -40,7 +40,7 @@ impl Paths {
         Self::resolve(|key| std::env::var_os(key).map(PathBuf::from))
     }
 
-    /// Every folder under `root`, the layout `HARNESS_HOME` gives.
+    /// Every folder under `root`, the layout `HAME_HOME` gives.
     pub fn in_folder(root: &Path) -> Self {
         Self {
             config: root.join("config"),
@@ -53,12 +53,12 @@ impl Paths {
     }
 
     /// Resolves folders using `lookup` to read environment variables: everything under
-    /// `HARNESS_HOME` when it's set, otherwise the platform's usual places. Tests pass their
+    /// `HAME_HOME` when it's set, otherwise the platform's usual places. Tests pass their
     /// own lookup, since they can't safely change the process environment.
     fn resolve(lookup: impl Fn(&str) -> Option<PathBuf>) -> Result<Self, PathsError> {
         let env = Env(lookup);
 
-        if let Some(root) = env.var("HARNESS_HOME") {
+        if let Some(root) = env.var("HAME_HOME") {
             return Ok(Self::in_folder(&root));
         }
 
@@ -149,7 +149,7 @@ impl Paths {
 
     /// The daemon's SQLite database: session event logs and derived tables.
     pub fn database(&self) -> PathBuf {
-        self.data.join("harness.db")
+        self.data.join("hame.db")
     }
 
     pub fn daemon_log(&self) -> PathBuf {
@@ -179,7 +179,7 @@ impl Paths {
 struct Env<F>(F);
 
 impl<F: Fn(&str) -> Option<PathBuf>> Env<F> {
-    /// A variable's value. An empty one counts as unset, since `export HARNESS_HOME=` is a
+    /// A variable's value. An empty one counts as unset, since `export HAME_HOME=` is a
     /// common way to clear one.
     fn var(&self, key: &str) -> Option<PathBuf> {
         (self.0)(key).filter(|value| !value.as_os_str().is_empty())
@@ -219,27 +219,27 @@ mod tests {
 
     #[cfg(not(windows))]
     #[test]
-    fn xdg_variables_move_harness_folders() {
+    fn xdg_variables_move_hame_folders() {
         let p = resolve(&[
             ("HOME", "/home/u"),
             ("XDG_CONFIG_HOME", "/cfg"),
             ("XDG_DATA_HOME", "/data"),
         ])
         .unwrap();
-        assert_eq!(p.config, PathBuf::from("/cfg/harness"));
-        assert_eq!(p.data, PathBuf::from("/data/harness"));
+        assert_eq!(p.config, PathBuf::from("/cfg/hame"));
+        assert_eq!(p.data, PathBuf::from("/data/hame"));
     }
 
     #[cfg(not(windows))]
     #[test]
     fn a_relative_xdg_variable_is_ignored() {
         let p = resolve(&[("HOME", "/home/u"), ("XDG_CONFIG_HOME", "relative")]).unwrap();
-        assert_eq!(p.config, PathBuf::from("/home/u/.config/harness"));
+        assert_eq!(p.config, PathBuf::from("/home/u/.config/hame"));
     }
 
     #[test]
-    fn harness_home_puts_everything_in_one_folder() {
-        let p = resolve(&[("HOME", "/home/u"), ("HARNESS_HOME", "/h")]).unwrap();
+    fn hame_home_puts_everything_in_one_folder() {
+        let p = resolve(&[("HOME", "/home/u"), ("HAME_HOME", "/h")]).unwrap();
         assert_eq!(p.socket().as_path(), PathBuf::from("/h/run/daemon.sock"));
         assert_eq!(p.lock(), PathBuf::from("/h/run/daemon.lock"));
         assert_eq!(p.config, PathBuf::from("/h/config"));
@@ -250,18 +250,15 @@ mod tests {
     #[test]
     fn users_sharing_a_machine_get_separate_temp_folders() {
         let p = resolve(&[("HOME", "/home/u"), ("USER", "u"), ("TMPDIR", "/var/tmp/x")]).unwrap();
-        assert_eq!(p.temp, PathBuf::from("/var/tmp/x/harness-u"));
-        assert_eq!(
-            p.session_temp("s1"),
-            PathBuf::from("/var/tmp/x/harness-u/s1")
-        );
+        assert_eq!(p.temp, PathBuf::from("/var/tmp/x/hame-u"));
+        assert_eq!(p.session_temp("s1"), PathBuf::from("/var/tmp/x/hame-u/s1"));
     }
 
     #[cfg(not(windows))]
     #[test]
     fn an_empty_variable_counts_as_unset() {
-        let p = resolve(&[("HOME", "/home/u"), ("HARNESS_HOME", "")]).unwrap();
-        assert_eq!(p.config, PathBuf::from("/home/u/.config/harness"));
+        let p = resolve(&[("HOME", "/home/u"), ("HAME_HOME", "")]).unwrap();
+        assert_eq!(p.config, PathBuf::from("/home/u/.config/hame"));
     }
 
     #[test]
@@ -275,7 +272,7 @@ mod tests {
         let p = resolve(&[("HOME", "/home/u"), ("XDG_RUNTIME_DIR", "/run/user/1000")]).unwrap();
         assert_eq!(
             p.socket().as_path(),
-            PathBuf::from("/run/user/1000/harness/daemon.sock")
+            PathBuf::from("/run/user/1000/hame/daemon.sock")
         );
     }
 
@@ -285,11 +282,11 @@ mod tests {
         let p = resolve(&[("HOME", "/Users/u"), ("XDG_RUNTIME_DIR", "/ignored")]).unwrap();
         assert_eq!(
             p.socket().as_path(),
-            PathBuf::from("/Users/u/.local/state/harness/run/daemon.sock")
+            PathBuf::from("/Users/u/.local/state/hame/run/daemon.sock")
         );
     }
 
-    /// Windows has no `HOME`; harness must still find its folders there.
+    /// Windows has no `HOME`; hame must still find its folders there.
     #[cfg(windows)]
     #[test]
     fn windows_finds_its_folders_without_home() {
@@ -301,17 +298,11 @@ mod tests {
         ])
         .unwrap();
 
-        assert_eq!(
-            p.config,
-            PathBuf::from(r"C:\Users\u\AppData\Roaming\harness")
-        );
-        assert_eq!(
-            p.data,
-            PathBuf::from(r"C:\Users\u\AppData\Local\harness\data")
-        );
+        assert_eq!(p.config, PathBuf::from(r"C:\Users\u\AppData\Roaming\hame"));
+        assert_eq!(p.data, PathBuf::from(r"C:\Users\u\AppData\Local\hame\data"));
         assert_eq!(
             p.temp,
-            PathBuf::from(r"C:\Users\u\AppData\Local\Temp\harness-u")
+            PathBuf::from(r"C:\Users\u\AppData\Local\Temp\hame-u")
         );
     }
 }

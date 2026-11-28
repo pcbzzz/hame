@@ -3,11 +3,11 @@
 
 use std::sync::Arc;
 
-use harness_llm::anthropic::{Anthropic, AnthropicConfig};
-use harness_proto::control::credential::CredentialAdd;
-use harness_proto::control::credential::{CredentialId, CredentialInfo, Secret};
-use harness_proto::rpc::message::{ErrorBody, ErrorCode};
-use harness_store::Store;
+use hame_llm::anthropic::{Anthropic, AnthropicConfig};
+use hame_proto::control::credential::CredentialAdd;
+use hame_proto::control::credential::{CredentialId, CredentialInfo, Secret};
+use hame_proto::rpc::message::{ErrorBody, ErrorCode};
+use hame_store::Store;
 use tracing::{info, warn};
 
 use crate::secrets::{SecretError, SecretStore};
@@ -19,7 +19,7 @@ const PROVIDERS: &[&str] = &["anthropic"];
 pub struct Credentials {
     store: Store,
     secrets: Arc<dyn SecretStore>,
-    /// Where keys are checked. `HARNESS_ANTHROPIC_BASE_URL` overrides it (for tests).
+    /// Where keys are checked. `HAME_ANTHROPIC_BASE_URL` overrides it (for tests).
     anthropic_base_url: String,
 }
 
@@ -28,8 +28,8 @@ impl Credentials {
         Self {
             store,
             secrets: Arc::from(secrets),
-            anthropic_base_url: std::env::var("HARNESS_ANTHROPIC_BASE_URL")
-                .unwrap_or_else(|_| harness_llm::anthropic::DEFAULT_BASE_URL.to_string()),
+            anthropic_base_url: std::env::var("HAME_ANTHROPIC_BASE_URL")
+                .unwrap_or_else(|_| hame_llm::anthropic::DEFAULT_BASE_URL.to_string()),
         }
     }
 
@@ -124,7 +124,7 @@ impl Credentials {
                 .find(|c| c.provider == provider && c.is_default)
                 .ok_or_else(|| {
                     format!(
-                        "there's no {provider} credential; add one with `harness credential add {provider}`"
+                        "there's no {provider} credential; add one with `hame credential add {provider}`"
                     )
                 })?,
         };

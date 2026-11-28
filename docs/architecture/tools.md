@@ -154,8 +154,8 @@ The conversion happens when a request is built for a model, from what the model 
 
 | What | Where |
 |---|---|
-| Background command output | `$TMPDIR/harness-<uid>/<session>/tasks/` |
-| Scratchpad: the agent's temporary files | `$TMPDIR/harness-<uid>/<session>/scratchpad/` |
+| Background command output | `$TMPDIR/hame-<uid>/<session>/tasks/` |
+| Scratchpad: the agent's temporary files | `$TMPDIR/hame-<uid>/<session>/scratchpad/` |
 | Large tool results | the daemon's data folder, per session, so they stay readable when a session is resumed |
 
 The context tells the agent its scratchpad's path; writing there never asks. The agent can read all three despite the built-in protections below.
@@ -216,7 +216,7 @@ Pattern rules on shell strings are a convenience, not a security boundary: shell
 
 ### Protected paths
 
-**Decided:** writes to these ask in Ask and Accept-edits modes, whatever the allow rules: `.git`, `.harness` (the project config), editor and tool config folders (`.vscode`, `.idea`, `.husky`, `.cargo`, `.devcontainer`, ...), shell startup files (`.bashrc`, `.zshrc`, `.profile`, `.envrc`, ...), and tool config files that run code (`.gitconfig`, `.npmrc`, `.pre-commit-config.yaml`, ...). They differ from the built-in protections, which nothing overrides.
+**Decided:** writes to these ask in Ask and Accept-edits modes, whatever the allow rules: `.git`, `.hame` (the project config), editor and tool config folders (`.vscode`, `.idea`, `.husky`, `.cargo`, `.devcontainer`, ...), shell startup files (`.bashrc`, `.zshrc`, `.profile`, `.envrc`, ...), and tool config files that run code (`.gitconfig`, `.npmrc`, `.pre-commit-config.yaml`, ...). They differ from the built-in protections, which nothing overrides.
 
 ### Auto mode
 

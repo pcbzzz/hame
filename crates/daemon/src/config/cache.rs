@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use harness_config::{ConfigFile, Parsed};
+use hame_config::{ConfigFile, Parsed};
 
 /// What's known about one file right now.
 #[derive(Debug, Clone, Default)]

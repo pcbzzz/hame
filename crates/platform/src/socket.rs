@@ -13,7 +13,7 @@ pub const MAX_PATH_LEN: usize = if cfg!(target_os = "linux") { 107 } else { 103 
 #[derive(Debug, thiserror::Error)]
 pub enum BindError {
     #[error(
-        "socket path {} is too long for this OS (max {MAX_PATH_LEN} bytes); set HARNESS_HOME to a shorter folder",
+        "socket path {} is too long for this OS (max {MAX_PATH_LEN} bytes); set HAME_HOME to a shorter folder",
         .0.display()
     )]
     PathTooLong(PathBuf),
@@ -63,7 +63,7 @@ impl SocketPath {
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
 
-        format!("harness-{hash:016x}")
+        format!("hame-{hash:016x}")
     }
 
     /// Binds a listener here. The caller must hold the singleton lock for it: any socket
@@ -180,7 +180,7 @@ mod tests {
 
         assert_ne!(socket.pipe_name(), other.pipe_name());
         // Pinned value: changing the hash would break daemons and clients of other versions.
-        assert_eq!(socket.pipe_name(), "harness-34864db335cdabb1");
+        assert_eq!(socket.pipe_name(), "hame-34864db335cdabb1");
     }
 
     #[test]

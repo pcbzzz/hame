@@ -1,21 +1,21 @@
 [package]
-name = "harness"
-description = "The harness command: CLI, and entry point for the daemon"
+name = "hame"
+description = "The hame command: CLI, and entry point for the daemon"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "harness"
+name = "hame"
 path = "src/main.rs"
 
 [dependencies]
-harness-client.workspace = true
-harness-daemon.workspace = true
-harness-platform.workspace = true
-harness-proto.workspace = true
-harness-supervisor.workspace = true
+hame-client.workspace = true
+hame-daemon.workspace = true
+hame-platform.workspace = true
+hame-proto.workspace = true
+hame-supervisor.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 clap.workspace = true

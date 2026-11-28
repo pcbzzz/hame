@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use harness_proto::control::config::Level;
+use hame_proto::control::config::Level;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Location {
@@ -58,16 +58,16 @@ impl Location {
     /// folder is included (D57). When a project is the workspace root itself, its file
     /// counts once, at project level.
     pub fn files(&self, global: &Path) -> Vec<(Level, PathBuf)> {
-        let harness = |dir: &Path, name: &str| dir.join(".harness").join(name);
+        let hame = |dir: &Path, name: &str| dir.join(".hame").join(name);
         let mut files = vec![(Level::Global, global.to_path_buf())];
         if let Some(workspace) = &self.workspace
             && self.project.as_ref() != Some(workspace)
         {
-            files.push((Level::Workspace, harness(workspace, "config.toml")));
+            files.push((Level::Workspace, hame(workspace, "config.toml")));
         }
         if let Some(project) = &self.project {
-            files.push((Level::Project, harness(project, "config.toml")));
-            files.push((Level::ProjectLocal, harness(project, "config.local.toml")));
+            files.push((Level::Project, hame(project, "config.toml")));
+            files.push((Level::ProjectLocal, hame(project, "config.local.toml")));
         }
 
         files
@@ -145,7 +145,7 @@ mod tests {
             untrusted.files(&g),
             vec![
                 (Level::Global, g.clone()),
-                (Level::Workspace, p("/h/P/.harness/config.toml"))
+                (Level::Workspace, p("/h/P/.hame/config.toml"))
             ]
         );
         let root_project = Location::find(&p("/h/P"), &[p("/h/P")], &[p("/h/P")]);
@@ -153,8 +153,8 @@ mod tests {
             root_project.files(&g),
             vec![
                 (Level::Global, g.clone()),
-                (Level::Project, p("/h/P/.harness/config.toml")),
-                (Level::ProjectLocal, p("/h/P/.harness/config.local.toml")),
+                (Level::Project, p("/h/P/.hame/config.toml")),
+                (Level::ProjectLocal, p("/h/P/.hame/config.local.toml")),
             ]
         );
     }
