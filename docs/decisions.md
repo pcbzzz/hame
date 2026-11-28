@@ -253,3 +253,6 @@ Names, input schemas, limits and result shapes follow Claude Code (checked again
 Bash wildcards with a word boundary, gitignore-style paths with `//`, `~/` and `/` anchors, shell commands parsed with the login shell's tree-sitter grammar (bash or zsh) and checked part by part, a fixed read-only command list and protected paths. See [tools.md](architecture/tools.md).
 **Why:** a syntax people already know, and its edge cases have been worked through in a heavily used product.
 
+### D77. Methods are types, and every service shares one RPC layer
+Each method is a type whose fields are its params, declaring its name and output (and items, for a stream). The control, supervisor and peer services share framing, envelope, handshake and errors, and differ only in their methods. See [protocol.md](architecture/protocol.md).
+**Why:** a call can't be paired with the wrong result type, each method's name is written once, and the supervisor stops being a second, differently built protocol.

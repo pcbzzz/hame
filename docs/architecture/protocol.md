@@ -2,14 +2,15 @@
 
 ## One RPC layer for everything
 
-**Decided:** a single RPC layer of our own carries both kinds of traffic:
+**Decided:** a single RPC layer of our own carries every kind of traffic. Each kind is a **service**: a set of methods with its own protocol version.
 
-| Traffic | Between | Message set |
+| Service | Between | Methods |
 |---|---|---|
-| Control | client ↔ daemon | sessions, input, prompts, daemon management |
+| Control | client ↔ daemon | sessions, input, prompts, config, credentials, daemon management |
+| Supervisor | daemon ↔ process supervisor | start, list, signal and forget commands; watch for exits ([daemon.md](daemon.md)) |
 | Peer | daemon ↔ daemon | envelopes: session messages, redirects, receipts ([networking.md](networking.md)) |
 
-Same framing, streams, cancellation, versioning and handshake for both; only the message types differ. Message types are Rust types in `proto`, shared by the daemon and every client (D31).
+Same framing, envelope, streams, cancellation, handshake and versioning rules for all three; only the methods differ. Methods and their payloads are Rust types in `proto`, shared by the daemon, the supervisor and every client (D31, D77).
 
 It runs over any byte stream:
 
@@ -41,6 +42,36 @@ Using it only for daemon-to-daemon traffic would mean maintaining two RPC system
 
 Why not strict JSON-RPC: it has no real concept of streams, and our main use (catch up from a cursor, then live events, sometimes for hours) is a stream. Strictness would buy compatibility with generic tools we don't need.
 
+## Methods are types
+
+**Decided (D77):** each method is a Rust type whose fields are its params, and it declares what comes back, the way irpc ties each request to its response:
+
+```rust
+/// A call: its params are the type itself; it declares its output.
+pub trait Method: Serialize + DeserializeOwned {
+    const NAME: &'static str;
+    type Output: Serialize + DeserializeOwned;
+}
+
+/// A call that streams items before its final output.
+pub trait Streaming: Method {
+    type Item: Serialize + DeserializeOwned;
+}
+
+pub struct SessionCreate { pub title: Option<String>, pub working_dir: String }
+
+impl Method for SessionCreate {
+    const NAME: &str = "session.create";
+    type Output = SessionInfo;
+}
+```
+
+- **Callers get typed answers:** `client.call(SessionCreate { .. })` returns a `SessionInfo`; `client.stream(SessionSubscribe { .. })` returns a stream of `SubscriptionItem`s, then the output. Asking for the wrong result type doesn't compile.
+- **Servers dispatch by name:** one match on `NAME`s per service decodes the method's params and encodes its output through the trait. A name it doesn't know gets `unknown_method`. Each method's name is written once, in its `impl`.
+- **Outputs that are lists are wrapped** in a struct (`SessionList { sessions }`), so fields like a page cursor can be added later without breaking older peers.
+- **No pushes outside a stream.** Anything a server sends unasked, like the supervisor's exit notices, is a streaming method the other side keeps open.
+- **Payloads live with their methods.** In `proto`, a generic `rpc` module holds framing, the envelope, the handshake, errors and the `Method` traits; each service is a module, and within the control service each area (sessions, config, credentials) holds its data next to the methods on it.
+
 ## Encoding and framing
 
 **Decided:**
@@ -61,10 +92,11 @@ Borrowed from irpc's design:
 
 ## Handshake
 
-The first exchange on every connection:
+The first exchange on every connection, the same for every service:
 
-- **Client → daemon:** supported protocol versions, client kind and version, and capabilities.
-- **Daemon → client:** the chosen version, its own version, and capabilities.
+- **Caller → server:** the versions of the service's protocol it supports, its kind and version, and capabilities.
+- **Server → caller:** the chosen version, its own version, and capabilities.
+- A connection carries one service: each has its own socket locally (the daemon's and the supervisor's), and its own ALPN on iroh.
 - If the client's binary is newer than the daemon, it can request an upgrade, which starts the in-place handover ([daemon.md](daemon.md)).
 
 Who's connecting:
@@ -74,6 +106,7 @@ Who's connecting:
 
 ## Versioning
 
+- **Each service has its own protocol version.** The supervisor's matters most: after an update, a new daemon keeps talking to the old supervisor until its last command finishes.
 - **Additions only within a protocol version:** new optional fields (with defaults) and new methods or event kinds.
 - **Unknown fields** are ignored. **Unknown event kinds** decode into an "unknown" case instead of failing.
 - **Unknown methods** get an "unknown method" error for that request only; the connection stays open.

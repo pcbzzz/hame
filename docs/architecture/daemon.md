@@ -63,7 +63,7 @@ daemon v1.4 ──► supervisor v1.4 ──► cargo build
 ```
 
 - **It outlives the daemon.** A daemon update or crash doesn't kill a long build or a dev server; the next daemon reconnects and keeps reading their output.
-- **It does almost nothing:** start processes, pass signals, report exit status, over a small versioned protocol (its own message set on the same framing). Permissions, timeouts, truncation and events all stay in the daemon.
+- **It does almost nothing:** start processes, pass signals, report exit status, as its own service on the same RPC layer, with a small set of methods and its own protocol version ([protocol.md](protocol.md)). Permissions, timeouts, truncation and events all stay in the daemon.
 - **Output goes straight to a file (built).** Each command's stdout and stderr share one file, `state/processes/<id>/output`, in the order produced, like a terminal shows them. The process writes there directly; the supervisor never copies output, so output survives even a supervisor crash, and the daemon reads it from any offset. Agents can still separate the streams per command (`2>errors.txt`).
 - **Each command runs in its own process group (built),** with stdin closed, so a signal reaches everything it started (`bash -c 'sleep 100 & …'` stops entirely). Terminal support comes later, with the remote terminal.
 - **Exits are recorded on disk** (`exit.json`) as well as sent to the connected daemon, so a daemon that was down when a command finished still finds out.
