@@ -51,7 +51,6 @@ Other environment variables:
 | `HARNESS_SECRET_STORE` | `keychain`, `file` or `auto` (default). Tests always use `file`, so they never touch the real keychain. |
 | `HARNESS_ANTHROPIC_BASE_URL` | Where the daemon checks Anthropic keys (tests point it at a fake server). |
 | `HARNESS_SUPERVISOR_IDLE_SECS` | How long the supervisor stays up with nothing to do (default 30; tests shorten it). |
-| `HARNESS_CONFIG_DIR`, `HARNESS_DATA_DIR`, `HARNESS_STATE_DIR`, `HARNESS_CACHE_DIR`, `HARNESS_RUNTIME_DIR`, `HARNESS_TEMP_DIR` | All six together name every folder explicitly. Set by the daemon and clients when they start another `harness` process, so it uses exactly their folders. |
 
 Tests that touch the outside world are skipped unless asked for:
 

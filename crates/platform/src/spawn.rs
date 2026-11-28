@@ -10,7 +10,7 @@ use crate::paths::Paths;
 
 /// Starts `program args` detached from the caller: in a session of its own with no
 /// controlling terminal, working in the data folder, stdout and stderr appended to `log`.
-/// `paths` is handed down so the child uses exactly the caller's folders. Returns its pid.
+/// It inherits the caller's environment, so it works out the same folders. Returns its pid.
 pub fn spawn_detached<I, S>(
     program: &Path,
     args: I,
@@ -30,7 +30,6 @@ where
     let mut command = Command::new(program);
     command
         .args(args)
-        .envs(paths.to_env())
         .current_dir(&paths.data)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)

@@ -6,7 +6,7 @@ mod common;
 use std::process::{Child, Stdio};
 use std::time::Duration;
 
-use common::{BIN, Home, wait_until};
+use common::{Home, wait_until};
 use harness_proto::supervisor::{List, ProcessState, Spawn};
 use harness_supervisor::SupervisorClient;
 
@@ -58,26 +58,6 @@ async fn it_exits_once_idle() {
         !home.paths().supervisor_socket().as_path().exists(),
         "socket removed on exit"
     );
-}
-
-#[tokio::test]
-async fn connect_or_start_starts_it_detached() {
-    let home = Home::new();
-    let client = SupervisorClient::connect_or_start(&home.paths(), std::path::Path::new(BIN))
-        .await
-        .unwrap();
-    assert!(client.call(List {}).await.unwrap().processes.is_empty());
-    let pid = client.welcome().server.pid;
-    // A second client finds the same supervisor instead of starting another.
-    let again = SupervisorClient::connect_or_start(&home.paths(), std::path::Path::new(BIN))
-        .await
-        .unwrap();
-    assert_eq!(again.welcome().server.pid, pid);
-    #[cfg(unix)]
-    {
-        let pid = rustix::process::Pid::from_raw(pid as i32).unwrap();
-        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-    }
 }
 
 /// The supervisor is killed while a command runs. The command keeps running (a parent's

@@ -213,9 +213,9 @@ The process writes straight to the file, so the supervisor never copies output a
 Each command's pid and OS start time are recorded; a leftover group is stopped only when both match, then reported lost.
 **Why:** children outlive their parent on Unix; the start time check means a reused pid is never killed by mistake.
 
-### D66. Processes that start other harness processes hand down their exact folder layout
-Through `HARNESS_CONFIG_DIR`, `HARNESS_DATA_DIR`, `HARNESS_STATE_DIR`, `HARNESS_CACHE_DIR` and `HARNESS_RUNTIME_DIR`.
-**Why:** a child resolving folders from its own environment can silently use different ones (a test once started a supervisor in the real home folder this way).
+### D66. Harness processes started by other harness processes inherit their environment
+The CLI works out its folders from the environment, and the daemon and supervisor it starts inherit that environment, so they work out the same folders. Folders are set only through the XDG variables and `HARNESS_HOME`.
+**Why:** one way to set folders. A process starter that took a folder layout and handed down only part of it would let a child silently use different folders (a test once started a supervisor in the real home folder that way).
 
 ### D67. Sessions are used through clients, not CLI commands
 The CLI manages the daemon and machine-local setup (credentials, later adding nodes); everything about sessions goes through a client connected to the daemon. See [clients.md](architecture/clients.md).

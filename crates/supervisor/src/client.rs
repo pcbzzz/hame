@@ -1,8 +1,4 @@
-//! The daemon's side of the supervisor connection: connect (starting the supervisor if
-//! needed), then typed supervisor calls.
-
-use std::path::Path;
-use std::time::{Duration, Instant};
+//! The daemon's side of the supervisor connection: connect, then typed supervisor calls.
 
 use harness_platform::paths::Paths;
 use harness_platform::socket::ConnectError;
@@ -13,17 +9,10 @@ use harness_proto::rpc::message::ErrorBody;
 use harness_proto::rpc::{Method, Streaming};
 use harness_proto::supervisor::Supervisor;
 
-/// How long a supervisor started on demand gets to come up.
-const START_TIMEOUT: Duration = Duration::from_secs(5);
-
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
     #[error("the supervisor is not running")]
     NotRunning,
-    #[error("could not start the supervisor: {0}")]
-    StartFailed(std::io::Error),
-    #[error("the supervisor did not come up in time (see {0})")]
-    StartTimedOut(String),
     #[error("could not connect to the supervisor: {0}")]
     Connect(std::io::Error),
     #[error("the supervisor refused the connection: {}", .0.message)]
@@ -65,38 +54,6 @@ impl SupervisorClient {
         let hello = Hello::new::<Supervisor>("daemon");
 
         Ok(Self(client::Client::connect(stream, &hello).await?))
-    }
-
-    /// Connects, starting `program supervisor` detached first if none is running.
-    pub async fn connect_or_start(paths: &Paths, program: &Path) -> Result<Self, ClientError> {
-        match Self::connect(paths).await {
-            Err(ClientError::NotRunning) => {}
-            other => return other,
-        }
-        harness_platform::spawn::spawn_detached(
-            program,
-            ["supervisor"],
-            paths,
-            &paths.supervisor_log(),
-        )
-        .map_err(ClientError::StartFailed)?;
-
-        let deadline = Instant::now() + START_TIMEOUT;
-        let mut delay = Duration::from_millis(10);
-        loop {
-            match Self::connect(paths).await {
-                Err(ClientError::NotRunning) if Instant::now() < deadline => {
-                    tokio::time::sleep(delay).await;
-                    delay = (delay * 2).min(Duration::from_millis(200));
-                }
-                Err(ClientError::NotRunning) => {
-                    return Err(ClientError::StartTimedOut(
-                        paths.supervisor_log().display().to_string(),
-                    ));
-                }
-                other => return other,
-            }
-        }
     }
 
     /// What the supervisor said during the handshake, including its pid.

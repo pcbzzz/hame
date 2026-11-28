@@ -10,16 +10,6 @@ use crate::socket::SocketPath;
 
 const APP: &str = "harness";
 
-/// Variables naming every folder explicitly; all six must be set to take effect.
-const EXPLICIT_VARS: [&str; 6] = [
-    "HARNESS_CONFIG_DIR",
-    "HARNESS_DATA_DIR",
-    "HARNESS_STATE_DIR",
-    "HARNESS_CACHE_DIR",
-    "HARNESS_RUNTIME_DIR",
-    "HARNESS_TEMP_DIR",
-];
-
 /// Folders harness uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
@@ -51,27 +41,6 @@ impl Paths {
     /// Resolves folders using `env` to look up environment variables.
     pub fn resolve(env: impl Fn(&str) -> Option<PathBuf>) -> Result<Self, PathsError> {
         let non_empty = |key: &str| env(key).filter(|p| !p.as_os_str().is_empty());
-
-        // An exact layout handed down by a parent process (see `Paths::to_env`) wins.
-        let explicit: Vec<Option<PathBuf>> = EXPLICIT_VARS.iter().map(|k| non_empty(k)).collect();
-        if let [
-            Some(config),
-            Some(data),
-            Some(state),
-            Some(cache),
-            Some(runtime),
-            Some(temp),
-        ] = &explicit[..]
-        {
-            return Ok(Self {
-                config: config.clone(),
-                data: data.clone(),
-                state: state.clone(),
-                cache: cache.clone(),
-                runtime: runtime.clone(),
-                temp: temp.clone(),
-            });
-        }
 
         if let Some(root) = non_empty("HARNESS_HOME") {
             return Ok(Self {
@@ -120,25 +89,6 @@ impl Paths {
             runtime,
             temp,
         })
-    }
-
-    /// Environment variables that make a child process use exactly this layout, whatever
-    /// its own environment says. Set them when starting the daemon or supervisor.
-    pub fn to_env(&self) -> Vec<(&'static str, PathBuf)> {
-        let dirs = [
-            &self.config,
-            &self.data,
-            &self.state,
-            &self.cache,
-            &self.runtime,
-            &self.temp,
-        ];
-
-        EXPLICIT_VARS
-            .iter()
-            .zip(dirs)
-            .map(|(k, v)| (*k, v.clone()))
-            .collect()
     }
 
     /// A session's temporary folder (its scratchpad and command output live inside).
@@ -271,23 +221,5 @@ mod tests {
             p.socket().as_path(),
             PathBuf::from("/Users/u/.local/state/harness/run/daemon.sock")
         );
-    }
-
-    #[test]
-    fn a_child_process_uses_its_parents_layout_whatever_its_environment_says() {
-        let original = resolve(&[("HOME", "/home/u"), ("XDG_DATA_HOME", "/d")]).unwrap();
-        let env: HashMap<String, PathBuf> = original
-            .to_env()
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect();
-        // Even with a different HOME and HARNESS_HOME, the handed-down layout wins.
-        let child = Paths::resolve(|k| match k {
-            "HOME" => Some(PathBuf::from("/elsewhere")),
-            "HARNESS_HOME" => Some(PathBuf::from("/other")),
-            _ => env.get(k).cloned(),
-        })
-        .unwrap();
-        assert_eq!(child, original);
     }
 }

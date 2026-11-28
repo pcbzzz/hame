@@ -71,7 +71,6 @@ daemon v1.4 ──► supervisor v1.4 ──► cargo build
 - **When an update changes the supervisor,** the old one keeps its existing processes, new commands go to a new one, and the old one exits after its last process finishes. At most two exist briefly. The versions folder keeps the old binary on disk until nothing uses it ([development.md](../development.md)).
 - **No leaks.** A supervisor exits on its own after 30 seconds with no processes and no daemon connected. Each has a known socket in the runtime folder, so a starting daemon finds the live supervisor and reattaches; finished commands are deleted once the daemon has recorded them, and any left over are cleaned up after 7 days.
 - **If the supervisor itself crashes,** its commands keep running: on Unix a parent's death doesn't kill its children, and commands here have no terminal and write to files, not pipes. Each command's pid and OS start time are recorded when it starts. The next supervisor stops any leftover group it can positively identify (same pid *and* start time, so a reused pid is never touched) and reports those commands as lost, with their output intact. Keeping the supervisor tiny is what makes this rare.
-- **The daemon and supervisor hand their exact folder layout to the processes they start** (`HARNESS_*_DIR` variables), so a child never resolves different folders from its own environment.
 
 ## Where sessions live
 
