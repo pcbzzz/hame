@@ -8,14 +8,16 @@ use interprocess::local_socket::{
 };
 use tracing::warn;
 
+use crate::fs::PrivatePath;
+
 /// Longest socket path the OS accepts (`sun_path` minus the trailing NUL).
 pub const MAX_PATH_LEN: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
 
 #[derive(Debug, thiserror::Error)]
 pub enum BindError {
     #[error(
-        "socket path {0} is too long for this OS (max {max} bytes); set HARNESS_HOME to a shorter folder",
-        max = MAX_PATH_LEN
+        "socket path {} is too long for this OS (max {MAX_PATH_LEN} bytes); set HARNESS_HOME to a shorter folder",
+        .0.display()
     )]
     PathTooLong(PathBuf),
     #[error("{context}: {source}")]
@@ -26,95 +28,132 @@ pub enum BindError {
     },
 }
 
-/// Whether `path` fits in a Unix socket address.
-pub fn path_fits(path: &Path) -> bool {
-    path.as_os_str().len() <= MAX_PATH_LEN
+#[derive(Debug, thiserror::Error)]
+pub enum ConnectError {
+    /// Nothing is listening there (as opposed to, say, a permissions problem).
+    #[error("nothing is listening")]
+    Absent,
+    #[error(transparent)]
+    Io(std::io::Error),
 }
 
-/// The Windows named pipe name for a socket path. Pipes live in their own namespace, so the
-/// name is derived with a fixed hash (FNV-1a): daemon and client must compute the same name
-/// even when built by different compiler versions.
-pub fn pipe_name(path: &Path) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in path.as_os_str().as_encoded_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+/// Where a local socket lives: a Unix socket file, or on Windows a named pipe whose name is
+/// derived from the path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SocketPath(PathBuf);
+
+impl SocketPath {
+    pub fn new(path: PathBuf) -> Self {
+        Self(path)
     }
 
-    format!("harness-{hash:016x}")
-}
-
-/// The socket name for a socket path: the file itself on Unix, a derived pipe name on
-/// Windows.
-fn name(path: &Path) -> std::io::Result<Name<'static>> {
-    #[cfg(unix)]
-    {
-        use interprocess::local_socket::GenericFilePath;
-        path.to_fs_name::<GenericFilePath>().map(|n| n.into_owned())
+    pub fn as_path(&self) -> &Path {
+        &self.0
     }
-    #[cfg(windows)]
-    {
-        use interprocess::local_socket::GenericNamespaced;
-        pipe_name(path)
-            .to_ns_name::<GenericNamespaced>()
-            .map(|n| n.into_owned())
+
+    /// Whether it fits in a Unix socket address.
+    pub fn fits(&self) -> bool {
+        self.0.as_os_str().len() <= MAX_PATH_LEN
+    }
+
+    /// Its Windows named pipe name. Pipes live in their own namespace, so the name is derived
+    /// with a fixed hash (FNV-1a): daemon and client must compute the same name even when
+    /// built by different compiler versions.
+    pub fn pipe_name(&self) -> String {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in self.0.as_os_str().as_encoded_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+
+        format!("harness-{hash:016x}")
+    }
+
+    /// Binds a listener here. The caller must hold the singleton lock for it: any socket
+    /// file already there belongs to a process that died, and is removed. The socket is
+    /// made private to the user, and removed again when the listener is dropped.
+    pub fn bind(&self) -> Result<Listener, BindError> {
+        if !self.fits() {
+            return Err(BindError::PathTooLong(self.0.clone()));
+        }
+        let path = &self.0;
+        let io = |context: String| move |source| BindError::Io { context, source };
+        match std::fs::remove_file(path) {
+            Ok(()) => tracing::info!(path = %path.display(), "removed stale socket"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io("removing stale socket".into())(e)),
+        }
+
+        let listener = ListenerOptions::new()
+            .name(self.name().map_err(io("building socket name".into()))?)
+            .reclaim_name(true)
+            .create_tokio()
+            .map_err(io(format!("binding {}", path.display())))?;
+        #[cfg(unix)]
+        path.make_private()
+            .map_err(io(format!("restricting {}", path.display())))?;
+
+        Ok(listener)
+    }
+
+    /// Connects to whatever is listening here.
+    pub async fn connect(&self) -> Result<Stream, ConnectError> {
+        let name = self.name().map_err(ConnectError::Io)?;
+
+        Stream::connect(name).await.map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
+                ConnectError::Absent
+            }
+            _ => ConnectError::Io(e),
+        })
+    }
+
+    /// The socket name: the file itself on Unix, the derived pipe name on Windows.
+    fn name(&self) -> std::io::Result<Name<'static>> {
+        #[cfg(unix)]
+        {
+            use interprocess::local_socket::GenericFilePath;
+            self.0
+                .as_path()
+                .to_fs_name::<GenericFilePath>()
+                .map(|n| n.into_owned())
+        }
+        #[cfg(windows)]
+        {
+            use interprocess::local_socket::GenericNamespaced;
+            self.pipe_name()
+                .to_ns_name::<GenericNamespaced>()
+                .map(|n| n.into_owned())
+        }
     }
 }
 
-/// Binds a listener at `path`. The caller must hold the singleton lock for it: any socket
-/// file already there belongs to a process that died, and is removed. The socket is made
-/// private to the user, and removed again when the listener is dropped.
-pub fn bind(path: &Path) -> Result<Listener, BindError> {
-    if !path_fits(path) {
-        return Err(BindError::PathTooLong(path.to_path_buf()));
-    }
-    let io = |context: String| move |source| BindError::Io { context, source };
-    match std::fs::remove_file(path) {
-        Ok(()) => tracing::info!(path = %path.display(), "removed stale socket"),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(io("removing stale socket".into())(e)),
-    }
-    let listener = ListenerOptions::new()
-        .name(name(path).map_err(io("building socket name".into()))?)
-        .reclaim_name(true)
-        .create_tokio()
-        .map_err(io(format!("binding {}", path.display())))?;
-    #[cfg(unix)]
-    crate::fs::make_private_file(path).map_err(io(format!("restricting {}", path.display())))?;
-
-    Ok(listener)
+/// Checking who's on the other end of a local connection.
+pub trait PeerCheck {
+    /// Whether the connecting process belongs to `owner`. The socket's folder and file
+    /// permissions already enforce this; checking the peer's uid is a second layer.
+    fn peer_is(&self, owner: Option<u32>) -> bool;
 }
 
-pub async fn connect(path: &Path) -> std::io::Result<Stream> {
-    Stream::connect(name(path)?).await
-}
+impl PeerCheck for Stream {
+    fn peer_is(&self, owner: Option<u32>) -> bool {
+        let Some(owner) = owner else {
+            return true;
+        };
 
-/// Whether a connect error means nothing is listening (as opposed to, say, permissions).
-pub fn is_absent(e: &std::io::Error) -> bool {
-    matches!(
-        e.kind(),
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-    )
-}
-
-/// Whether a connecting process belongs to `owner`. The socket's folder and file
-/// permissions already enforce this; checking the peer's uid is a second layer.
-pub fn peer_allowed(stream: &Stream, owner: Option<u32>) -> bool {
-    let Some(owner) = owner else {
-        return true;
-    };
-    match stream.peer_creds() {
-        Ok(creds) => match creds.euid() {
-            Some(uid) if uid == owner => true,
-            Some(uid) => {
-                warn!(uid, "refused connection from another user");
+        match self.peer_creds() {
+            Ok(creds) => match creds.euid() {
+                Some(uid) if uid == owner => true,
+                Some(uid) => {
+                    warn!(uid, "refused connection from another user");
+                    false
+                }
+                None => true,
+            },
+            Err(e) => {
+                warn!(error = %e, "could not read peer credentials; refusing connection");
                 false
             }
-            None => true,
-        },
-        Err(e) => {
-            warn!(error = %e, "could not read peer credentials; refusing connection");
-            false
         }
     }
 }
@@ -125,18 +164,19 @@ mod tests {
 
     #[test]
     fn the_pipe_name_never_changes_between_builds() {
-        let name = pipe_name(Path::new("/h/run/daemon.sock"));
+        let socket = SocketPath::new("/h/run/daemon.sock".into());
+        let other = SocketPath::new("/other/run/daemon.sock".into());
 
-        assert_ne!(name, pipe_name(Path::new("/other/run/daemon.sock")));
+        assert_ne!(socket.pipe_name(), other.pipe_name());
         // Pinned value: changing the hash would break daemons and clients of other versions.
-        assert_eq!(name, "harness-34864db335cdabb1");
+        assert_eq!(socket.pipe_name(), "harness-34864db335cdabb1");
     }
 
     #[test]
     fn a_socket_path_too_long_for_the_os_is_caught() {
-        let long = format!("/{}", "x".repeat(MAX_PATH_LEN));
+        let long = SocketPath::new(format!("/{}", "x".repeat(MAX_PATH_LEN)).into());
 
-        assert!(path_fits(Path::new("/tmp/h/run/daemon.sock")));
-        assert!(!path_fits(Path::new(&long)));
+        assert!(SocketPath::new("/tmp/h/run/daemon.sock".into()).fits());
+        assert!(!long.fits());
     }
 }

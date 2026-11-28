@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
 
-use harness_platform::fs;
+use harness_platform::fs::PrivatePath;
 use harness_proto::rpc::message::{ErrorBody, ErrorCode};
 use harness_proto::supervisor::{ProcessId, ProcessInfo, ProcessState, Spawn, StopSignal};
 use serde::{Deserialize, Serialize};
@@ -89,7 +89,7 @@ impl Registry {
                 format!("process id `{}` is already in use", spec.id),
             ));
         }
-        fs::create_private_dir(&dir).map_err(|e| {
+        dir.create_private_dir().map_err(|e| {
             ErrorBody::new(
                 ErrorCode::Internal,
                 format!("creating {}: {e}", dir.display()),
@@ -304,7 +304,8 @@ fn open_private_append(path: &Path) -> std::io::Result<std::fs::File> {
 
 pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
-    fs::write_private_atomic(path, &bytes).map_err(|e| format!("writing {}: {e}", path.display()))
+    path.write_private_atomic(&bytes)
+        .map_err(|e| format!("writing {}: {e}", path.display()))
 }
 
 pub(crate) fn now_ms() -> i64 {

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use harness_platform::paths::Paths;
-use harness_platform::socket;
+use harness_platform::socket::ConnectError;
 use harness_proto::rpc::client::{self, Subscription};
 use harness_proto::rpc::frame::FrameError;
 use harness_proto::rpc::handshake::{Hello, Rejected, Welcome};
@@ -57,10 +57,10 @@ pub struct SupervisorClient(client::Client<Supervisor>);
 impl SupervisorClient {
     /// Connects to a running supervisor.
     pub async fn connect(paths: &Paths) -> Result<Self, ClientError> {
-        let stream = match socket::connect(&paths.supervisor_socket()).await {
+        let stream = match paths.supervisor_socket().connect().await {
             Ok(stream) => stream,
-            Err(e) if socket::is_absent(&e) => return Err(ClientError::NotRunning),
-            Err(e) => return Err(ClientError::Connect(e)),
+            Err(ConnectError::Absent) => return Err(ClientError::NotRunning),
+            Err(ConnectError::Io(e)) => return Err(ClientError::Connect(e)),
         };
         let hello = Hello::new::<Supervisor>("daemon");
 

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use harness_platform::socket::PeerCheck;
 use harness_proto::control::config::{
     ConfigResolve, ConfigSubscribe, ProjectAdd, ProjectList, ProjectRemove, Projects, Resolution,
     WorkspaceAdd, WorkspaceList, WorkspaceRemove, Workspaces,
@@ -29,7 +30,7 @@ const SHUTDOWN_ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Serves one client, once the socket says it's this daemon's own user.
 pub(crate) async fn serve(stream: Stream, shared: Arc<Shared>) {
-    if !harness_platform::socket::peer_allowed(&stream, shared.owner_uid) {
+    if !stream.peer_is(shared.owner_uid) {
         return;
     }
 

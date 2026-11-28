@@ -8,7 +8,9 @@ use harness_platform::paths::Paths;
 use interprocess::local_socket::tokio::Stream;
 use tracing::debug;
 
-use crate::{Client, ClientError};
+use harness_platform::socket::ConnectError;
+
+use crate::ClientError;
 
 /// How to start the daemon: normally the `harness` binary itself with `daemon` as argument.
 #[derive(Debug, Clone)]
@@ -43,19 +45,19 @@ impl AutoStart {
         let deadline = Instant::now() + self.timeout;
         let mut delay = Duration::from_millis(10);
         loop {
-            match Client::connect_once(paths).await {
+            match paths.socket().connect().await {
                 Ok(stream) => return Ok(stream),
-                Err(e) if harness_platform::socket::is_absent(&e) && Instant::now() < deadline => {
+                Err(ConnectError::Absent) if Instant::now() < deadline => {
                     tokio::time::sleep(delay).await;
                     delay = (delay * 2).min(Duration::from_millis(200));
                 }
-                Err(e) if harness_platform::socket::is_absent(&e) => {
+                Err(ConnectError::Absent) => {
                     return Err(ClientError::StartTimedOut {
                         log,
                         timeout: self.timeout,
                     });
                 }
-                Err(e) => return Err(ClientError::Connect(e)),
+                Err(ConnectError::Io(e)) => return Err(ClientError::Connect(e)),
             }
         }
     }

@@ -18,9 +18,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use harness_platform::fs::PrivatePath;
 use harness_platform::lock::{LockError, SingletonLock};
 use harness_platform::paths::Paths;
-use harness_platform::{fs, socket};
+use harness_platform::socket;
 use harness_store::{Store, StoreError};
 use interprocess::local_socket::tokio::prelude::*;
 use tokio::sync::watch;
@@ -87,20 +88,25 @@ pub(crate) struct Shared {
 
 /// Runs the daemon until `stop` completes or a client calls `daemon.shutdown`.
 pub async fn run(paths: Paths, stop: impl Future<Output = ()>) -> Result<(), RunError> {
-    fs::create_private_dir(&paths.runtime)
+    paths
+        .runtime
+        .create_private_dir()
         .map_err(io_err(format!("creating {}", paths.runtime.display())))?;
     let socket_path = paths.socket();
-    if !harness_platform::socket::path_fits(&socket_path) {
-        return Err(RunError::SocketPathTooLong(socket_path));
+    if !socket_path.fits() {
+        return Err(RunError::SocketPathTooLong(
+            socket_path.as_path().to_path_buf(),
+        ));
     }
     let _lock = SingletonLock::acquire(&paths.lock())?;
     // Session history and logs are private: whole conversations end up in them.
     for dir in [&paths.data, &paths.state] {
-        fs::create_private_dir(dir).map_err(io_err(format!("creating {}", dir.display())))?;
+        dir.create_private_dir()
+            .map_err(io_err(format!("creating {}", dir.display())))?;
     }
     let store = Store::open(&paths.database())?;
     let secrets = secrets::open(&paths)?;
-    let listener = socket::bind(&socket_path)?;
+    let listener = socket_path.bind()?;
 
     let credentials = Arc::new(credentials::Credentials::new(store.clone(), secrets));
     let config = config::ConfigService::start(&paths, store.clone());
@@ -133,13 +139,13 @@ pub async fn run(paths: Paths, stop: impl Future<Output = ()>) -> Result<(), Run
     let shared = Arc::new(Shared {
         started: Instant::now(),
         shutdown: shutdown_tx,
-        owner_uid: fs::owner_uid(&paths.runtime),
+        owner_uid: paths.runtime.owner_uid(),
         credentials,
         config,
         agents,
         store,
     });
-    info!(pid = std::process::id(), socket = %socket_path.display(), "daemon started");
+    info!(pid = std::process::id(), socket = %socket_path.as_path().display(), "daemon started");
 
     tokio::pin!(stop);
     loop {

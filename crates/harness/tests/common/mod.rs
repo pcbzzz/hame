@@ -41,7 +41,7 @@ impl Home {
     }
 
     pub fn socket(&self) -> PathBuf {
-        self.paths().socket()
+        self.paths().socket().as_path().to_path_buf()
     }
 
     pub fn cmd(&self, args: &[&str]) -> Command {

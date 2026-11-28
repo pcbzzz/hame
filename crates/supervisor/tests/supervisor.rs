@@ -42,7 +42,7 @@ async fn start() -> Running {
         .unwrap();
     });
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while !paths.supervisor_socket().exists() {
+    while !paths.supervisor_socket().as_path().exists() {
         assert!(
             tokio::time::Instant::now() < deadline,
             "supervisor didn't start"

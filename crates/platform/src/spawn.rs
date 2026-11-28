@@ -5,6 +5,7 @@ use std::fs::OpenOptions;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use crate::fs::PrivatePath;
 use crate::paths::Paths;
 
 /// Starts `program args` detached from the caller: in a session of its own with no
@@ -21,9 +22,9 @@ where
     S: AsRef<OsStr>,
 {
     if let Some(dir) = log.parent() {
-        crate::fs::create_private_dir(dir)?;
+        dir.create_private_dir()?;
     }
-    crate::fs::create_private_dir(&paths.data)?;
+    paths.data.create_private_dir()?;
     let log = OpenOptions::new().create(true).append(true).open(log)?;
 
     let mut command = Command::new(program);

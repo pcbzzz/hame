@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use harness_platform::socket::PeerCheck;
 use harness_proto::rpc::message::ErrorBody;
 use harness_proto::rpc::server::{Handler, Incoming, Items};
 use harness_proto::rpc::{Done, Method};
@@ -39,7 +40,7 @@ pub(crate) async fn serve(
     owner_uid: Option<u32>,
     guard: ConnectionGuard,
 ) {
-    if !harness_platform::socket::peer_allowed(&stream, owner_uid) {
+    if !stream.peer_is(owner_uid) {
         return;
     }
 

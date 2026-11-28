@@ -93,7 +93,7 @@ fn runtime_files_are_private() {
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     let paths = home.paths();
     assert_eq!(mode(&paths.runtime), 0o700);
-    assert_eq!(mode(&paths.socket()), 0o600);
+    assert_eq!(mode(paths.socket().as_path()), 0o600);
     assert_eq!(mode(&paths.lock()), 0o600);
 }
 

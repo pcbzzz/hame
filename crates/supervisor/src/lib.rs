@@ -15,9 +15,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use harness_platform::fs::PrivatePath;
 use harness_platform::lock::{LockError, SingletonLock};
 use harness_platform::paths::Paths;
-use harness_platform::{fs, socket};
+use harness_platform::socket;
 use interprocess::local_socket::tokio::prelude::*;
 use tracing::{info, warn};
 
@@ -65,7 +66,10 @@ pub async fn run(
     options: Options,
     stop: impl Future<Output = ()>,
 ) -> Result<(), SupervisorError> {
-    fs::create_private_dir(&paths.runtime).map_err(io_err("creating the runtime folder"))?;
+    paths
+        .runtime
+        .create_private_dir()
+        .map_err(io_err("creating the runtime folder"))?;
     let _lock = SingletonLock::acquire(&paths.supervisor_lock()).map_err(|e| match e {
         LockError::Held { pid } => SupervisorError::AlreadyRunning { pid },
         LockError::Io { path, source } => SupervisorError::Io {
@@ -75,12 +79,13 @@ pub async fn run(
     })?;
     let processes_dir: PathBuf = paths.processes();
     for dir in [&paths.state, &processes_dir] {
-        fs::create_private_dir(dir).map_err(io_err(format!("creating {}", dir.display())))?;
+        dir.create_private_dir()
+            .map_err(io_err(format!("creating {}", dir.display())))?;
     }
     let known = recover::recover(&processes_dir).await;
     let registry = Arc::new(process::Registry::new(processes_dir, known));
-    let listener = socket::bind(&paths.supervisor_socket())?;
-    let owner_uid = fs::owner_uid(&paths.runtime);
+    let listener = paths.supervisor_socket().bind()?;
+    let owner_uid = paths.runtime.owner_uid();
     let connections = Arc::new(AtomicUsize::new(0));
     info!(pid = std::process::id(), "supervisor started");
 

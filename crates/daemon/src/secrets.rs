@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use harness_platform::fs::PrivatePath;
 use harness_platform::paths::Paths;
 use harness_proto::control::credential::Secret;
 use tracing::warn;
@@ -121,10 +122,11 @@ impl FileStore {
     fn write(&self, map: &BTreeMap<String, String>) -> Result<(), SecretError> {
         let dir = self.path.parent().unwrap_or(Path::new("."));
         std::fs::create_dir_all(dir).map_err(|e| self.err(e))?;
-        let tmp = self.path.with_extension("json.tmp");
         let bytes = serde_json::to_vec_pretty(map).map_err(|e| self.err(e))?;
-        harness_platform::fs::write_private(&tmp, &bytes).map_err(|e| self.err(e))?;
-        std::fs::rename(&tmp, &self.path).map_err(|e| self.err(e))
+
+        self.path
+            .write_private_atomic(&bytes)
+            .map_err(|e| self.err(e))
     }
 }
 

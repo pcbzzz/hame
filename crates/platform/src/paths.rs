@@ -6,6 +6,8 @@
 
 use std::path::PathBuf;
 
+use crate::socket::SocketPath;
+
 const APP: &str = "harness";
 
 /// Variables naming every folder explicitly; all six must be set to take effect.
@@ -154,8 +156,8 @@ impl Paths {
         self.results().join(session)
     }
 
-    pub fn socket(&self) -> PathBuf {
-        self.runtime.join("daemon.sock")
+    pub fn socket(&self) -> SocketPath {
+        SocketPath::new(self.runtime.join("daemon.sock"))
     }
 
     pub fn lock(&self) -> PathBuf {
@@ -172,8 +174,8 @@ impl Paths {
     }
 
     /// The process supervisor's socket and lock, next to the daemon's.
-    pub fn supervisor_socket(&self) -> PathBuf {
-        self.runtime.join("supervisor.sock")
+    pub fn supervisor_socket(&self) -> SocketPath {
+        SocketPath::new(self.runtime.join("supervisor.sock"))
     }
 
     pub fn supervisor_lock(&self) -> PathBuf {
@@ -224,7 +226,7 @@ mod tests {
     #[test]
     fn harness_home_puts_everything_in_one_folder() {
         let p = resolve(&[("HOME", "/home/u"), ("HARNESS_HOME", "/h")]).unwrap();
-        assert_eq!(p.socket(), PathBuf::from("/h/run/daemon.sock"));
+        assert_eq!(p.socket().as_path(), PathBuf::from("/h/run/daemon.sock"));
         assert_eq!(p.lock(), PathBuf::from("/h/run/daemon.lock"));
         assert_eq!(p.config, PathBuf::from("/h/config"));
         assert_eq!(p.temp, PathBuf::from("/h/tmp"));
@@ -256,7 +258,7 @@ mod tests {
     fn on_linux_the_socket_lives_in_the_private_runtime_dir() {
         let p = resolve(&[("HOME", "/home/u"), ("XDG_RUNTIME_DIR", "/run/user/1000")]).unwrap();
         assert_eq!(
-            p.socket(),
+            p.socket().as_path(),
             PathBuf::from("/run/user/1000/harness/daemon.sock")
         );
     }
@@ -266,7 +268,7 @@ mod tests {
     fn elsewhere_the_socket_lives_in_state() {
         let p = resolve(&[("HOME", "/Users/u"), ("XDG_RUNTIME_DIR", "/ignored")]).unwrap();
         assert_eq!(
-            p.socket(),
+            p.socket().as_path(),
             PathBuf::from("/Users/u/.local/state/harness/run/daemon.sock")
         );
     }

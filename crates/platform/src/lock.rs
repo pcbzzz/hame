@@ -5,6 +5,8 @@ use std::fs::{File, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+use crate::fs::PrivatePath;
+
 #[derive(Debug, thiserror::Error)]
 pub enum LockError {
     /// Another process holds the lock; `pid` is what it wrote into the file, if readable.
@@ -37,7 +39,7 @@ impl SingletonLock {
             .truncate(false)
             .open(path)
             .map_err(io)?;
-        crate::fs::make_private_file(path).map_err(io)?;
+        path.make_private().map_err(io)?;
         match file.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
@@ -69,18 +71,25 @@ impl Drop for SingletonLock {
 mod tests {
     use super::*;
 
+    /// A second daemon or supervisor must not start, and should say which process it lost
+    /// to; once the first is gone the lock is free.
     #[test]
-    fn second_acquire_reports_the_holder() {
+    fn a_second_process_is_told_who_holds_the_lock() {
         let dir = std::env::temp_dir().join(format!("harness-lock-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("test.lock");
-        let first = SingletonLock::acquire(&path).unwrap();
-        match SingletonLock::acquire(&path) {
-            Err(LockError::Held { pid }) => assert_eq!(pid, Some(std::process::id())),
-            other => panic!("expected Held, got {other:?}"),
+
+        {
+            let _first = SingletonLock::acquire(&path).unwrap();
+            let second = SingletonLock::acquire(&path);
+
+            let Err(LockError::Held { pid }) = second else {
+                panic!("expected Held, got {second:?}");
+            };
+            assert_eq!(pid, Some(std::process::id()));
         }
-        drop(first);
-        SingletonLock::acquire(&path).expect("free again after drop");
+        SingletonLock::acquire(&path).expect("free again once the holder is gone");
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

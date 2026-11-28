@@ -18,7 +18,7 @@ fn spawn_supervisor(home: &Home, idle_secs: &str) -> Child {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    common::wait_connectable(&home.paths().supervisor_socket());
+    common::wait_connectable(home.paths().supervisor_socket().as_path());
     child
 }
 
@@ -55,7 +55,7 @@ async fn it_exits_once_idle() {
         .unwrap();
     assert!(status.success());
     assert!(
-        !home.paths().supervisor_socket().exists(),
+        !home.paths().supervisor_socket().as_path().exists(),
         "socket removed on exit"
     );
 }

@@ -7,13 +7,13 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use harness_platform::paths::Paths;
+use harness_platform::socket::ConnectError;
 use harness_proto::control::Control;
 use harness_proto::rpc::client;
 use harness_proto::rpc::frame::FrameError;
 use harness_proto::rpc::handshake::{Hello, Rejected, Welcome};
 use harness_proto::rpc::message::ErrorBody;
 use harness_proto::rpc::{Method, Service, Streaming};
-use interprocess::local_socket::tokio::Stream;
 
 pub use harness_proto::rpc::client::Subscription;
 pub use spawn::AutoStart;
@@ -91,16 +91,16 @@ pub struct Client(client::Client<Control>);
 impl Client {
     /// Connects to the daemon, starting it first if allowed and needed.
     pub async fn connect(options: ConnectOptions) -> Result<Self, ClientError> {
-        let stream = match Self::connect_once(&options.paths).await {
+        let stream = match options.paths.socket().connect().await {
             Ok(stream) => stream,
-            Err(e) if harness_platform::socket::is_absent(&e) => {
+            Err(ConnectError::Absent) => {
                 let Some(auto_start) = &options.auto_start else {
                     return Err(ClientError::NotRunning);
                 };
 
                 auto_start.start_and_connect(&options.paths).await?
             }
-            Err(e) => return Err(ClientError::Connect(e)),
+            Err(ConnectError::Io(e)) => return Err(ClientError::Connect(e)),
         };
         let mut hello = Hello::new::<Control>(options.client_kind);
         hello.protocol_versions = options.protocol_versions;
@@ -128,9 +128,5 @@ impl Client {
         method: M,
     ) -> Result<Subscription<M::Item>, ClientError> {
         Ok(self.0.stream(method).await?)
-    }
-
-    pub(crate) async fn connect_once(paths: &Paths) -> std::io::Result<Stream> {
-        harness_platform::socket::connect(&paths.socket()).await
     }
 }
