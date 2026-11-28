@@ -261,6 +261,10 @@ fn privileged_wrappers_are_read_through_and_marked() {
         assert_eq!(command.words, ["make", "install"], "{src}");
     }
     assert!(!first("nice make install").privileged);
+    // With nothing to run, these start a root shell.
+    for src in ["sudo -s", "sudo -i", "doas -s"] {
+        assert!(first(src).privileged, "{src}");
+    }
 }
 
 /// A deny rule for `rm` missed `bash -c 'ls; rm -rf x'`.
@@ -293,6 +297,11 @@ fn commands_inside_strings_are_found() {
         r"find . -name y -exec rm -rf x \;",
         "find . -execdir rm -rf x ';'",
         r"find . -exec ls {} + -ok rm -rf x \;",
+        "ssh -o ProxyCommand='rm -rf x' host true",
+        "ssh host -o 'LocalCommand rm -rf x' true",
+        "fish -C 'rm -rf x' -c true",
+        "bash -C -c 'rm -rf x'",
+        "bash -c 'sh <<EOF\nrm -rf x\nEOF'",
     ] {
         for shell in SHELLS {
             assert!(parse(shell, src).all.contains(&rm), "{shell:?} {src}");
@@ -489,6 +498,15 @@ fn commands_in_every_spelling_the_shell_runs_are_found() {
     }
     // zsh's grammar reads `coproc rm` as bash's `coproc NAME`; in bash it's a launcher.
     assert!(parse(Shell::Zsh, "coproc rm -rf x").all.contains(&rm));
+    assert_eq!(
+        parse(Shell::Zsh, "coproc reboot").all,
+        owned(&[&["reboot"]])
+    );
+    // Byte escapes are UTF-8, as the shell reads them.
+    assert_eq!(
+        parse(Shell::Bash, r"$'\xc3\xa9cho' x").all,
+        owned(&[&["\u{e9}cho", "x"]])
+    );
     // Decoded only for rules: allow rules still never see it.
     assert!(parse(Shell::Bash, "$'rm' -rf x").plain.is_none());
 }

@@ -85,12 +85,10 @@ impl Shell {
 
         let mut parsed = Parsed {
             plain,
-            all: source.commands(root),
-            all_redirects: source.redirects(root),
+            all: Vec::new(),
+            all_redirects: Vec::new(),
         };
-        for script in source.stdin_scripts(root, path) {
-            parsed.add_text(self, &script);
-        }
+        parsed.add_source(self, source, root, path);
         parsed.add_scripts(self, path);
 
         parsed
@@ -122,7 +120,7 @@ impl Parsed {
             for script in command.scripts(path) {
                 match script {
                     Script::Words(words) => self.all.push(words),
-                    Script::Text(text) => self.add_text(shell, &text),
+                    Script::Text(text) => self.add_text(shell, &text, path),
                 }
             }
             at += 1;
@@ -131,17 +129,24 @@ impl Parsed {
 
     /// Adds the commands and redirects of a script's text. One that isn't literal is kept as
     /// written; inside its quotes are still the commands it runs.
-    fn add_text(&mut self, shell: Shell, text: &str) {
+    fn add_text(&mut self, shell: Shell, text: &str, path: &SearchPath) {
         let text = text
             .strip_prefix('"')
             .and_then(|t| t.strip_suffix('"'))
             .unwrap_or(text);
         let tree = shell.tree(text);
-        let source = Source(text);
 
-        self.all.extend(source.commands(tree.root_node()));
-        self.all_redirects
-            .extend(source.redirects(tree.root_node()));
+        self.add_source(shell, Source(text), tree.root_node(), path);
+    }
+
+    /// Adds a tree's commands and redirects, and those of the here-documents its shells read
+    /// as their script.
+    fn add_source(&mut self, shell: Shell, source: Source, root: Node, path: &SearchPath) {
+        self.all.extend(source.commands(root));
+        self.all_redirects.extend(source.redirects(root));
+        for script in source.stdin_scripts(root, path) {
+            self.add_text(shell, &script, path);
+        }
     }
 }
 
@@ -225,27 +230,29 @@ impl<'a> Source<'a> {
             u32::from_str_radix(&text, radix).ok()
         }
 
-        let mut out = String::new();
+        // Octal and `\x` escapes give bytes, which the shell's locale reads as UTF-8.
+        let mut bytes: Vec<u8> = Vec::new();
+        let text = |bytes: &mut Vec<u8>, part: &str| bytes.extend_from_slice(part.as_bytes());
         let mut chars = inner.chars().peekable();
         while let Some(c) = chars.next() {
             if c != '\\' {
-                out.push(c);
+                text(&mut bytes, c.encode_utf8(&mut [0; 4]));
                 continue;
             }
             let Some(escape) = chars.next() else {
-                out.push('\\');
+                text(&mut bytes, "\\");
                 break;
             };
             match escape {
-                'a' => out.push('\x07'),
-                'b' => out.push('\x08'),
-                'e' | 'E' => out.push('\x1b'),
-                'f' => out.push('\x0c'),
-                'n' => out.push('\n'),
-                'r' => out.push('\r'),
-                't' => out.push('\t'),
-                'v' => out.push('\x0b'),
-                '\\' | '\'' | '"' | '?' => out.push(escape),
+                'a' => bytes.push(0x07),
+                'b' => bytes.push(0x08),
+                'e' | 'E' => bytes.push(0x1b),
+                'f' => bytes.push(0x0c),
+                'n' => bytes.push(b'\n'),
+                'r' => bytes.push(b'\r'),
+                't' => bytes.push(b'\t'),
+                'v' => bytes.push(0x0b),
+                '\\' | '\'' | '"' | '?' => text(&mut bytes, escape.encode_utf8(&mut [0; 4])),
                 // Up to three octal digits, this one included; the byte's low 8 bits.
                 '0'..='7' => {
                     let mut value = escape.to_digit(8).expect("an octal digit");
@@ -255,34 +262,34 @@ impl<'a> Source<'a> {
                         };
                         value = value * 8 + digit.to_digit(8).expect("an octal digit");
                     }
-                    out.push(char::from(value as u8));
+                    bytes.push(value as u8);
                 }
                 'x' => match digits(&mut chars, 16, 2) {
-                    Some(value) => out.push(char::from(value as u8)),
-                    None => out.push_str("\\x"),
+                    Some(value) => bytes.push(value as u8),
+                    None => text(&mut bytes, "\\x"),
                 },
                 'u' | 'U' => {
                     let max = if escape == 'u' { 4 } else { 8 };
                     match digits(&mut chars, 16, max).and_then(char::from_u32) {
-                        Some(decoded) => out.push(decoded),
+                        Some(decoded) => text(&mut bytes, decoded.encode_utf8(&mut [0; 4])),
                         None => {
-                            out.push('\\');
-                            out.push(escape);
+                            text(&mut bytes, "\\");
+                            text(&mut bytes, escape.encode_utf8(&mut [0; 4]));
                         }
                     }
                 }
                 'c' => match chars.next() {
-                    Some(control) => out.push(char::from((control as u8) & 0x1f)),
-                    None => out.push_str("\\c"),
+                    Some(control) => bytes.push((control as u8) & 0x1f),
+                    None => text(&mut bytes, "\\c"),
                 },
                 other => {
-                    out.push('\\');
-                    out.push(other);
+                    text(&mut bytes, "\\");
+                    text(&mut bytes, other.encode_utf8(&mut [0; 4]));
                 }
             }
         }
 
-        out
+        String::from_utf8_lossy(&bytes).into_owned()
     }
 
     /// The words of every command, in source order. zsh's `coproc` is read by the grammar
@@ -292,18 +299,19 @@ impl<'a> Source<'a> {
         for node in descendants(root) {
             let words = match node.kind() {
                 "command" => self.command_words(node),
+                // In bash's `coproc NAME { ... }` the name is only a name.
                 "coprocess_statement" => {
-                    let (Some(name), Some(command)) = (
-                        node.child_by_field_name("name"),
-                        node.child_by_field_name("command"),
-                    ) else {
+                    let Some(name) = node.child_by_field_name("name") else {
                         continue;
                     };
-                    if command.kind() != "command" {
-                        continue;
-                    }
                     let mut words = vec![self.word(name)];
-                    words.extend(self.command_words(command));
+                    match node.child_by_field_name("command") {
+                        None => {}
+                        Some(command) if command.kind() == "command" => {
+                            words.extend(self.command_words(command));
+                        }
+                        Some(_) => continue,
+                    }
 
                     words
                 }

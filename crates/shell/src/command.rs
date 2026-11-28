@@ -44,6 +44,10 @@ const LAUNCHERS: &[&str] = &[
     "coproc",
 ];
 
+/// How far into a launcher's words the command it runs may start: its own options end well
+/// before this, and trying every tail of a long command would make checking it quadratic.
+const TAIL_WINDOW: usize = 32;
+
 /// Commands zsh's `zsh/files` module also provides as `zf_` builtins, like `zf_rm`.
 const ZSH_FILE_BUILTINS: &[&str] = &[
     "chgrp", "chmod", "chown", "ln", "mkdir", "mv", "rm", "rmdir", "sync",
@@ -98,6 +102,10 @@ impl Command {
                     words = rest;
                 }
                 Layer::Command => break true,
+                Layer::RootShell => {
+                    privileged = true;
+                    break true;
+                }
                 Layer::Unreadable => break false,
             }
         };
@@ -151,6 +159,12 @@ impl Command {
                 .any(|a| matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"));
 
         LAUNCHERS.contains(&self.program()) || find_runs
+    }
+
+    /// The word lists after its name that may be the command it runs, for a launcher or a
+    /// wrapper that couldn't be read: each tail starting within `TAIL_WINDOW` words.
+    pub fn tails(&self) -> impl Iterator<Item = &[String]> {
+        (1..self.words.len().min(TAIL_WINDOW)).map(|at| &self.words[at..])
     }
 
     /// Whether it's a shell, which runs whatever script it's given or reads.
@@ -211,6 +225,8 @@ enum Layer {
     Unreadable,
     /// The command itself.
     Command,
+    /// A privileged wrapper with nothing to run, like `sudo -s`: it starts a root shell.
+    RootShell,
 }
 
 /// What one wrapper changes about the command it runs.
@@ -288,6 +304,9 @@ impl Syntax {
             Vec::new()
         };
         let command = &rest[env.len()..];
+        if command.is_empty() && self.privileged {
+            return Layer::RootShell;
+        }
         if command.is_empty() {
             return Layer::Command;
         }

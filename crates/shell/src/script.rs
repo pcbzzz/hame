@@ -22,15 +22,20 @@ impl Command {
             return own;
         }
 
-        (1..self.words.len())
-            .map(|at| Command::read(Vec::new(), self.words[at..].to_vec(), path).own_scripts())
+        self.tails()
+            .map(|tail| Command::read(Vec::new(), tail.to_vec(), path).own_scripts())
             .find(|scripts| !scripts.is_empty())
             .unwrap_or_default()
     }
 
     fn own_scripts(&self) -> Vec<Script> {
+        if self.is_shell() {
+            return Self::shell_scripts(self.args(), self.program() == "fish");
+        }
+
         match self.program() {
             "find" => Self::find_commands(self.args()),
+            "ssh" => Self::ssh_scripts(self.args()),
             // A later line runs an alias's value in place of its name.
             "alias" => self
                 .args()
@@ -44,10 +49,6 @@ impl Command {
 
     fn own_script(&self) -> Option<Script> {
         let args = self.args();
-
-        if self.is_shell() {
-            return Self::shell_script(args);
-        }
 
         match self.program() {
             "su" | "runuser" => Self::option_value(args, "sgGw", "command").map(Script::Text),
@@ -73,13 +74,6 @@ impl Command {
                 } else {
                     Script::Text(matches.free.join(" "))
                 })
-            }
-            // `ssh` reads options again after the host; the rest is run by the remote shell.
-            "ssh" => {
-                let after_options = SSH.parse(args)?.free;
-                let command = SSH.parse(after_options.get(1..)?)?.free;
-
-                (!command.is_empty()).then(|| Script::Text(command.join(" ")))
             }
             "flock" => match FLOCK.parse(args)?.free.as_slice() {
                 [_, flag, script, ..] if flag == "-c" || flag == "--command" => {
@@ -117,9 +111,10 @@ impl Command {
         found
     }
 
-    /// A shell's script: with `-c` among its options, the first operand. fish also takes
-    /// `--command`.
-    fn shell_script(args: &[String]) -> Option<Script> {
+    /// A shell's scripts: with `-c` among its options, the first operand. fish also takes
+    /// `--command`, and runs `-C`/`--init-command` first (in other shells `-C` is a flag).
+    fn shell_scripts(args: &[String], fish: bool) -> Vec<Script> {
+        let mut found = Vec::new();
         let mut command_flag = false;
         let mut args = args.iter();
         while let Some(arg) = args.next() {
@@ -127,23 +122,72 @@ impl Command {
                 "-o" | "+o" | "-O" | "+O" | "--rcfile" | "--init-file" => {
                     args.next();
                 }
-                "--command" => return args.next().map(|s| Script::Text(s.clone())),
+                "--command" => found.extend(args.next().map(|s| Script::Text(s.clone()))),
+                "-C" | "--init-command" if fish => {
+                    found.extend(args.next().map(|s| Script::Text(s.clone())));
+                }
                 "--" | "-" => {
-                    let operand = args.next()?;
-                    return command_flag.then(|| Script::Text(operand.clone()));
+                    let operand = args.next().filter(|_| command_flag);
+                    found.extend(operand.map(|s| Script::Text(s.clone())));
+                    break;
                 }
                 long if long.starts_with("--") => {
-                    if let Some(script) = long.strip_prefix("--command=") {
-                        return Some(Script::Text(script.to_string()));
-                    }
+                    let init = long.strip_prefix("--init-command=").filter(|_| fish);
+                    let script = long.strip_prefix("--command=").or(init);
+                    found.extend(script.map(|s| Script::Text(s.to_string())));
                 }
                 short if short.starts_with('-') => command_flag |= short.contains('c'),
                 set if set.starts_with('+') => {}
-                operand => return command_flag.then(|| Script::Text(operand.to_string())),
+                operand => {
+                    if command_flag {
+                        found.push(Script::Text(operand.to_string()));
+                    }
+                    break;
+                }
             }
         }
 
-        None
+        found
+    }
+
+    /// What `ssh` runs: the remote command, and the commands its `-o` options run, here or
+    /// there. It reads options again after the host.
+    fn ssh_scripts(args: &[String]) -> Vec<Script> {
+        let Some(before_host) = SSH.parse(args) else {
+            return Vec::new();
+        };
+        let after_host = before_host.free.get(1..).and_then(|rest| SSH.parse(rest));
+
+        let mut options = before_host.opt_strs("o");
+        let mut command = Vec::new();
+        if let Some(after_host) = after_host {
+            options.extend(after_host.opt_strs("o"));
+            command = after_host.free;
+        }
+        let mut found: Vec<Script> = options
+            .iter()
+            .filter_map(|option| Self::ssh_command_option(option))
+            .map(Script::Text)
+            .collect();
+        if !command.is_empty() {
+            found.push(Script::Text(command.join(" ")));
+        }
+
+        found
+    }
+
+    /// The command an `ssh -o` option runs, as `Key=Value` or `Key Value`.
+    fn ssh_command_option(option: &str) -> Option<String> {
+        const RUN: &[&str] = &[
+            "proxycommand",
+            "localcommand",
+            "knownhostscommand",
+            "remotecommand",
+        ];
+        let (key, value) = option.split_once(['=', ' ', '\t'])?;
+
+        RUN.contains(&key.to_ascii_lowercase().as_str())
+            .then(|| value.trim_start_matches(['=', ' ', '\t']).to_string())
     }
 
     /// The value of a `-c` or `--<long>` option anywhere in `args`, as getopt reads it when it

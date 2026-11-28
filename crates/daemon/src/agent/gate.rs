@@ -64,7 +64,8 @@ pub(crate) struct ConfiguredGate {
     pub home: PathBuf,
     /// The login shell commands run in.
     pub shell: Option<Shell>,
-    /// Where commands find programs: the daemon's `PATH`, which they inherit.
+    /// Where commands find programs: the daemon's `PATH`, from whoever started it. A login
+    /// shell's profile can change it.
     pub search_path: SearchPath,
 }
 

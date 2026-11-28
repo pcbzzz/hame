@@ -472,7 +472,7 @@ impl Context<'_> {
         if command.complete && !command.is_launcher() {
             tails.push(&command.words);
         } else {
-            tails.extend((1..command.words.len()).map(|at| &command.words[at..]));
+            tails.extend(command.tails());
         }
 
         let mut forms = Vec::new();

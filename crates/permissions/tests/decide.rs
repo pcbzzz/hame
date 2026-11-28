@@ -449,6 +449,9 @@ fn privileged_commands_and_wrappers_outside_the_path_are_never_approved_by_rules
 
     assert_eq!(s.run(Ask, "make install"), Decision::Allow);
     assert!(asks(&s.run(Ask, "sudo make install")));
+    assert!(asks(
+        &setup(&["Bash(sudo -s)"], &[], &[]).run(Ask, "sudo -s")
+    ));
     assert!(asks(&s.run(Ask, "/tmp/nice make install")));
     assert!(asks(&s.run(Ask, "sudo cat README.md")));
     assert!(asks(&s.run(Ask, "env -C / cat etc/passwd")));
@@ -466,6 +469,7 @@ fn deny_rules_see_commands_in_every_spelling_the_shell_runs() {
         "sh <<EOF\nrm -rf x\nEOF",
         "zf_rm -rf x",
         "alias ls='rm -rf x'\nls",
+        "ssh -o ProxyCommand='rm -rf x' host true",
     ] {
         assert!(denies(&s.run(AllowAll, command)), "{command:?}");
     }
