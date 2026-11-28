@@ -16,12 +16,12 @@ impl FromRow for CredentialInfo {
 
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(CredentialInfo {
-            id: row.get(0)?,
-            provider: row.get(1)?,
-            label: row.get(2)?,
-            hint: row.get(3)?,
-            created_at: row.get(4)?,
-            is_default: row.get(5)?,
+            id: row.get("id")?,
+            provider: row.get("provider")?,
+            label: row.get("label")?,
+            hint: row.get("hint")?,
+            created_at: row.get("created_at")?,
+            is_default: row.get("is_default")?,
         })
     }
 }

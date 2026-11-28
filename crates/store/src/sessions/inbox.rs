@@ -16,9 +16,9 @@ impl FromRow for InboxItem {
 
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(InboxItem {
-            id: row.get(0)?,
-            text: row.get(1)?,
-            mode: row.get::<_, Named<InputMode>>(2)?.0,
+            id: row.get("id")?,
+            text: row.get("text")?,
+            mode: row.get::<_, Named<InputMode>>("mode")?.0,
         })
     }
 }

@@ -26,7 +26,7 @@ events(
 )
 ```
 
-**Built** (in the `store` crate), together with a derived `sessions` table (title, working directory, created and archived times, last `seq`) updated in the same transaction as each event. Migrations are tracked with SQLite's `user_version`; a database written by a newer version of hame is refused rather than misread.
+**Built** (in the `store` crate), together with a derived `sessions` table (title, working directory, created and archived times, last `seq`) updated in the same transaction as each event. Migrations are tracked with SQLite's `user_version` (by `rusqlite_migration`); a database written by a newer version of hame is refused rather than misread. Until the first release, schema changes edit the initial migration and development databases are deleted; after it, migrations are append-only.
 
 - **Clients use `seq` as their cursor:** "everything in this session after seq N". `pos` serves global feeds (e.g. "anything new in any session").
 - **One writing connection** in the daemon: each write runs as a closure in one transaction under its lock, so `seq` has no gaps or races, and a failed write keeps and broadcasts nothing. Reads use separate read-only connections and never wait on it.

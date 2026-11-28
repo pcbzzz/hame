@@ -10,9 +10,10 @@ use serde_json::Value;
 /// A type read from one table's rows.
 pub(crate) trait FromRow: Sized {
     const TABLE: &str;
-    /// The columns [`FromRow::from_row`] reads, in order.
+    /// The columns [`FromRow::from_row`] reads.
     const COLUMNS: &str;
 
+    /// Reads columns by name, so a query lacking one fails rather than misreading another.
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self>;
 }
 

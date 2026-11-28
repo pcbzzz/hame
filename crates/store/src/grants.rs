@@ -23,9 +23,9 @@ impl FromRow for Grant {
 
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Grant {
-            scope: row.get::<_, Named<GrantScope>>(0)?.0,
-            key: row.get(1)?,
-            rule: row.get(2)?,
+            scope: row.get::<_, Named<GrantScope>>("scope")?.0,
+            key: row.get("key")?,
+            rule: row.get("rule")?,
         })
     }
 }

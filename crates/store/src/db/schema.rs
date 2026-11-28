@@ -6,7 +6,10 @@ use rusqlite_migration::{M, Migrations};
 use crate::StoreError;
 
 /// Migrations in order; `MIGRATIONS[n]` takes the schema from version `n` to `n + 1`.
-/// Never edit a migration that has shipped; add a new one.
+///
+/// Until hame's first release, a schema change edits migration 1 and existing databases are
+/// deleted. From then on migrations are append-only: one that has shipped is never edited,
+/// and every change is a new migration.
 const MIGRATIONS: &[M<'static>] = &[
     // 1: sessions with their event logs and inboxes; credential metadata (secrets live in
     // the keychain or a private file) and every credential id ever issued, so none is

@@ -29,13 +29,13 @@ impl FromRow for SessionInfo {
 
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(SessionInfo {
-            id: row.get(0)?,
-            title: row.get(1)?,
-            working_dir: row.get(2)?,
-            created_at: row.get(3)?,
-            archived: row.get::<_, Option<i64>>(4)?.is_some(),
-            last_seq: row.get(5)?,
-            state: row.get::<_, Named<SessionState>>(6)?.0,
+            id: row.get("id")?,
+            title: row.get("title")?,
+            working_dir: row.get("working_dir")?,
+            created_at: row.get("created_at")?,
+            archived: row.get::<_, Option<i64>>("archived_at")?.is_some(),
+            last_seq: row.get("last_seq")?,
+            state: row.get::<_, Named<SessionState>>("state")?.0,
         })
     }
 }
@@ -70,16 +70,16 @@ impl Read<'_> {
 
         let mut records = Vec::new();
         while let Some(row) = rows.next()? {
-            let kind: String = row.get(2)?;
-            let payload: String = row.get(5)?;
+            let kind: String = row.get("type")?;
+            let payload: String = row.get("payload")?;
             let payload =
                 serde_json::from_str(&payload).map_err(|e| StoreError::Corrupt(e.to_string()))?;
             records.push(EventRecord {
                 session,
-                seq: row.get(0)?,
-                id: row.get(1)?,
-                ts: row.get(4)?,
-                event: SessionEvent::decode(&kind, row.get(3)?, payload)?,
+                seq: row.get("seq")?,
+                id: row.get("id")?,
+                ts: row.get("ts")?,
+                event: SessionEvent::decode(&kind, row.get("version")?, payload)?,
             });
         }
 

@@ -14,8 +14,8 @@ impl FromRow for ProjectInfo {
 
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(ProjectInfo {
-            path: row.get(0)?,
-            added_at: row.get(1)?,
+            path: row.get("path")?,
+            added_at: row.get("added_at")?,
         })
     }
 }
