@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use harness_platform::paths::Paths;
 use harness_platform::socket;
-use harness_proto::frame::{self, FrameError};
+use harness_proto::frame::{FrameError, FrameRead, FrameWrite};
 use harness_proto::supervisor::{
     Hello, HelloReply, Message, ProcessId, ProcessInfo, Req, Request, SUPERVISOR_PROTOCOL_VERSION,
     SpawnSpec, StopSignal,
@@ -96,18 +96,15 @@ impl SupervisorClient {
 
     async fn handshake(stream: Stream) -> Result<Self, ClientError> {
         let (mut reader, mut writer) = tokio::io::split(stream);
-        frame::write(
-            &mut writer,
-            &Hello {
+        writer
+            .write_frame(&Hello {
                 protocol_version: SUPERVISOR_PROTOCOL_VERSION,
                 client_version: harness_proto::VERSION.to_string(),
-            },
-        )
-        .await?;
-        let reply: HelloReply =
-            tokio::time::timeout(Duration::from_secs(5), frame::read(&mut reader))
-                .await
-                .map_err(|_| ClientError::Disconnected)??;
+            })
+            .await?;
+        let reply: HelloReply = tokio::time::timeout(Duration::from_secs(5), reader.read_frame())
+            .await
+            .map_err(|_| ClientError::Disconnected)??;
         let supervisor_pid = match reply {
             HelloReply::Welcome { pid, .. } => pid,
             HelloReply::Rejected { message, .. } => return Err(ClientError::Rejected(message)),
@@ -139,7 +136,7 @@ impl SupervisorClient {
             .insert(req, tx);
         let sent = {
             let mut writer = self.writer.lock().await;
-            frame::write(&mut *writer, &make(req)).await
+            writer.write_frame(&make(req)).await
         };
         if let Err(e) = sent {
             self.pending.lock().expect("pending poisoned").remove(&req);
@@ -201,7 +198,7 @@ async fn read_loop(
     exits: broadcast::Sender<ProcessInfo>,
 ) {
     loop {
-        match frame::read::<_, Message>(&mut reader).await {
+        match reader.read_frame::<Message>().await {
             Ok(Message::Exited { info }) => {
                 let _ = exits.send(info);
             }

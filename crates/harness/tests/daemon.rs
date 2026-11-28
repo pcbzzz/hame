@@ -162,7 +162,7 @@ async fn concurrent_calls_on_one_connection() {
 #[cfg(unix)]
 #[tokio::test]
 async fn unknown_method_keeps_the_connection_open() {
-    use harness_proto::frame;
+    use harness_proto::frame::{FrameRead, FrameWrite};
     use harness_proto::handshake::{Hello, HelloReply};
     use harness_proto::message::{ClientMessage, ErrorCode, Outcome, Request, ServerMessage};
     use interprocess::local_socket::{GenericFilePath, tokio::Stream, tokio::prelude::*};
@@ -177,11 +177,9 @@ async fn unknown_method_keeps_the_connection_open() {
     let stream = Stream::connect(name).await.unwrap();
     let (mut rd, mut wr) = tokio::io::split(stream);
 
-    frame::write(&mut wr, &Hello::new("raw-test"))
-        .await
-        .unwrap();
+    wr.write_frame(&Hello::new("raw-test")).await.unwrap();
     assert!(matches!(
-        frame::read::<_, HelloReply>(&mut rd).await.unwrap(),
+        rd.read_frame::<HelloReply>().await.unwrap(),
         HelloReply::Welcome(_)
     ));
 
@@ -190,10 +188,10 @@ async fn unknown_method_keeps_the_connection_open() {
         method: "session.teleport".into(),
         params: serde_json::Value::Null,
     };
-    frame::write(&mut wr, &ClientMessage::Request(unknown))
+    wr.write_frame(&ClientMessage::Request(unknown))
         .await
         .unwrap();
-    let ServerMessage::Response(resp) = frame::read(&mut rd).await.unwrap() else {
+    let ServerMessage::Response(resp) = rd.read_frame().await.unwrap() else {
         panic!()
     };
     assert_eq!(resp.id, 1);
@@ -204,10 +202,10 @@ async fn unknown_method_keeps_the_connection_open() {
         method: "daemon.status".into(),
         params: serde_json::Value::Null,
     };
-    frame::write(&mut wr, &ClientMessage::Request(status))
+    wr.write_frame(&ClientMessage::Request(status))
         .await
         .unwrap();
-    let ServerMessage::Response(resp) = frame::read(&mut rd).await.unwrap() else {
+    let ServerMessage::Response(resp) = rd.read_frame().await.unwrap() else {
         panic!()
     };
     assert_eq!(resp.id, 2);

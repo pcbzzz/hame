@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use harness_proto::frame::{self, FrameError};
+use harness_proto::frame::{FrameError, FrameRead, FrameWrite};
 use harness_proto::supervisor::{Hello, HelloReply, Message, Request, SUPERVISOR_PROTOCOL_VERSION};
 use interprocess::local_socket::tokio::Stream;
 use tokio::sync::mpsc;
@@ -41,7 +41,7 @@ pub(crate) async fn serve(
         return;
     }
     let (mut reader, mut writer) = tokio::io::split(stream);
-    let hello: Hello = match tokio::time::timeout(HELLO_TIMEOUT, frame::read(&mut reader)).await {
+    let hello: Hello = match tokio::time::timeout(HELLO_TIMEOUT, reader.read_frame()).await {
         Ok(Ok(hello)) => hello,
         _ => return,
     };
@@ -61,14 +61,14 @@ pub(crate) async fn serve(
         }
     };
     let welcomed = matches!(reply, HelloReply::Welcome { .. });
-    if frame::write(&mut writer, &reply).await.is_err() || !welcomed {
+    if writer.write_frame(&reply).await.is_err() || !welcomed {
         return;
     }
 
     let (out, mut out_rx) = mpsc::channel::<Message>(256);
     let writer_task = tokio::spawn(async move {
         while let Some(message) = out_rx.recv().await {
-            if frame::write(&mut writer, &message).await.is_err() {
+            if writer.write_frame(&message).await.is_err() {
                 break;
             }
         }
@@ -104,7 +104,7 @@ async fn serve_requests(
     out: mpsc::Sender<Message>,
 ) {
     loop {
-        let request: Request = match frame::read(reader).await {
+        let request: Request = match reader.read_frame().await {
             Ok(request) => request,
             Err(FrameError::Closed) => break,
             Err(e) => {
