@@ -33,6 +33,13 @@ Examples: `~/Projects` uses one credential pool and default model, a `~/Work` wo
 
 Settings files, trust and live reload are covered in [config.md](config.md).
 
+## Moving a project
+
+**Decided:** hame keys sessions, trust and grants by a project's path, so a project is moved through hame rather than detected after the fact (D78).
+
+- **Moving through hame:** the TUI (later the app) asks the daemon to move the project to a new folder. The daemon moves the folder, then rewrites everything keyed by the old path in one transaction: each session's working directory (appended to its log as a `session.moved` event), the project's trust entry and its grants.
+- **A folder moved outside hame:** resuming a session whose working directory no longer exists asks where the folder went. The answer goes through the same rewrite, without moving anything.
+
 ## Projects across nodes
 
 A project can exist on several of your nodes. The daemon tracks where, so agents refer to projects by name instead of remembering paths. Agents are bad at remembering where things are; they re-download files, copy a project to a new location instead of the existing one, or look in the wrong place.

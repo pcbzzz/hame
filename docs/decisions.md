@@ -256,3 +256,7 @@ Bash wildcards with a word boundary, gitignore-style paths with `//`, `~/` and `
 ### D77. Methods are types, and every service shares one RPC layer
 Each method is a type whose fields are its params, declaring its name and output (and items, for a stream). The control, supervisor and peer services share framing, envelope, handshake and errors, and differ only in their methods. See [protocol.md](architecture/protocol.md).
 **Why:** a call can't be paired with the wrong result type, each method's name is written once, and the supervisor stops being a second, differently built protocol.
+
+### D78. A project is moved through hame, not detected after the fact
+Moving a project goes through the daemon, which moves the folder and rewrites every path-keyed record in one transaction; a session whose folder disappeared asks where it went. See [projects.md](architecture/projects.md).
+**Why:** following a folder automatically needs per-platform identity lookups (file IDs, inodes, volume UUIDs) and still has to ask for moves across disks or on filesystems without stable IDs. Asking covers every case the same way on every platform.
