@@ -1,5 +1,5 @@
-//! Where harness keeps its files: the XDG layout on Linux and macOS (D51), with a
-//! `HARNESS_HOME` override that puts everything in one folder.
+//! Where harness keeps its files: the XDG layout on Linux and macOS (D51), the app data
+//! folders on Windows, and a `HARNESS_HOME` override that puts everything in one folder.
 //!
 //! Resolution is pure: callers pass an environment lookup, so tests don't touch the real
 //! environment.
@@ -40,12 +40,12 @@ impl Paths {
         Self::resolve(|key| std::env::var_os(key).map(PathBuf::from))
     }
 
-    /// Resolves folders using `env` to look up environment variables: everything under
+    /// Resolves folders using `lookup` to read environment variables: everything under
     /// `HARNESS_HOME` when it's set, otherwise the platform's usual places.
-    pub fn resolve(env: impl Fn(&str) -> Option<PathBuf>) -> Result<Self, PathsError> {
-        let non_empty = |key: &str| env(key).filter(|p| !p.as_os_str().is_empty());
+    pub fn resolve(lookup: impl Fn(&str) -> Option<PathBuf>) -> Result<Self, PathsError> {
+        let env = Env(lookup);
 
-        if let Some(root) = non_empty("HARNESS_HOME") {
+        if let Some(root) = env.var("HARNESS_HOME") {
             return Ok(Self {
                 config: root.join("config"),
                 data: root.join("data"),
@@ -57,25 +57,21 @@ impl Paths {
         }
 
         if cfg!(windows) {
-            Self::windows(non_empty)
+            Self::windows(&env)
         } else {
-            Self::xdg(non_empty)
+            Self::xdg(&env)
         }
     }
 
     /// The XDG layout on Linux and macOS (D51).
-    fn xdg(env: impl Fn(&str) -> Option<PathBuf>) -> Result<Self, PathsError> {
-        let home = env("HOME").ok_or(PathsError::NoHome)?;
-        let xdg = |key: &str, default: &str| {
-            env(key)
-                .filter(|p| p.is_absolute())
-                .unwrap_or_else(|| home.join(default))
-                .join(APP)
-        };
-        let state = xdg("XDG_STATE_HOME", ".local/state");
+    fn xdg<F: Fn(&str) -> Option<PathBuf>>(env: &Env<F>) -> Result<Self, PathsError> {
+        let home = env.var("HOME").ok_or(PathsError::NoHome)?;
+        let state = env
+            .base("XDG_STATE_HOME", home.join(".local/state"))
+            .join(APP);
         // On Linux the runtime folder is per-login and private; elsewhere fall back to state.
         let runtime = if cfg!(target_os = "linux") {
-            env("XDG_RUNTIME_DIR")
+            env.var("XDG_RUNTIME_DIR")
                 .filter(|p| p.is_absolute())
                 .map(|p| p.join(APP))
                 .unwrap_or_else(|| state.join("run"))
@@ -84,17 +80,17 @@ impl Paths {
         };
         // Like Claude Code's `/tmp/claude-<user>`: one folder per user in the system's temp
         // folder.
-        let user = env("USER").or_else(|| env("LOGNAME"));
-        let temp = env("TMPDIR")
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join(Self::temp_name(user));
+        let temp = env
+            .base("TMPDIR", PathBuf::from("/tmp"))
+            .join(env.temp_name(&["USER", "LOGNAME"]));
 
         Ok(Self {
-            config: xdg("XDG_CONFIG_HOME", ".config"),
-            data: xdg("XDG_DATA_HOME", ".local/share"),
+            config: env.base("XDG_CONFIG_HOME", home.join(".config")).join(APP),
+            data: env
+                .base("XDG_DATA_HOME", home.join(".local/share"))
+                .join(APP),
             state,
-            cache: xdg("XDG_CACHE_HOME", ".cache"),
+            cache: env.base("XDG_CACHE_HOME", home.join(".cache")).join(APP),
             runtime,
             temp,
         })
@@ -102,14 +98,15 @@ impl Paths {
 
     /// The Windows layout: config in the roaming app data folder, which follows the user
     /// between machines; everything else in the local one.
-    fn windows(env: impl Fn(&str) -> Option<PathBuf>) -> Result<Self, PathsError> {
-        let roaming = env("APPDATA").ok_or(PathsError::NoHome)?.join(APP);
-        let local = env("LOCALAPPDATA").ok_or(PathsError::NoHome)?.join(APP);
+    fn windows<F: Fn(&str) -> Option<PathBuf>>(env: &Env<F>) -> Result<Self, PathsError> {
+        let roaming = env.var("APPDATA").ok_or(PathsError::NoHome)?.join(APP);
+        let local = env.var("LOCALAPPDATA").ok_or(PathsError::NoHome)?.join(APP);
         let state = local.join("state");
-        let temp = env("TEMP")
-            .or_else(|| env("TMP"))
+        let temp = env
+            .var("TEMP")
+            .or_else(|| env.var("TMP"))
             .ok_or(PathsError::NoHome)?
-            .join(Self::temp_name(env("USERNAME")));
+            .join(env.temp_name(&["USERNAME"]));
 
         Ok(Self {
             config: roaming,
@@ -119,13 +116,6 @@ impl Paths {
             cache: local.join("cache"),
             temp,
         })
-    }
-
-    /// The per-user folder name in the system's temp folder.
-    fn temp_name(user: Option<PathBuf>) -> String {
-        let user = user.map_or_else(|| "user".into(), |u| u.to_string_lossy().into_owned());
-
-        format!("{APP}-{user}")
     }
 
     /// A session's temporary folder (its scratchpad and command output live inside).
@@ -176,6 +166,35 @@ impl Paths {
     /// One folder per command the supervisor runs: its output, metadata and exit status.
     pub fn processes(&self) -> PathBuf {
         self.state.join("processes")
+    }
+}
+
+/// The environment variables folders are worked out from.
+struct Env<F>(F);
+
+impl<F: Fn(&str) -> Option<PathBuf>> Env<F> {
+    /// A variable's value. An empty one counts as unset, since `export HARNESS_HOME=` is a
+    /// common way to clear one.
+    fn var(&self, key: &str) -> Option<PathBuf> {
+        (self.0)(key).filter(|value| !value.as_os_str().is_empty())
+    }
+
+    /// The folder `key` names if it's absolute, else `fallback`: the XDG spec says relative
+    /// values are ignored.
+    fn base(&self, key: &str, fallback: PathBuf) -> PathBuf {
+        self.var(key)
+            .filter(|path| path.is_absolute())
+            .unwrap_or(fallback)
+    }
+
+    /// The per-user folder name in the system's temp folder, from the first of `keys` set.
+    fn temp_name(&self, keys: &[&str]) -> String {
+        let user = keys
+            .iter()
+            .find_map(|key| self.var(key))
+            .map_or_else(|| "user".into(), |user| user.to_string_lossy().into_owned());
+
+        format!("{APP}-{user}")
     }
 }
 
