@@ -29,7 +29,7 @@ impl Home {
     }
 
     pub fn paths(&self) -> Paths {
-        Paths::resolve(|key| (key == "HARNESS_HOME").then(|| self.path().to_path_buf())).unwrap()
+        Paths::in_folder(self.path())
     }
 
     /// Makes a folder under the home (for a project or workspace) and returns its canonical

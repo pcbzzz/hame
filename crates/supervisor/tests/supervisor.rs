@@ -28,7 +28,7 @@ async fn start() -> Running {
         .tempdir_in("/tmp")
         .unwrap();
     let root = dir.path().to_path_buf();
-    let paths = Paths::resolve(|k| (k == "HARNESS_HOME").then(|| root.clone())).unwrap();
+    let paths = Paths::in_folder(&root);
     let run_paths = paths.clone();
     let task = tokio::spawn(async move {
         harness_supervisor::run(

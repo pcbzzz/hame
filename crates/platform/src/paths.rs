@@ -4,7 +4,7 @@
 //! Resolution is pure: callers pass an environment lookup, so tests don't touch the real
 //! environment.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::socket::SocketPath;
 
@@ -40,20 +40,26 @@ impl Paths {
         Self::resolve(|key| std::env::var_os(key).map(PathBuf::from))
     }
 
+    /// Every folder under `root`, the layout `HARNESS_HOME` gives.
+    pub fn in_folder(root: &Path) -> Self {
+        Self {
+            config: root.join("config"),
+            data: root.join("data"),
+            state: root.join("state"),
+            cache: root.join("cache"),
+            runtime: root.join("run"),
+            temp: root.join("tmp"),
+        }
+    }
+
     /// Resolves folders using `lookup` to read environment variables: everything under
-    /// `HARNESS_HOME` when it's set, otherwise the platform's usual places.
-    pub fn resolve(lookup: impl Fn(&str) -> Option<PathBuf>) -> Result<Self, PathsError> {
+    /// `HARNESS_HOME` when it's set, otherwise the platform's usual places. Tests pass their
+    /// own lookup, since they can't safely change the process environment.
+    fn resolve(lookup: impl Fn(&str) -> Option<PathBuf>) -> Result<Self, PathsError> {
         let env = Env(lookup);
 
         if let Some(root) = env.var("HARNESS_HOME") {
-            return Ok(Self {
-                config: root.join("config"),
-                data: root.join("data"),
-                state: root.join("state"),
-                cache: root.join("cache"),
-                runtime: root.join("run"),
-                temp: root.join("tmp"),
-            });
+            return Ok(Self::in_folder(&root));
         }
 
         if cfg!(windows) {

@@ -241,7 +241,7 @@ mod tests {
     async fn env() -> Env {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let paths = Paths::resolve(|k| (k == "HARNESS_HOME").then(|| root.join("home"))).unwrap();
+        let paths = Paths::in_folder(&root.join("home"));
         let store = Store::open(&paths.database()).unwrap();
         let config = ConfigService::start(&paths, store.clone());
         let gate = ConfiguredGate {
