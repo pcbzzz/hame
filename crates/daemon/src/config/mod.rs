@@ -17,7 +17,7 @@ use hame_proto::control::config::{
     ConfigProblem, ProblemKind, ProjectInfo, Resolution, WorkspaceInfo,
 };
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
-use hame_store::{Store, View};
+use hame_store::Store;
 use tokio::sync::mpsc;
 use tracing::warn;
 

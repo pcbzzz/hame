@@ -1,21 +1,9 @@
-//! What rusqlite doesn't convert on its own: rows into domain types, and enums stored by
-//! name.
+//! Enums stored by name, a conversion rusqlite doesn't have.
 
-use rusqlite::Row;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-
-/// A type read from one table's rows.
-pub trait FromRow: Sized {
-    const TABLE: &str;
-    /// The columns [`FromRow::from_row`] reads.
-    const COLUMNS: &str;
-
-    /// Reads columns by name, so a query lacking one fails rather than misreading another.
-    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self>;
-}
 
 /// A field-less enum stored as its serde name (`waiting_for_approval`), the same name it
 /// has on the wire.

@@ -7,7 +7,7 @@ use hame_llm::anthropic::{Anthropic, AnthropicConfig};
 use hame_proto::control::credential::CredentialAdd;
 use hame_proto::control::credential::{CredentialId, CredentialInfo, Secret};
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
-use hame_store::{Store, View};
+use hame_store::Store;
 use tracing::{info, warn};
 
 use crate::secrets::{SecretError, SecretStore};

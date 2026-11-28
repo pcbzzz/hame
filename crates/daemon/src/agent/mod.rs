@@ -18,7 +18,7 @@ use hame_proto::control::session::{
     SessionId, SessionState, TurnOutcome,
 };
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
-use hame_store::{Store, StoreError, View};
+use hame_store::{Store, StoreError};
 use tracing::info;
 use uuid::Uuid;
 

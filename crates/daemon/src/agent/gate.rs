@@ -11,7 +11,7 @@ use hame_platform::paths::Paths;
 use hame_proto::control::config::{Level, Sourced};
 use hame_proto::control::session::{GrantScope, Remember, SessionId};
 use hame_shell::{SearchPath, Shell};
-use hame_store::{Grant, Store, View};
+use hame_store::{Grant, Store};
 use tracing::warn;
 
 use crate::config::ConfigService;

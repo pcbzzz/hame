@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hame_proto::control::session::{Seq, SessionEvent, SessionId, SessionInfo};
-use hame_store::{Item, SCHEMA_VERSION, Store, StoreError, StoreOptions, Subscription, View};
+use hame_store::{Item, SCHEMA_VERSION, Store, StoreError, StoreOptions, Subscription};
 
 fn temp_db() -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();

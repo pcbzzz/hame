@@ -1,6 +1,6 @@
 //! Trusted projects.
 
-use hame_store::{Store, StoreError, View};
+use hame_store::{Store, StoreError};
 
 #[tokio::test]
 async fn a_project_added_twice_keeps_its_first_record_until_removed() {

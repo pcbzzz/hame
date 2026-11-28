@@ -19,7 +19,7 @@ use hame_proto::control::session::{
     SessionEvent, SessionId, TurnOutcome,
 };
 use hame_proto::conversation::{Block, StopReason};
-use hame_store::{Store, StoreError, View};
+use hame_store::{Store, StoreError};
 use serde_json::Value;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;

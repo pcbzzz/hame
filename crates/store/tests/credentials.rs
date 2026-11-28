@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use hame_store::{Store, StoreError, View};
+use hame_store::{Store, StoreError};
 
 fn store() -> (tempfile::TempDir, Arc<Store>) {
     let dir = tempfile::tempdir().unwrap();

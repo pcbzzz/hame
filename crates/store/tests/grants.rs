@@ -1,7 +1,7 @@
 //! "Don't ask again" grants, and the waiting-for-approval state.
 
 use hame_proto::control::session::{Answer, GrantScope, SessionEvent, SessionState};
-use hame_store::{Grant, Store, View};
+use hame_store::{Grant, Store};
 use uuid::Uuid;
 
 #[tokio::test]

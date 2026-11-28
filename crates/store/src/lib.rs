@@ -6,8 +6,7 @@
 //!   each session's `seq` is gapless and events are broadcast in `seq` order after commit.
 //! - [`Store::read`] runs a closure on a pooled read-only connection; reads never wait on
 //!   writes.
-//! - [`View`] reaches each domain's handle from a transaction: its queries from either,
-//!   its changes only from a [`Write`].
+//! - A [`Tx`] reaches each domain's handle: `tx.sessions()`, `tx.credentials()`, ….
 //! - Subscriptions deliver stored history, then `CaughtUp`, then live events, with no gaps
 //!   or duplicates.
 //!
@@ -29,4 +28,4 @@ pub use projects::Projects;
 pub use sessions::inbox::Inbox;
 pub use sessions::subscription::{Item, Subscription};
 pub use sessions::{Sessions, Written};
-pub use store::{Read, Store, StoreOptions, View, Write};
+pub use store::{Store, StoreOptions, Tx};

@@ -1,8 +1,8 @@
 //! Connections: the single writing connection (which also runs migrations and broadcasts
 //! committed events) and a small pool of read-only ones.
 
+pub(crate) mod named;
 mod schema;
-pub(crate) mod sql;
 
 pub use schema::SCHEMA_VERSION;
 

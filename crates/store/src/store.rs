@@ -1,5 +1,4 @@
-//! The store handle, the read and write transactions, and [`View`], which reaches each
-//! domain's handle from either.
+//! The store handle, and the transaction every domain handle works in.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -7,11 +6,10 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hame_proto::control::session::{EventRecord, Seq, SessionId};
-use rusqlite::{Connection, OptionalExtension, Params};
+use rusqlite::Connection;
 
 use crate::StoreError;
 use crate::credentials::Credentials;
-use crate::db::sql::FromRow;
 use crate::db::{Readers, Writer};
 use crate::grants::Grants;
 use crate::projects::Projects;
@@ -63,14 +61,15 @@ impl Store {
         }))
     }
 
-    /// Runs `f` on a read-only connection. Never waits on writes.
+    /// Runs `f` on a read-only connection, which never waits on writes. Writing from `f`
+    /// fails: the connection refuses it.
     pub async fn read<T: Send + 'static>(
         self: &Arc<Self>,
-        f: impl FnOnce(&Read<'_>) -> Result<T, StoreError> + Send + 'static,
+        f: impl FnOnce(&Tx<'_>) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, StoreError> {
         let store = Arc::clone(self);
 
-        tokio::task::spawn_blocking(move || store.readers.with(|conn| f(&Read { conn })))
+        tokio::task::spawn_blocking(move || store.readers.with(|conn| f(&Tx::new(conn))))
             .await
             .map_err(|_| StoreError::Closed)?
     }
@@ -79,16 +78,16 @@ impl Store {
     /// otherwise the events it appended reach subscribers after the commit.
     pub async fn write<T: Send + 'static>(
         self: &Arc<Self>,
-        f: impl FnOnce(&Write<'_>) -> Result<T, StoreError> + Send + 'static,
+        f: impl FnOnce(&Tx<'_>) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, StoreError> {
         let store = Arc::clone(self);
 
         tokio::task::spawn_blocking(move || {
             store.writer.transaction(|conn| {
-                let write = Write::new(conn);
-                let value = f(&write)?;
+                let tx = Tx::new(conn);
+                let value = f(&tx)?;
 
-                Ok((value, write.written.into_inner()))
+                Ok((value, tx.written.into_inner()))
             })
         })
         .await
@@ -105,7 +104,7 @@ impl Store {
         // on can be missed.
         let live = self.writer.subscribe();
         if self
-            .read(move |r| r.sessions().get(session))
+            .read(move |tx| tx.sessions().get(session))
             .await?
             .is_none()
         {
@@ -120,22 +119,17 @@ impl Store {
     }
 }
 
-/// A read-only transaction.
+/// A transaction, reaching each domain's handle. Everything written in one shares one
+/// timestamp.
 #[derive(Debug)]
-pub struct Read<'c> {
-    conn: &'c Connection,
-}
-
-/// A write transaction. Everything written in it shares one timestamp.
-#[derive(Debug)]
-pub struct Write<'c> {
-    conn: &'c Connection,
+pub struct Tx<'c> {
+    pub(crate) conn: &'c Connection,
     pub(crate) now: i64,
     /// Events appended so far, broadcast once the transaction commits.
     written: RefCell<Vec<Arc<EventRecord>>>,
 }
 
-impl<'c> Write<'c> {
+impl<'c> Tx<'c> {
     fn new(conn: &'c Connection) -> Self {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -148,80 +142,28 @@ impl<'c> Write<'c> {
         }
     }
 
-    /// Queues an appended event for broadcast after the commit.
-    pub(crate) fn broadcast(&self, record: Arc<EventRecord>) {
-        self.written.borrow_mut().push(record);
-    }
-}
-
-/// Reaches each domain's handle from a transaction. A handle reached from a [`Write`] also
-/// has the domain's changes; one reached from a [`Read`] only its queries.
-pub trait View: sealed::Tx + Sized {
-    fn sessions(&self) -> Sessions<'_, Self> {
+    pub fn sessions(&self) -> Sessions<'_> {
         Sessions(self)
     }
 
-    fn inbox(&self) -> Inbox<'_, Self> {
+    pub fn inbox(&self) -> Inbox<'_> {
         Inbox(self)
     }
 
-    fn credentials(&self) -> Credentials<'_, Self> {
+    pub fn credentials(&self) -> Credentials<'_> {
         Credentials(self)
     }
 
-    fn projects(&self) -> Projects<'_, Self> {
+    pub fn projects(&self) -> Projects<'_> {
         Projects(self)
     }
 
-    fn grants(&self) -> Grants<'_, Self> {
+    pub fn grants(&self) -> Grants<'_> {
         Grants(self)
     }
-}
 
-impl View for Read<'_> {}
-impl View for Write<'_> {}
-
-/// What handles need from a transaction, kept out of the public API.
-pub(crate) mod sealed {
-    use super::*;
-
-    pub trait Tx {
-        fn conn(&self) -> &Connection;
-
-        /// The row of `T`'s table matching `filter` (a `WHERE` clause), if any.
-        fn one<T: FromRow>(
-            &self,
-            filter: &str,
-            params: impl Params,
-        ) -> Result<Option<T>, StoreError> {
-            let sql = format!("SELECT {} FROM {} {filter}", T::COLUMNS, T::TABLE);
-
-            self.conn()
-                .prepare_cached(&sql)?
-                .query_row(params, T::from_row)
-                .optional()
-                .map_err(Into::into)
-        }
-
-        /// The rows of `T`'s table matching `filter` (`WHERE` and `ORDER BY` clauses).
-        fn all<T: FromRow>(&self, filter: &str, params: impl Params) -> Result<Vec<T>, StoreError> {
-            let sql = format!("SELECT {} FROM {} {filter}", T::COLUMNS, T::TABLE);
-            let mut stmt = self.conn().prepare_cached(&sql)?;
-            let rows = stmt.query_map(params, T::from_row)?;
-
-            rows.collect::<Result<_, _>>().map_err(Into::into)
-        }
-    }
-
-    impl Tx for Read<'_> {
-        fn conn(&self) -> &Connection {
-            self.conn
-        }
-    }
-
-    impl Tx for Write<'_> {
-        fn conn(&self) -> &Connection {
-            self.conn
-        }
+    /// Queues an appended event for broadcast after the commit.
+    pub(crate) fn broadcast(&self, record: Arc<EventRecord>) {
+        self.written.borrow_mut().push(record);
     }
 }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use hame_proto::control::session::{
     InboxItem, InputMode, SessionEvent, SessionId, SessionState, TurnOutcome,
 };
-use hame_store::{Store, StoreError, View};
+use hame_store::{Store, StoreError};
 use uuid::Uuid;
 
 async fn setup() -> (tempfile::TempDir, Arc<Store>, SessionId) {

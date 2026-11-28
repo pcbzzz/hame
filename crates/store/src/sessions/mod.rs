@@ -9,13 +9,12 @@ use std::sync::Arc;
 use hame_proto::control::session::{
     EventRecord, Seq, SessionEvent, SessionId, SessionInfo, SessionState, TurnOutcome,
 };
-use rusqlite::{Row, params};
+use rusqlite::{OptionalExtension, Row, params};
 use uuid::Uuid;
 
 use crate::StoreError;
-use crate::db::sql::{FromRow, Named};
-use crate::store::sealed::Tx;
-use crate::store::{View, Write};
+use crate::db::named::Named;
+use crate::store::Tx;
 
 /// The session after a write, and the event that was appended (if any).
 #[derive(Debug, Clone)]
@@ -24,38 +23,33 @@ pub struct Written {
     pub record: Option<Arc<EventRecord>>,
 }
 
-impl FromRow for SessionInfo {
-    const TABLE: &str = "sessions";
-    const COLUMNS: &str = "id, title, working_dir, created_at, archived_at, last_seq, state";
-
-    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
-        Ok(SessionInfo {
-            id: row.get("id")?,
-            title: row.get("title")?,
-            working_dir: row.get("working_dir")?,
-            created_at: row.get("created_at")?,
-            archived: row.get::<_, Option<i64>>("archived_at")?.is_some(),
-            last_seq: row.get("last_seq")?,
-            state: row.get::<_, Named<SessionState>>("state")?.0,
-        })
-    }
-}
+/// The `sessions` columns [`session`] reads.
+const COLUMNS: &str = "id, title, working_dir, created_at, archived_at, last_seq, state";
 
 /// Sessions and their event logs.
 #[derive(Debug)]
-pub struct Sessions<'t, V>(pub(crate) &'t V);
+pub struct Sessions<'t>(pub(crate) &'t Tx<'t>);
 
-impl<V: View> Sessions<'_, V> {
+impl Sessions<'_> {
     pub fn get(&self, id: SessionId) -> Result<Option<SessionInfo>, StoreError> {
-        self.0.one("WHERE id = ?1", [id])
+        self.0
+            .conn
+            .prepare_cached(&format!("SELECT {COLUMNS} FROM sessions WHERE id = ?1"))?
+            .query_row([id], session)
+            .optional()
+            .map_err(Into::into)
     }
 
     /// Sessions, newest first.
     pub fn list(&self, include_archived: bool) -> Result<Vec<SessionInfo>, StoreError> {
-        self.0.all(
-            "WHERE ?1 OR archived_at IS NULL ORDER BY created_at DESC, id DESC",
-            [include_archived],
-        )
+        let mut stmt = self.0.conn.prepare_cached(&format!(
+            "SELECT {COLUMNS} FROM sessions
+             WHERE ?1 OR archived_at IS NULL
+             ORDER BY created_at DESC, id DESC"
+        ))?;
+        let rows = stmt.query_map([include_archived], session)?;
+
+        rows.collect::<Result<_, _>>().map_err(Into::into)
     }
 
     /// Stored events of `session` with `seq > after`, oldest first, at most `limit`.
@@ -65,7 +59,7 @@ impl<V: View> Sessions<'_, V> {
         after: Seq,
         limit: usize,
     ) -> Result<Vec<EventRecord>, StoreError> {
-        let mut stmt = self.0.conn().prepare_cached(
+        let mut stmt = self.0.conn.prepare_cached(
             "SELECT seq, id, type, version, ts, payload FROM events
              WHERE session = ?1 AND seq > ?2
              ORDER BY seq
@@ -91,12 +85,6 @@ impl<V: View> Sessions<'_, V> {
         Ok(records)
     }
 
-    fn existing(&self, id: SessionId) -> Result<SessionInfo, StoreError> {
-        self.get(id)?.ok_or(StoreError::NotFound(id))
-    }
-}
-
-impl Sessions<'_, Write<'_>> {
     /// Creates a session; its first event (`seq` 1) is `session.created`.
     pub fn create(
         &self,
@@ -104,7 +92,7 @@ impl Sessions<'_, Write<'_>> {
         working_dir: String,
     ) -> Result<Written, StoreError> {
         let id = Uuid::now_v7();
-        self.0.conn().execute(
+        self.0.conn.execute(
             "INSERT INTO sessions (id, title, working_dir, created_at, archived_at, last_seq)
              VALUES (?1, ?2, ?3, ?4, NULL, 0)",
             params![id, title, working_dir, self.0.now],
@@ -168,7 +156,7 @@ impl Sessions<'_, Write<'_>> {
             ts: self.0.now,
             event,
         });
-        self.0.conn().execute(
+        self.0.conn.execute(
             "INSERT INTO events (session, seq, id, type, version, ts, payload)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
@@ -181,7 +169,7 @@ impl Sessions<'_, Write<'_>> {
                 payload.to_string()
             ],
         )?;
-        self.0.conn().execute(
+        self.0.conn.execute(
             "UPDATE sessions SET last_seq = ?2 WHERE id = ?1",
             params![id, seq],
         )?;
@@ -195,7 +183,7 @@ impl Sessions<'_, Write<'_>> {
 
     /// How an event changes the `sessions` table; events it doesn't mention leave it alone.
     fn project(&self, id: SessionId, event: &SessionEvent) -> Result<(), StoreError> {
-        let conn = self.0.conn();
+        let conn = self.0.conn;
         match event {
             SessionEvent::Renamed { title } => {
                 conn.execute(
@@ -243,11 +231,27 @@ impl Sessions<'_, Write<'_>> {
     }
 
     fn set_state(&self, id: SessionId, state: SessionState) -> Result<(), StoreError> {
-        self.0.conn().execute(
+        self.0.conn.execute(
             "UPDATE sessions SET state = ?2 WHERE id = ?1",
             params![id, Named(state)],
         )?;
 
         Ok(())
     }
+
+    fn existing(&self, id: SessionId) -> Result<SessionInfo, StoreError> {
+        self.get(id)?.ok_or(StoreError::NotFound(id))
+    }
+}
+
+fn session(row: &Row<'_>) -> rusqlite::Result<SessionInfo> {
+    Ok(SessionInfo {
+        id: row.get("id")?,
+        title: row.get("title")?,
+        working_dir: row.get("working_dir")?,
+        created_at: row.get("created_at")?,
+        archived: row.get::<_, Option<i64>>("archived_at")?.is_some(),
+        last_seq: row.get("last_seq")?,
+        state: row.get::<_, Named<SessionState>>("state")?.0,
+    })
 }

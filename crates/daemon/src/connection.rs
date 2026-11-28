@@ -20,7 +20,7 @@ use hame_proto::control::{Control, DaemonShutdown, DaemonStatus, Status};
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
 use hame_proto::rpc::server::{Handler, Incoming, Items};
 use hame_proto::rpc::{Done, Method};
-use hame_store::{Item, StoreError, View};
+use hame_store::{Item, StoreError};
 use interprocess::local_socket::tokio::Stream;
 
 use crate::Shared;

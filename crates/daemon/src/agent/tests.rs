@@ -13,7 +13,7 @@ use hame_proto::control::session::{
     TurnOutcome,
 };
 use hame_proto::conversation::{Block, Message, ProviderId, Role, StopReason, ToolDef, Usage};
-use hame_store::{Store, View};
+use hame_store::Store;
 use serde_json::{Value, json};
 use tokio::sync::{Barrier, Notify};
 
