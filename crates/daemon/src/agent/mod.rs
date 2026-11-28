@@ -19,7 +19,7 @@ use harness_proto::session::{
     SessionId, SessionState, TurnOutcome,
 };
 use harness_store::{Store, StoreError};
-use tracing::{info, warn};
+use tracing::info;
 use uuid::Uuid;
 
 use crate::tools::Tools;
@@ -98,7 +98,7 @@ impl Agents {
             .store
             .session(session)
             .await
-            .map_err(store_error)?
+            .map_err(ErrorBody::from)?
             .ok_or_else(|| not_found(session))?;
         if info.archived {
             return Err(ErrorBody::new(
@@ -118,7 +118,7 @@ impl Agents {
         self.store
             .append(session, SessionEvent::InputAdded { item })
             .await
-            .map_err(store_error)?;
+            .map_err(ErrorBody::from)?;
         let control = self.control(session);
         if mode == SendMode::Now {
             control.send_now(id);
@@ -262,19 +262,4 @@ impl Agents {
 
 fn not_found(session: SessionId) -> ErrorBody {
     ErrorBody::new(ErrorCode::NotFound, format!("session {session} not found"))
-}
-
-fn store_error(e: StoreError) -> ErrorBody {
-    match e {
-        StoreError::NotFound(id) => not_found(id),
-        StoreError::InputNotWaiting(id) => ErrorBody::new(
-            ErrorCode::InvalidParams,
-            format!("message {id} is no longer waiting"),
-        ),
-        StoreError::InvalidEvent(message) => ErrorBody::new(ErrorCode::InvalidParams, message),
-        other => {
-            warn!(error = %other, "store error");
-            ErrorBody::new(ErrorCode::Internal, other.to_string())
-        }
-    }
 }

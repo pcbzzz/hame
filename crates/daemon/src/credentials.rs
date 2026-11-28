@@ -6,7 +6,7 @@ use std::sync::Arc;
 use harness_llm::anthropic::{Anthropic, AnthropicConfig, ApiKey};
 use harness_proto::credential::{CredentialId, CredentialInfo, Secret};
 use harness_proto::message::{CredentialAddParams, ErrorBody, ErrorCode};
-use harness_store::{Store, StoreError};
+use harness_store::Store;
 use tracing::{info, warn};
 
 use crate::secrets::{SecretError, SecretStore};
@@ -54,7 +54,7 @@ impl Credentials {
             .store
             .add_credential(params.provider, params.label, params.secret.hint())
             .await
-            .map_err(store_error)?;
+            .map_err(ErrorBody::from)?;
         if let Err(e) = self.blocking_set(&info.id, params.secret).await {
             // Don't leave metadata pointing at a secret that was never stored.
             let _ = self.store.remove_credential(info.id.clone()).await;
@@ -65,7 +65,7 @@ impl Credentials {
     }
 
     pub async fn list(&self) -> Result<Vec<CredentialInfo>, ErrorBody> {
-        self.store.list_credentials().await.map_err(store_error)
+        self.store.list_credentials().await.map_err(ErrorBody::from)
     }
 
     pub async fn remove(&self, id: CredentialId) -> Result<CredentialInfo, ErrorBody> {
@@ -73,7 +73,7 @@ impl Credentials {
             .store
             .credential(id.clone())
             .await
-            .map_err(store_error)?
+            .map_err(ErrorBody::from)?
             .is_none()
         {
             return Err(not_found(&id));
@@ -88,7 +88,7 @@ impl Credentials {
             .store
             .remove_credential(id)
             .await
-            .map_err(store_error)?;
+            .map_err(ErrorBody::from)?;
         info!(id = %removed.id, "credential removed");
         Ok(removed)
     }
@@ -97,7 +97,7 @@ impl Credentials {
         self.store
             .set_default_credential(id)
             .await
-            .map_err(store_error)
+            .map_err(ErrorBody::from)
     }
 
     /// The credential to use for `provider`: `chosen` if given (from config), otherwise
@@ -179,16 +179,6 @@ impl Credentials {
 
 fn not_found(id: &str) -> ErrorBody {
     ErrorBody::new(ErrorCode::NotFound, format!("credential {id} not found"))
-}
-
-fn store_error(e: StoreError) -> ErrorBody {
-    match e {
-        StoreError::CredentialNotFound(id) => not_found(&id),
-        other => {
-            warn!(error = %other, "store error");
-            ErrorBody::new(ErrorCode::Internal, other.to_string())
-        }
-    }
 }
 
 fn secret_error(e: SecretError) -> ErrorBody {

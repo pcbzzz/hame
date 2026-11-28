@@ -232,7 +232,7 @@ async fn handle(
                 .create_session(params.title, Some(canonical.display().to_string()))
                 .await
                 .map(|w| Outcome::result(&SessionResult { session: w.session }))
-                .map_err(store_error)
+                .map_err(ErrorBody::from)
         }
         Call::ConfigResolve(params) => ctx
             .shared
@@ -280,7 +280,7 @@ async fn handle(
             .list_sessions(params.include_archived)
             .await
             .map(|sessions| Outcome::result(&SessionListResult { sessions }))
-            .map_err(store_error),
+            .map_err(ErrorBody::from),
         Call::SessionRename(params) => store
             .append(
                 params.session,
@@ -290,17 +290,17 @@ async fn handle(
             )
             .await
             .map(|w| Outcome::result(&SessionResult { session: w.session }))
-            .map_err(store_error),
+            .map_err(ErrorBody::from),
         Call::SessionArchive(params) => store
             .append(params.session, SessionEvent::Archived)
             .await
             .map(|w| Outcome::result(&SessionResult { session: w.session }))
-            .map_err(store_error),
+            .map_err(ErrorBody::from),
         Call::SessionUnarchive(params) => store
             .append(params.session, SessionEvent::Unarchived)
             .await
             .map(|w| Outcome::result(&SessionResult { session: w.session }))
-            .map_err(store_error),
+            .map_err(ErrorBody::from),
         Call::CredentialAdd(params) => {
             if !ctx.local {
                 return Some(Response::error(id, forbidden()));
@@ -341,8 +341,8 @@ async fn handle(
                 ctx.shared.agents.interrupt(params.session);
                 Ok(Outcome::result(&Done {}))
             }
-            Ok(None) => Err(store_error(StoreError::NotFound(params.session))),
-            Err(e) => Err(store_error(e)),
+            Ok(None) => Err(ErrorBody::from(StoreError::NotFound(params.session))),
+            Err(e) => Err(ErrorBody::from(e)),
         },
         Call::InputSend(params) => ctx
             .shared
@@ -360,7 +360,7 @@ async fn handle(
             )
             .await
             .map(|_| Outcome::result(&Done {}))
-            .map_err(store_error),
+            .map_err(ErrorBody::from),
         Call::InputSetMode(params) => store
             .append(
                 params.session,
@@ -371,7 +371,7 @@ async fn handle(
             )
             .await
             .map(|_| Outcome::result(&Done {}))
-            .map_err(store_error),
+            .map_err(ErrorBody::from),
         Call::PermissionAnswer(params) => ctx
             .shared
             .agents
@@ -384,7 +384,7 @@ async fn handle(
             )
             .await
             .map(|_| Outcome::result(&Done {}))
-            .map_err(store_error),
+            .map_err(ErrorBody::from),
     };
     Some(match result {
         Ok(outcome) => Response { id, outcome },
@@ -449,7 +449,7 @@ async fn subscribe(
     let mut live_rx = live.subscribe();
     let mut subscription = match ctx.shared.store.subscribe(session, after).await {
         Ok(subscription) => subscription,
-        Err(e) => return Response::error(id, store_error(e)),
+        Err(e) => return Response::error(id, ErrorBody::from(e)),
     };
     let mut caught_up = false;
     loop {
@@ -472,7 +472,7 @@ async fn subscribe(
                     }
                 }
                 Ok(None) => return Response::ok(id, &Done {}),
-                Err(e) => return Response::error(id, store_error(e)),
+                Err(e) => return Response::error(id, ErrorBody::from(e)),
             },
             live_item = live_rx.recv(), if caught_up => match live_item {
                 Ok(item) => item,
@@ -511,21 +511,4 @@ fn forbidden() -> ErrorBody {
         ErrorCode::Forbidden,
         "credentials can only be managed from this machine",
     )
-}
-
-fn store_error(e: StoreError) -> ErrorBody {
-    match e {
-        StoreError::NotFound(id) => {
-            ErrorBody::new(ErrorCode::NotFound, format!("session {id} not found"))
-        }
-        StoreError::InvalidEvent(message) => ErrorBody::new(ErrorCode::InvalidParams, message),
-        StoreError::InputNotWaiting(id) => ErrorBody::new(
-            ErrorCode::InvalidParams,
-            format!("message {id} is no longer waiting"),
-        ),
-        other => {
-            warn!(error = %other, "store error");
-            ErrorBody::new(ErrorCode::Internal, other.to_string())
-        }
-    }
 }

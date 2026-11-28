@@ -15,7 +15,7 @@ use harness_config::{Layer, Location, expand_home, files, locate, merge};
 use harness_proto::config::{ConfigProblem, ProblemKind, ProjectInfo, Resolution, WorkspaceInfo};
 use harness_proto::message::{ErrorBody, ErrorCode};
 use harness_proto::paths::Paths;
-use harness_store::{Store, StoreError};
+use harness_store::Store;
 use tokio::sync::mpsc;
 use tracing::warn;
 
@@ -176,7 +176,7 @@ impl ConfigService {
             .store
             .list_projects()
             .await
-            .map_err(store_error)?
+            .map_err(ErrorBody::from)?
             .into_iter()
             .map(|p| PathBuf::from(p.path))
             .collect();
@@ -262,7 +262,7 @@ impl ConfigService {
             .store
             .add_project(dir.display().to_string())
             .await
-            .map_err(store_error)?;
+            .map_err(ErrorBody::from)?;
         self.refresh().await;
         Ok(info)
     }
@@ -273,13 +273,17 @@ impl ConfigService {
             .canonicalize()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|_| path.to_string());
-        let info = self.store.remove_project(key).await.map_err(store_error)?;
+        let info = self
+            .store
+            .remove_project(key)
+            .await
+            .map_err(ErrorBody::from)?;
         self.refresh().await;
         Ok(info)
     }
 
     pub(crate) async fn list_projects(&self) -> Result<Vec<ProjectInfo>, ErrorBody> {
-        self.store.list_projects().await.map_err(store_error)
+        self.store.list_projects().await.map_err(ErrorBody::from)
     }
 
     /// The folder holding the global config, which `/path` in its rules is relative to.
@@ -365,15 +369,6 @@ fn canonical_dir(path: &str) -> Result<PathBuf, ErrorBody> {
         ));
     }
     Ok(dir)
-}
-
-fn store_error(e: StoreError) -> ErrorBody {
-    match e {
-        StoreError::ProjectNotFound(path) => {
-            ErrorBody::new(ErrorCode::NotFound, format!("project {path} isn't added"))
-        }
-        other => internal(other.to_string()),
-    }
 }
 
 fn internal(message: String) -> ErrorBody {

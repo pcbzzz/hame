@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use harness_proto::config::ProjectInfo;
 use harness_proto::credential::{CredentialId, CredentialInfo};
+use harness_proto::message::{ErrorBody, ErrorCode};
 use harness_proto::session::{
     EventDecodeError, EventRecord, InboxItem, InputId, Seq, SessionEvent, SessionId, SessionInfo,
 };
@@ -38,7 +39,7 @@ pub enum StoreError {
     NotFound(SessionId),
     #[error("credential {0} not found")]
     CredentialNotFound(String),
-    #[error("project {0} not found")]
+    #[error("project {0} isn't added")]
     ProjectNotFound(String),
     /// The inbox item was already delivered or cancelled (or never existed).
     #[error("message {0} is no longer waiting")]
@@ -63,6 +64,32 @@ pub enum StoreError {
     },
     #[error("the store has shut down")]
     Closed,
+}
+
+/// How a store error reaches a client: the code says what kind of failure it is, the
+/// message is the error's own.
+impl From<StoreError> for ErrorBody {
+    fn from(error: StoreError) -> ErrorBody {
+        let code = match &error {
+            StoreError::NotFound(_)
+            | StoreError::CredentialNotFound(_)
+            | StoreError::ProjectNotFound(_) => ErrorCode::NotFound,
+            StoreError::InputNotWaiting(_) | StoreError::InvalidEvent(_) => {
+                ErrorCode::InvalidParams
+            }
+            StoreError::Closed => ErrorCode::ShuttingDown,
+            StoreError::NewerSchema { .. }
+            | StoreError::Decode(_)
+            | StoreError::Corrupt(_)
+            | StoreError::Sqlite(_)
+            | StoreError::CreateDir { .. } => {
+                tracing::warn!(%error, "store error");
+                ErrorCode::Internal
+            }
+        };
+
+        ErrorBody::new(code, error.to_string())
+    }
 }
 
 /// Tuning knobs, mainly so tests can force edge cases.
