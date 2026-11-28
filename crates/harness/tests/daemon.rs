@@ -47,7 +47,7 @@ fn a_second_daemon_refuses_to_start() {
     assert_eq!(out.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains(&format!("already running (pid {})", daemon.id())),
+        stderr.contains("a daemon is already running"),
         "unexpected stderr: {stderr}"
     );
 

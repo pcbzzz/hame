@@ -100,7 +100,7 @@ async fn run_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
     init_logging("info");
     match harness_daemon::run(paths, stop_signal()).await {
         Ok(()) => Ok(ExitCode::SUCCESS),
-        Err(e @ harness_daemon::RunError::AlreadyRunning { .. }) => {
+        Err(e @ harness_daemon::RunError::AlreadyRunning) => {
             eprintln!("{e}");
             Ok(ExitCode::from(2))
         }
@@ -119,7 +119,7 @@ async fn run_supervisor(paths: Paths) -> anyhow::Result<ExitCode> {
     }
     match harness_supervisor::run(paths, options, stop_signal()).await {
         Ok(()) => Ok(ExitCode::SUCCESS),
-        Err(e @ harness_supervisor::SupervisorError::AlreadyRunning { .. }) => {
+        Err(e @ harness_supervisor::SupervisorError::AlreadyRunning) => {
             eprintln!("{e}");
             Ok(ExitCode::from(2))
         }

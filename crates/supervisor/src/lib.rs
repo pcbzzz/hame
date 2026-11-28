@@ -40,8 +40,8 @@ impl Default for Options {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SupervisorError {
-    #[error("a supervisor is already running{}", pid.map(|p| format!(" (pid {p})")).unwrap_or_default())]
-    AlreadyRunning { pid: Option<u32> },
+    #[error("a supervisor is already running")]
+    AlreadyRunning,
     #[error("{0}")]
     Bind(#[from] socket::BindError),
     #[error("{context}: {source}")]
@@ -71,7 +71,7 @@ pub async fn run(
         .create_private_dir()
         .map_err(io_err("creating the runtime folder"))?;
     let _lock = SingletonLock::acquire(&paths.supervisor_lock()).map_err(|e| match e {
-        LockError::Held { pid } => SupervisorError::AlreadyRunning { pid },
+        LockError::Held => SupervisorError::AlreadyRunning,
         LockError::Io { path, source } => SupervisorError::Io {
             context: format!("locking {}", path.display()),
             source,

@@ -29,8 +29,8 @@ use tracing::{info, warn};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
-    #[error("a daemon is already running{}", pid.map(|p| format!(" (pid {p})")).unwrap_or_default())]
-    AlreadyRunning { pid: Option<u32> },
+    #[error("a daemon is already running")]
+    AlreadyRunning,
     #[error("socket path {0} is too long for this OS (max {max} bytes); set HARNESS_HOME to a shorter folder", max = harness_platform::socket::MAX_PATH_LEN)]
     SocketPathTooLong(PathBuf),
     #[error("opening the session store: {0}")]
@@ -55,7 +55,7 @@ pub(crate) fn io_err(context: impl Into<String>) -> impl FnOnce(std::io::Error) 
 impl From<LockError> for RunError {
     fn from(e: LockError) -> Self {
         match e {
-            LockError::Held { pid } => RunError::AlreadyRunning { pid },
+            LockError::Held => RunError::AlreadyRunning,
             LockError::Io { path, source } => RunError::Io {
                 context: format!("locking {}", path.display()),
                 source,

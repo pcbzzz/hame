@@ -36,7 +36,7 @@ fn a_second_supervisor_refuses_to_start() {
     assert_eq!(out.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains(&format!("already running (pid {})", first.id())),
+        stderr.contains("a supervisor is already running"),
         "{stderr}"
     );
     first.kill().unwrap();
