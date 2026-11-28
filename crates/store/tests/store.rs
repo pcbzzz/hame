@@ -386,7 +386,7 @@ async fn a_newer_schema_is_refused() {
 
     assert!(matches!(
         Store::open(&path),
-        Err(StoreError::NewerSchema { found, .. }) if found == SCHEMA_VERSION + 1
+        Err(StoreError::NewerSchema)
     ));
 }
 

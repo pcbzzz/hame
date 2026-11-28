@@ -2,6 +2,9 @@ use std::path::PathBuf;
 
 use hame_proto::control::session::{EventDecodeError, InputId, SessionId};
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
+use rusqlite_migration::MigrationDefinitionError;
+
+use crate::SCHEMA_VERSION;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -17,9 +20,11 @@ pub enum StoreError {
     #[error("invalid event: {0}")]
     InvalidEvent(String),
     #[error(
-        "the database was written by a newer version of hame (schema {found}, this build supports {supported})"
+        "the database was written by a newer version of hame (this build supports schema {SCHEMA_VERSION})"
     )]
-    NewerSchema { found: u32, supported: u32 },
+    NewerSchema,
+    #[error("migrating the database: {0}")]
+    Migration(rusqlite_migration::Error),
     #[error("stored event could not be read: {0}")]
     Decode(#[from] EventDecodeError),
     #[error("database is corrupt: {0}")]
@@ -48,7 +53,8 @@ impl From<StoreError> for ErrorBody {
                 ErrorCode::InvalidParams
             }
             StoreError::Closed => ErrorCode::ShuttingDown,
-            StoreError::NewerSchema { .. }
+            StoreError::NewerSchema
+            | StoreError::Migration(_)
             | StoreError::Decode(_)
             | StoreError::Corrupt(_)
             | StoreError::Sqlite(_)
@@ -59,5 +65,16 @@ impl From<StoreError> for ErrorBody {
         };
 
         ErrorBody::new(code, error.to_string())
+    }
+}
+
+impl From<rusqlite_migration::Error> for StoreError {
+    fn from(error: rusqlite_migration::Error) -> Self {
+        match error {
+            rusqlite_migration::Error::MigrationDefinition(
+                MigrationDefinitionError::DatabaseTooFarAhead,
+            ) => StoreError::NewerSchema,
+            error => StoreError::Migration(error),
+        }
     }
 }
