@@ -17,7 +17,7 @@ use hame_proto::control::config::{
     ConfigProblem, ProblemKind, ProjectInfo, Resolution, WorkspaceInfo,
 };
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
-use hame_store::Store;
+use hame_store::{Store, View};
 use tokio::sync::mpsc;
 use tracing::warn;
 
@@ -177,7 +177,7 @@ impl ConfigService {
         let wd = canonical_dir(working_dir)?;
         let projects: Vec<PathBuf> = self
             .store
-            .read(move |r| r.projects())
+            .read(move |r| r.projects().list())
             .await
             .map_err(ErrorBody::from)?
             .into_iter()
@@ -263,7 +263,7 @@ impl ConfigService {
         let dir = canonical_dir(path)?;
         let info = self
             .store
-            .write(move |w| w.add_project(&dir.display().to_string()))
+            .write(move |w| w.projects().add(&dir.display().to_string()))
             .await
             .map_err(ErrorBody::from)?;
         self.refresh().await;
@@ -278,7 +278,7 @@ impl ConfigService {
             .unwrap_or_else(|_| path.to_string());
         let info = self
             .store
-            .write(move |w| w.remove_project(&key))
+            .write(move |w| w.projects().remove(&key))
             .await
             .map_err(ErrorBody::from)?;
         self.refresh().await;
@@ -287,7 +287,7 @@ impl ConfigService {
 
     pub(crate) async fn list_projects(&self) -> Result<Vec<ProjectInfo>, ErrorBody> {
         self.store
-            .read(move |r| r.projects())
+            .read(move |r| r.projects().list())
             .await
             .map_err(ErrorBody::from)
     }

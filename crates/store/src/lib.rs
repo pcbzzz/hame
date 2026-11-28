@@ -6,7 +6,8 @@
 //!   each session's `seq` is gapless and events are broadcast in `seq` order after commit.
 //! - [`Store::read`] runs a closure on a pooled read-only connection; reads never wait on
 //!   writes.
-//! - Each domain module adds its queries to [`Read`] and its changes to [`Write`].
+//! - [`View`] reaches each domain's handle from a transaction: its queries from either,
+//!   its changes only from a [`Write`].
 //! - Subscriptions deliver stored history, then `CaughtUp`, then live events, with no gaps
 //!   or duplicates.
 //!
@@ -20,9 +21,12 @@ mod projects;
 mod sessions;
 mod store;
 
+pub use credentials::Credentials;
 pub use db::SCHEMA_VERSION;
 pub use error::StoreError;
-pub use grants::Grant;
-pub use sessions::Written;
+pub use grants::{Grant, Grants};
+pub use projects::Projects;
+pub use sessions::inbox::Inbox;
 pub use sessions::subscription::{Item, Subscription};
-pub use store::{Read, Store, StoreOptions, Write};
+pub use sessions::{Sessions, Written};
+pub use store::{Read, Store, StoreOptions, View, Write};

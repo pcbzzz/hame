@@ -1,7 +1,7 @@
 //! Sessions: each one's event log, the tables derived from it in the same transaction as
 //! every event (`sessions` here, the inbox in [`inbox`]), and live subscriptions to it.
 
-mod inbox;
+pub(crate) mod inbox;
 pub(crate) mod subscription;
 
 use std::sync::Arc;
@@ -14,7 +14,8 @@ use uuid::Uuid;
 
 use crate::StoreError;
 use crate::db::sql::{FromRow, Named};
-use crate::store::{Read, Write};
+use crate::store::sealed::Tx;
+use crate::store::{View, Write};
 
 /// The session after a write, and the event that was appended (if any).
 #[derive(Debug, Clone)]
@@ -40,14 +41,18 @@ impl FromRow for SessionInfo {
     }
 }
 
-impl Read<'_> {
-    pub fn session(&self, id: SessionId) -> Result<Option<SessionInfo>, StoreError> {
-        self.one("WHERE id = ?1", [id])
+/// Sessions and their event logs.
+#[derive(Debug)]
+pub struct Sessions<'t, V>(pub(crate) &'t V);
+
+impl<V: View> Sessions<'_, V> {
+    pub fn get(&self, id: SessionId) -> Result<Option<SessionInfo>, StoreError> {
+        self.0.one("WHERE id = ?1", [id])
     }
 
     /// Sessions, newest first.
-    pub fn sessions(&self, include_archived: bool) -> Result<Vec<SessionInfo>, StoreError> {
-        self.all(
+    pub fn list(&self, include_archived: bool) -> Result<Vec<SessionInfo>, StoreError> {
+        self.0.all(
             "WHERE ?1 OR archived_at IS NULL ORDER BY created_at DESC, id DESC",
             [include_archived],
         )
@@ -60,7 +65,7 @@ impl Read<'_> {
         after: Seq,
         limit: usize,
     ) -> Result<Vec<EventRecord>, StoreError> {
-        let mut stmt = self.conn.prepare_cached(
+        let mut stmt = self.0.conn().prepare_cached(
             "SELECT seq, id, type, version, ts, payload FROM events
              WHERE session = ?1 AND seq > ?2
              ORDER BY seq
@@ -85,30 +90,49 @@ impl Read<'_> {
 
         Ok(records)
     }
+
+    fn existing(&self, id: SessionId) -> Result<SessionInfo, StoreError> {
+        self.get(id)?.ok_or(StoreError::NotFound(id))
+    }
 }
 
-impl Write<'_> {
+impl Sessions<'_, Write<'_>> {
     /// Creates a session; its first event (`seq` 1) is `session.created`.
-    pub fn create_session(
-        &mut self,
+    pub fn create(
+        &self,
         title: Option<String>,
         working_dir: String,
     ) -> Result<Written, StoreError> {
         let id = Uuid::now_v7();
-        self.conn.execute(
+        self.0.conn().execute(
             "INSERT INTO sessions (id, title, working_dir, created_at, archived_at, last_seq)
              VALUES (?1, ?2, ?3, ?4, NULL, 0)",
-            params![id, title, working_dir, self.now],
+            params![id, title, working_dir, self.0.now],
         )?;
 
-        self.record(id, 1, SessionEvent::Created { title, working_dir })
+        self.commit(
+            self.existing(id)?,
+            SessionEvent::Created { title, working_dir },
+        )
     }
 
-    /// Appends an event to a session and applies it to the derived tables. Returns the
-    /// session as it is afterwards; the record is `None` when the event would change
-    /// nothing (archiving an archived session, or unarchiving an active one).
-    pub fn append(&mut self, id: SessionId, event: SessionEvent) -> Result<Written, StoreError> {
-        let session = self.session(id)?.ok_or(StoreError::NotFound(id))?;
+    /// Appends an event to a session. Returns the session as it is afterwards; the record
+    /// is `None` when the event would change nothing (archiving an archived session, or
+    /// unarchiving an active one).
+    pub fn append(&self, id: SessionId, event: SessionEvent) -> Result<Written, StoreError> {
+        let refused = match &event {
+            SessionEvent::Created { .. } => Some("sessions are created with create, not appended"),
+            SessionEvent::InputDelivered { .. } => {
+                Some("inbox items are delivered with deliver, not appended")
+            }
+            SessionEvent::Unknown => Some("cannot store an unknown event"),
+            _ => None,
+        };
+        if let Some(reason) = refused {
+            return Err(StoreError::InvalidEvent(reason.into()));
+        }
+
+        let session = self.existing(id)?;
         let unchanged = matches!(
             (&event, session.archived),
             (SessionEvent::Archived, true) | (SessionEvent::Unarchived, false)
@@ -120,85 +144,20 @@ impl Write<'_> {
             });
         }
 
-        let seq = session.last_seq + 1;
-        match &event {
-            SessionEvent::Created { .. } => {
-                return Err(StoreError::InvalidEvent(
-                    "sessions are created with create_session, not appended".into(),
-                ));
-            }
-            SessionEvent::InputDelivered { .. } => {
-                return Err(StoreError::InvalidEvent(
-                    "inbox items are delivered with deliver, not appended".into(),
-                ));
-            }
-            SessionEvent::Unknown => {
-                return Err(StoreError::InvalidEvent(
-                    "cannot store an unknown event".into(),
-                ));
-            }
-            SessionEvent::Renamed { title } => {
-                self.conn.execute(
-                    "UPDATE sessions SET title = ?2 WHERE id = ?1",
-                    params![id, title],
-                )?;
-            }
-            SessionEvent::Archived => {
-                self.conn.execute(
-                    "UPDATE sessions SET archived_at = ?2 WHERE id = ?1",
-                    params![id, self.now],
-                )?;
-            }
-            SessionEvent::Unarchived => {
-                self.conn
-                    .execute("UPDATE sessions SET archived_at = NULL WHERE id = ?1", [id])?;
-            }
-            SessionEvent::InputAdded { item } => self.add_input(id, seq, item)?,
-            SessionEvent::InputEdited { id: item, text } => self.edit_input(id, *item, text)?,
-            SessionEvent::InputModeChanged { id: item, mode } => {
-                self.set_input_mode(id, *item, *mode)?;
-            }
-            SessionEvent::InputCancelled { id: item } => self.cancel_input(id, *item)?,
-            SessionEvent::TurnStarted { .. } | SessionEvent::PermissionAnswered { .. } => {
-                self.set_state(id, SessionState::Running)?;
-            }
-            SessionEvent::TurnEnded { outcome } => {
-                let state = match outcome {
-                    TurnOutcome::Failed { .. } => SessionState::Error,
-                    TurnOutcome::Done | TurnOutcome::Interrupted => SessionState::Idle,
-                };
-                self.set_state(id, state)?;
-            }
-            SessionEvent::PermissionRequested { .. } => {
-                self.set_state(id, SessionState::WaitingForApproval)?;
-            }
-            SessionEvent::ResponseStarted { .. }
-            | SessionEvent::BlockCompleted { .. }
-            | SessionEvent::ResponseCompleted { .. }
-            | SessionEvent::ResponseAborted { .. }
-            | SessionEvent::ToolResult { .. } => {}
-        }
-
-        self.record(id, seq, event)
+        self.commit(session, event)
     }
 
-    fn set_state(&self, id: SessionId, state: SessionState) -> Result<(), StoreError> {
-        self.conn.execute(
-            "UPDATE sessions SET state = ?2 WHERE id = ?1",
-            params![id, Named(state)],
-        )?;
-
-        Ok(())
-    }
-
-    /// Stores `event` as the session's `seq`, moves its `last_seq` there, and queues the
-    /// record for broadcast.
-    pub(crate) fn record(
-        &mut self,
-        id: SessionId,
-        seq: Seq,
+    /// Applies `event` to every derived table, then stores it as the session's next `seq`
+    /// and queues it for broadcast. Every event is written through here.
+    pub(crate) fn commit(
+        &self,
+        session: SessionInfo,
         event: SessionEvent,
     ) -> Result<Written, StoreError> {
+        let (id, seq) = (session.id, session.last_seq + 1);
+        self.project(id, &event)?;
+        self.0.inbox().project(id, seq, &event)?;
+
         let (kind, version, payload) = event
             .encode()
             .ok_or_else(|| StoreError::InvalidEvent("event has no stored form".into()))?;
@@ -206,11 +165,10 @@ impl Write<'_> {
             session: id,
             seq,
             id: Uuid::now_v7(),
-            ts: self.now,
+            ts: self.0.now,
             event,
         });
-
-        self.conn.execute(
+        self.0.conn().execute(
             "INSERT INTO events (session, seq, id, type, version, ts, payload)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
@@ -219,20 +177,77 @@ impl Write<'_> {
                 record.id,
                 kind,
                 version,
-                self.now,
+                record.ts,
                 payload.to_string()
             ],
         )?;
-        self.conn.execute(
+        self.0.conn().execute(
             "UPDATE sessions SET last_seq = ?2 WHERE id = ?1",
             params![id, seq],
         )?;
-        let session = self.session(id)?.ok_or(StoreError::NotFound(id))?;
-        self.written.push(Arc::clone(&record));
+        self.0.broadcast(Arc::clone(&record));
 
         Ok(Written {
-            session,
+            session: self.existing(id)?,
             record: Some(record),
         })
+    }
+
+    /// How an event changes the `sessions` table; events it doesn't mention leave it alone.
+    fn project(&self, id: SessionId, event: &SessionEvent) -> Result<(), StoreError> {
+        let conn = self.0.conn();
+        match event {
+            SessionEvent::Renamed { title } => {
+                conn.execute(
+                    "UPDATE sessions SET title = ?2 WHERE id = ?1",
+                    params![id, title],
+                )?;
+            }
+            SessionEvent::Archived => {
+                conn.execute(
+                    "UPDATE sessions SET archived_at = ?2 WHERE id = ?1",
+                    params![id, self.0.now],
+                )?;
+            }
+            SessionEvent::Unarchived => {
+                conn.execute("UPDATE sessions SET archived_at = NULL WHERE id = ?1", [id])?;
+            }
+            SessionEvent::TurnStarted { .. } | SessionEvent::PermissionAnswered { .. } => {
+                self.set_state(id, SessionState::Running)?;
+            }
+            SessionEvent::PermissionRequested { .. } => {
+                self.set_state(id, SessionState::WaitingForApproval)?;
+            }
+            SessionEvent::TurnEnded { outcome } => {
+                let state = match outcome {
+                    TurnOutcome::Failed { .. } => SessionState::Error,
+                    TurnOutcome::Done | TurnOutcome::Interrupted => SessionState::Idle,
+                };
+                self.set_state(id, state)?;
+            }
+            SessionEvent::Created { .. }
+            | SessionEvent::InputAdded { .. }
+            | SessionEvent::InputEdited { .. }
+            | SessionEvent::InputModeChanged { .. }
+            | SessionEvent::InputCancelled { .. }
+            | SessionEvent::InputDelivered { .. }
+            | SessionEvent::ResponseStarted { .. }
+            | SessionEvent::BlockCompleted { .. }
+            | SessionEvent::ResponseCompleted { .. }
+            | SessionEvent::ResponseAborted { .. }
+            | SessionEvent::ToolResult { .. }
+            | SessionEvent::Unknown => {}
+        }
+
+        Ok(())
+    }
+
+    fn set_state(&self, id: SessionId, state: SessionState) -> Result<(), StoreError> {
+        self.0.conn().execute(
+            "UPDATE sessions SET state = ?2 WHERE id = ?1",
+            params![id, Named(state)],
+        )?;
+
+        Ok(())
     }
 }

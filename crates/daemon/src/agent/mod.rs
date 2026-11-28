@@ -18,7 +18,7 @@ use hame_proto::control::session::{
     SessionId, SessionState, TurnOutcome,
 };
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
-use hame_store::{Store, StoreError};
+use hame_store::{Store, StoreError, View};
 use tracing::info;
 use uuid::Uuid;
 
@@ -96,7 +96,7 @@ impl Agents {
     ) -> Result<InputId, ErrorBody> {
         let info = self
             .store
-            .read(move |r| r.session(session))
+            .read(move |r| r.sessions().get(session))
             .await
             .map_err(ErrorBody::from)?
             .ok_or_else(|| not_found(session))?;
@@ -116,7 +116,10 @@ impl Agents {
             },
         };
         self.store
-            .write(move |w| w.append(session, SessionEvent::InputAdded { item }))
+            .write(move |w| {
+                w.sessions()
+                    .append(session, SessionEvent::InputAdded { item })
+            })
             .await
             .map_err(ErrorBody::from)?;
         let control = self.control(session);
@@ -213,7 +216,7 @@ impl Agents {
     /// aborted, unfinished tool calls get an "interrupted" result, and the turn ends as
     /// interrupted. Waiting messages stay in the inbox.
     pub(crate) async fn recover(&self) -> Result<(), StoreError> {
-        for info in self.store.read(move |r| r.sessions(true)).await? {
+        for info in self.store.read(move |r| r.sessions().list(true)).await? {
             if !matches!(
                 info.state,
                 SessionState::Running | SessionState::WaitingForApproval
@@ -225,7 +228,7 @@ impl Agents {
             if open.response {
                 self.store
                     .write(move |w| {
-                        w.append(
+                        w.sessions().append(
                             info.id,
                             SessionEvent::ResponseAborted {
                                 reason: AbortReason::Restart,
@@ -237,7 +240,7 @@ impl Agents {
             for id in open.tool_calls {
                 self.store
                     .write(move |w| {
-                        w.append(
+                        w.sessions().append(
                             info.id,
                             SessionEvent::ToolResult {
                                 tool_use_id: id,
@@ -252,7 +255,7 @@ impl Agents {
             }
             self.store
                 .write(move |w| {
-                    w.append(
+                    w.sessions().append(
                         info.id,
                         SessionEvent::TurnEnded {
                             outcome: TurnOutcome::Interrupted,

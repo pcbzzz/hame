@@ -6,14 +6,14 @@ use std::sync::Arc;
 use hame_proto::control::session::{
     InboxItem, InputMode, SessionEvent, SessionId, SessionState, TurnOutcome,
 };
-use hame_store::{Store, StoreError};
+use hame_store::{Store, StoreError, View};
 use uuid::Uuid;
 
 async fn setup() -> (tempfile::TempDir, Arc<Store>, SessionId) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("hame.db")).unwrap();
     let session = store
-        .write(move |w| w.create_session(None, "/work".into()))
+        .write(move |w| w.sessions().create(None, "/work".into()))
         .await
         .unwrap()
         .session
@@ -26,7 +26,7 @@ async fn add(store: &Arc<Store>, session: SessionId, text: &str, mode: InputMode
     let text = text.to_string();
     store
         .write(move |w| {
-            w.append(
+            w.sessions().append(
                 session,
                 SessionEvent::InputAdded {
                     item: InboxItem { id, text, mode },
@@ -45,7 +45,7 @@ async fn items_wait_in_order_and_can_be_changed() {
     let b = add(&store, session, "second", InputMode::Queue).await;
     store
         .write(move |w| {
-            w.append(
+            w.sessions().append(
                 session,
                 SessionEvent::InputEdited {
                     id: a,
@@ -57,7 +57,7 @@ async fn items_wait_in_order_and_can_be_changed() {
         .unwrap();
     store
         .write(move |w| {
-            w.append(
+            w.sessions().append(
                 session,
                 SessionEvent::InputModeChanged {
                     id: b,
@@ -68,7 +68,10 @@ async fn items_wait_in_order_and_can_be_changed() {
         .await
         .unwrap();
 
-    let inbox = store.read(move |r| r.inbox(session)).await.unwrap();
+    let inbox = store
+        .read(move |r| r.inbox().waiting(session))
+        .await
+        .unwrap();
     assert_eq!(
         inbox,
         vec![
@@ -86,11 +89,18 @@ async fn items_wait_in_order_and_can_be_changed() {
     );
 
     store
-        .write(move |w| w.append(session, SessionEvent::InputCancelled { id: a }))
+        .write(move |w| {
+            w.sessions()
+                .append(session, SessionEvent::InputCancelled { id: a })
+        })
         .await
         .unwrap();
     assert_eq!(
-        store.read(move |r| r.inbox(session)).await.unwrap().len(),
+        store
+            .read(move |r| r.inbox().waiting(session))
+            .await
+            .unwrap()
+            .len(),
         1
     );
 }
@@ -101,7 +111,7 @@ async fn delivery_takes_the_current_text_and_ends_waiting() {
     let id = add(&store, session, "draft", InputMode::Steer).await;
     store
         .write(move |w| {
-            w.append(
+            w.sessions().append(
                 session,
                 SessionEvent::InputEdited {
                     id,
@@ -112,7 +122,10 @@ async fn delivery_takes_the_current_text_and_ends_waiting() {
         .await
         .unwrap();
 
-    let written = store.write(move |w| w.deliver(session, id)).await.unwrap();
+    let written = store
+        .write(move |w| w.inbox().deliver(session, id))
+        .await
+        .unwrap();
     assert_eq!(
         written.record.unwrap().event,
         SessionEvent::InputDelivered {
@@ -123,7 +136,7 @@ async fn delivery_takes_the_current_text_and_ends_waiting() {
     );
     assert!(
         store
-            .read(move |r| r.inbox(session))
+            .read(move |r| r.inbox().waiting(session))
             .await
             .unwrap()
             .is_empty()
@@ -142,18 +155,18 @@ async fn delivery_takes_the_current_text_and_ends_waiting() {
         SessionEvent::InputCancelled { id },
     ] {
         assert!(matches!(
-            store.write(move |w| w.append(session, event)).await,
+            store.write(move |w| w.sessions().append(session, event)).await,
             Err(StoreError::InputNotWaiting(i)) if i == id
         ));
     }
     assert!(matches!(
-        store.write(move |w| w.deliver(session, id)).await,
+        store.write(move |w| w.inbox().deliver(session, id)).await,
         Err(StoreError::InputNotWaiting(_))
     ));
     // Deliveries only come from the inbox.
     assert!(matches!(
         store
-            .write(move |w| w.append(
+            .write(move |w| w.sessions().append(
                 session,
                 SessionEvent::InputDelivered {
                     id,
@@ -170,7 +183,7 @@ async fn delivery_takes_the_current_text_and_ends_waiting() {
 async fn items_belong_to_their_session() {
     let (_dir, store, session) = setup().await;
     let other = store
-        .write(move |w| w.create_session(None, "/work".into()))
+        .write(move |w| w.sessions().create(None, "/work".into()))
         .await
         .unwrap()
         .session
@@ -178,13 +191,13 @@ async fn items_belong_to_their_session() {
     let id = add(&store, session, "mine", InputMode::Queue).await;
     assert!(
         store
-            .read(move |r| r.inbox(other))
+            .read(move |r| r.inbox().waiting(other))
             .await
             .unwrap()
             .is_empty()
     );
     assert!(matches!(
-        store.write(move |w| w.deliver(other, id)).await,
+        store.write(move |w| w.inbox().deliver(other, id)).await,
         Err(StoreError::InputNotWaiting(_))
     ));
 }
@@ -194,7 +207,7 @@ async fn turns_set_the_session_state() {
     let (_dir, store, session) = setup().await;
     let state = |store: Arc<Store>| async move {
         store
-            .read(move |r| r.session(session))
+            .read(move |r| r.sessions().get(session))
             .await
             .unwrap()
             .unwrap()
@@ -209,14 +222,14 @@ async fn turns_set_the_session_state() {
     store
         .write({
             let started = started.clone();
-            move |w| w.append(session, started)
+            move |w| w.sessions().append(session, started)
         })
         .await
         .unwrap();
     assert_eq!(state(store.clone()).await, SessionState::Running);
     store
         .write(move |w| {
-            w.append(
+            w.sessions().append(
                 session,
                 SessionEvent::TurnEnded {
                     outcome: TurnOutcome::Failed {
@@ -229,12 +242,12 @@ async fn turns_set_the_session_state() {
         .unwrap();
     assert_eq!(state(store.clone()).await, SessionState::Error);
     store
-        .write(move |w| w.append(session, started))
+        .write(move |w| w.sessions().append(session, started))
         .await
         .unwrap();
     store
         .write(move |w| {
-            w.append(
+            w.sessions().append(
                 session,
                 SessionEvent::TurnEnded {
                     outcome: TurnOutcome::Interrupted,
@@ -246,7 +259,7 @@ async fn turns_set_the_session_state() {
     assert_eq!(state(store.clone()).await, SessionState::Idle);
     // The list carries the state too.
     assert_eq!(
-        store.read(move |r| r.sessions(false)).await.unwrap()[0].state,
+        store.read(move |r| r.sessions().list(false)).await.unwrap()[0].state,
         SessionState::Idle
     );
 }

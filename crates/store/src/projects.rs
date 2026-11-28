@@ -6,7 +6,8 @@ use rusqlite::{Row, params};
 
 use crate::StoreError;
 use crate::db::sql::FromRow;
-use crate::store::{Read, Write};
+use crate::store::sealed::Tx;
+use crate::store::{View, Write};
 
 impl FromRow for ProjectInfo {
     const TABLE: &str = "projects";
@@ -20,34 +21,40 @@ impl FromRow for ProjectInfo {
     }
 }
 
-impl Read<'_> {
+/// Trusted projects.
+#[derive(Debug)]
+pub struct Projects<'t, V>(pub(crate) &'t V);
+
+impl<V: View> Projects<'_, V> {
     /// Trusted projects, by path.
-    pub fn projects(&self) -> Result<Vec<ProjectInfo>, StoreError> {
-        self.all("ORDER BY path", [])
+    pub fn list(&self) -> Result<Vec<ProjectInfo>, StoreError> {
+        self.0.all("ORDER BY path", [])
     }
 
-    fn existing_project(&self, path: &str) -> Result<ProjectInfo, StoreError> {
-        self.one("WHERE path = ?1", [path])?
+    fn existing(&self, path: &str) -> Result<ProjectInfo, StoreError> {
+        self.0
+            .one("WHERE path = ?1", [path])?
             .ok_or_else(|| StoreError::ProjectNotFound(path.to_string()))
     }
 }
 
-impl Write<'_> {
+impl Projects<'_, Write<'_>> {
     /// Adds (trusts) a project by canonical path. Adding one already there returns it
     /// unchanged.
-    pub fn add_project(&self, path: &str) -> Result<ProjectInfo, StoreError> {
-        self.conn.execute(
+    pub fn add(&self, path: &str) -> Result<ProjectInfo, StoreError> {
+        self.0.conn().execute(
             "INSERT OR IGNORE INTO projects (path, added_at) VALUES (?1, ?2)",
-            params![path, self.now],
+            params![path, self.0.now],
         )?;
 
-        self.existing_project(path)
+        self.existing(path)
     }
 
     /// Removes (stops trusting) a project.
-    pub fn remove_project(&self, path: &str) -> Result<ProjectInfo, StoreError> {
-        let info = self.existing_project(path)?;
-        self.conn
+    pub fn remove(&self, path: &str) -> Result<ProjectInfo, StoreError> {
+        let info = self.existing(path)?;
+        self.0
+            .conn()
             .execute("DELETE FROM projects WHERE path = ?1", [path])?;
 
         Ok(info)

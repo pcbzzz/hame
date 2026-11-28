@@ -7,7 +7,7 @@ use hame_llm::anthropic::{Anthropic, AnthropicConfig};
 use hame_proto::control::credential::CredentialAdd;
 use hame_proto::control::credential::{CredentialId, CredentialInfo, Secret};
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
-use hame_store::Store;
+use hame_store::{Store, View};
 use tracing::{info, warn};
 
 use crate::secrets::{SecretError, SecretStore};
@@ -54,13 +54,13 @@ impl Credentials {
         let hint = params.secret.hint();
         let info = self
             .store
-            .write(move |w| w.add_credential(&params.provider, params.label, &hint))
+            .write(move |w| w.credentials().add(&params.provider, params.label, &hint))
             .await
             .map_err(ErrorBody::from)?;
         if let Err(e) = self.blocking_set(&info.id, params.secret).await {
             // Don't leave metadata pointing at a secret that was never stored.
             let id = info.id.clone();
-            let _ = self.store.write(move |w| w.remove_credential(&id)).await;
+            let _ = self.store.write(move |w| w.credentials().remove(&id)).await;
             return Err(secret_error(e));
         }
         info!(id = %info.id, provider = %info.provider, "credential added");
@@ -69,7 +69,7 @@ impl Credentials {
 
     pub async fn list(&self) -> Result<Vec<CredentialInfo>, ErrorBody> {
         self.store
-            .read(move |r| r.credentials())
+            .read(move |r| r.credentials().list())
             .await
             .map_err(ErrorBody::from)
     }
@@ -78,7 +78,7 @@ impl Credentials {
         let lookup = id.clone();
         if self
             .store
-            .read(move |r| r.credential(&lookup))
+            .read(move |r| r.credentials().get(&lookup))
             .await
             .map_err(ErrorBody::from)?
             .is_none()
@@ -93,7 +93,7 @@ impl Credentials {
             .map_err(secret_error)?;
         let removed = self
             .store
-            .write(move |w| w.remove_credential(&id))
+            .write(move |w| w.credentials().remove(&id))
             .await
             .map_err(ErrorBody::from)?;
         info!(id = %removed.id, "credential removed");
@@ -102,7 +102,7 @@ impl Credentials {
 
     pub async fn set_default(&self, id: CredentialId) -> Result<CredentialInfo, ErrorBody> {
         self.store
-            .write(move |w| w.set_default_credential(&id))
+            .write(move |w| w.credentials().set_default(&id))
             .await
             .map_err(ErrorBody::from)
     }
@@ -117,7 +117,7 @@ impl Credentials {
     ) -> Result<(CredentialInfo, Secret), String> {
         let all = self
             .store
-            .read(move |r| r.credentials())
+            .read(move |r| r.credentials().list())
             .await
             .map_err(|e| e.to_string())?;
         let info = match chosen {

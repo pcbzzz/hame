@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use hame_store::{Store, StoreError};
+use hame_store::{Store, StoreError, View};
 
 fn store() -> (tempfile::TempDir, Arc<Store>) {
     let dir = tempfile::tempdir().unwrap();
@@ -17,7 +17,7 @@ async fn add(
 ) -> hame_proto::control::credential::CredentialInfo {
     let (provider, label) = (provider.to_string(), label.to_string());
     store
-        .write(move |w| w.add_credential(&provider, Some(label), "abcd"))
+        .write(move |w| w.credentials().add(&provider, Some(label), "abcd"))
         .await
         .unwrap()
 }
@@ -44,12 +44,12 @@ async fn set_default_moves_the_default_within_a_provider() {
     let id = b.id.clone();
     assert!(
         store
-            .write(move |w| w.set_default_credential(&id))
+            .write(move |w| w.credentials().set_default(&id))
             .await
             .unwrap()
             .is_default
     );
-    let list = store.read(move |r| r.credentials()).await.unwrap();
+    let list = store.read(move |r| r.credentials().list()).await.unwrap();
     let default_of = |id: &str| list.iter().find(|c| c.id == id).unwrap().is_default;
     assert!(!default_of(&a.id));
     assert!(default_of(&b.id));
@@ -64,11 +64,11 @@ async fn removing_the_default_promotes_the_newest_remaining() {
     let c = add(&store, "anthropic", "c").await;
     let id = a.id.clone();
     let removed = store
-        .write(move |w| w.remove_credential(&id))
+        .write(move |w| w.credentials().remove(&id))
         .await
         .unwrap();
     assert!(removed.is_default);
-    let list = store.read(move |r| r.credentials()).await.unwrap();
+    let list = store.read(move |r| r.credentials().list()).await.unwrap();
     let defaults: Vec<_> = list
         .iter()
         .filter(|x| x.is_default)
@@ -77,7 +77,7 @@ async fn removing_the_default_promotes_the_newest_remaining() {
     assert_eq!(defaults, vec![c.id]);
     assert!(
         store
-            .read(move |r| r.credential(&a.id))
+            .read(move |r| r.credentials().get(&a.id))
             .await
             .unwrap()
             .is_none()
@@ -89,13 +89,13 @@ async fn unknown_credential_ids_are_not_found() {
     let (_dir, store) = store();
     assert!(matches!(
         store
-            .write(move |w| w.remove_credential("anthropic-000000"))
+            .write(move |w| w.credentials().remove("anthropic-000000"))
             .await,
         Err(StoreError::CredentialNotFound(_))
     ));
     assert!(matches!(
         store
-            .write(move |w| w.set_default_credential("anthropic-000000"))
+            .write(move |w| w.credentials().set_default("anthropic-000000"))
             .await,
         Err(StoreError::CredentialNotFound(_))
     ));
@@ -109,7 +109,7 @@ async fn ids_are_never_reused() {
         let c = add(&store, "anthropic", &i.to_string()).await;
         assert!(seen.insert(c.id.clone()), "id {} issued twice", c.id);
         store
-            .write(move |w| w.remove_credential(&c.id))
+            .write(move |w| w.credentials().remove(&c.id))
             .await
             .unwrap();
     }

@@ -1,6 +1,7 @@
-//! The store handle, and the read and write views every domain module extends.
+//! The store handle, the read and write transactions, and [`View`], which reaches each
+//! domain's handle from either.
 
-use std::ops::Deref;
+use std::cell::RefCell;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,8 +10,13 @@ use hame_proto::control::session::{EventRecord, Seq, SessionId};
 use rusqlite::{Connection, OptionalExtension, Params};
 
 use crate::StoreError;
+use crate::credentials::Credentials;
 use crate::db::sql::FromRow;
 use crate::db::{Readers, Writer};
+use crate::grants::Grants;
+use crate::projects::Projects;
+use crate::sessions::Sessions;
+use crate::sessions::inbox::Inbox;
 use crate::sessions::subscription::Subscription;
 
 /// Tuning knobs, mainly so tests can force edge cases.
@@ -73,16 +79,16 @@ impl Store {
     /// otherwise the events it appended reach subscribers after the commit.
     pub async fn write<T: Send + 'static>(
         self: &Arc<Self>,
-        f: impl FnOnce(&mut Write<'_>) -> Result<T, StoreError> + Send + 'static,
+        f: impl FnOnce(&Write<'_>) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, StoreError> {
         let store = Arc::clone(self);
 
         tokio::task::spawn_blocking(move || {
             store.writer.transaction(|conn| {
-                let mut write = Write::new(conn);
-                let value = f(&mut write)?;
+                let write = Write::new(conn);
+                let value = f(&write)?;
 
-                Ok((value, write.written))
+                Ok((value, write.written.into_inner()))
             })
         })
         .await
@@ -98,7 +104,11 @@ impl Store {
         // Subscribe to live events before checking anything, so nothing written from here
         // on can be missed.
         let live = self.writer.subscribe();
-        if self.read(move |r| r.session(session)).await?.is_none() {
+        if self
+            .read(move |r| r.sessions().get(session))
+            .await?
+            .is_none()
+        {
             return Err(StoreError::NotFound(session));
         }
 
@@ -110,50 +120,19 @@ impl Store {
     }
 }
 
-/// A read-only view of the database. Domain modules add their queries to it.
+/// A read-only transaction.
 #[derive(Debug)]
 pub struct Read<'c> {
-    pub(crate) conn: &'c Connection,
+    conn: &'c Connection,
 }
 
-impl Read<'_> {
-    /// The row of `T`'s table matching `filter` (a `WHERE` clause), if any.
-    pub(crate) fn one<T: FromRow>(
-        &self,
-        filter: &str,
-        params: impl Params,
-    ) -> Result<Option<T>, StoreError> {
-        let sql = format!("SELECT {} FROM {} {filter}", T::COLUMNS, T::TABLE);
-
-        self.conn
-            .prepare_cached(&sql)?
-            .query_row(params, T::from_row)
-            .optional()
-            .map_err(Into::into)
-    }
-
-    /// The rows of `T`'s table matching `filter` (`WHERE` and `ORDER BY` clauses).
-    pub(crate) fn all<T: FromRow>(
-        &self,
-        filter: &str,
-        params: impl Params,
-    ) -> Result<Vec<T>, StoreError> {
-        let sql = format!("SELECT {} FROM {} {filter}", T::COLUMNS, T::TABLE);
-        let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = stmt.query_map(params, T::from_row)?;
-
-        rows.collect::<Result<_, _>>().map_err(Into::into)
-    }
-}
-
-/// A view inside a write transaction: everything [`Read`] offers, plus the changes domain
-/// modules add. Everything written in one transaction shares one timestamp.
+/// A write transaction. Everything written in it shares one timestamp.
 #[derive(Debug)]
 pub struct Write<'c> {
-    read: Read<'c>,
+    conn: &'c Connection,
     pub(crate) now: i64,
     /// Events appended so far, broadcast once the transaction commits.
-    pub(crate) written: Vec<Arc<EventRecord>>,
+    written: RefCell<Vec<Arc<EventRecord>>>,
 }
 
 impl<'c> Write<'c> {
@@ -163,17 +142,86 @@ impl<'c> Write<'c> {
             .map_or(0, |d| d.as_millis() as i64);
 
         Self {
-            read: Read { conn },
+            conn,
             now,
-            written: Vec::new(),
+            written: RefCell::new(Vec::new()),
         }
+    }
+
+    /// Queues an appended event for broadcast after the commit.
+    pub(crate) fn broadcast(&self, record: Arc<EventRecord>) {
+        self.written.borrow_mut().push(record);
     }
 }
 
-impl<'c> Deref for Write<'c> {
-    type Target = Read<'c>;
+/// Reaches each domain's handle from a transaction. A handle reached from a [`Write`] also
+/// has the domain's changes; one reached from a [`Read`] only its queries.
+pub trait View: sealed::Tx + Sized {
+    fn sessions(&self) -> Sessions<'_, Self> {
+        Sessions(self)
+    }
 
-    fn deref(&self) -> &Read<'c> {
-        &self.read
+    fn inbox(&self) -> Inbox<'_, Self> {
+        Inbox(self)
+    }
+
+    fn credentials(&self) -> Credentials<'_, Self> {
+        Credentials(self)
+    }
+
+    fn projects(&self) -> Projects<'_, Self> {
+        Projects(self)
+    }
+
+    fn grants(&self) -> Grants<'_, Self> {
+        Grants(self)
+    }
+}
+
+impl View for Read<'_> {}
+impl View for Write<'_> {}
+
+/// What handles need from a transaction, kept out of the public API.
+pub(crate) mod sealed {
+    use super::*;
+
+    pub trait Tx {
+        fn conn(&self) -> &Connection;
+
+        /// The row of `T`'s table matching `filter` (a `WHERE` clause), if any.
+        fn one<T: FromRow>(
+            &self,
+            filter: &str,
+            params: impl Params,
+        ) -> Result<Option<T>, StoreError> {
+            let sql = format!("SELECT {} FROM {} {filter}", T::COLUMNS, T::TABLE);
+
+            self.conn()
+                .prepare_cached(&sql)?
+                .query_row(params, T::from_row)
+                .optional()
+                .map_err(Into::into)
+        }
+
+        /// The rows of `T`'s table matching `filter` (`WHERE` and `ORDER BY` clauses).
+        fn all<T: FromRow>(&self, filter: &str, params: impl Params) -> Result<Vec<T>, StoreError> {
+            let sql = format!("SELECT {} FROM {} {filter}", T::COLUMNS, T::TABLE);
+            let mut stmt = self.conn().prepare_cached(&sql)?;
+            let rows = stmt.query_map(params, T::from_row)?;
+
+            rows.collect::<Result<_, _>>().map_err(Into::into)
+        }
+    }
+
+    impl Tx for Read<'_> {
+        fn conn(&self) -> &Connection {
+            self.conn
+        }
+    }
+
+    impl Tx for Write<'_> {
+        fn conn(&self) -> &Connection {
+            self.conn
+        }
     }
 }

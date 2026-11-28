@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 /// A type read from one table's rows.
-pub(crate) trait FromRow: Sized {
+pub trait FromRow: Sized {
     const TABLE: &str;
     /// The columns [`FromRow::from_row`] reads.
     const COLUMNS: &str;

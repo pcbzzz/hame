@@ -6,7 +6,8 @@ use rusqlite::{Row, params, params_from_iter};
 
 use crate::StoreError;
 use crate::db::sql::{FromRow, Named};
-use crate::store::{Read, Write};
+use crate::store::sealed::Tx;
+use crate::store::{View, Write};
 
 /// A stored "don't ask again" grant.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,14 +31,22 @@ impl FromRow for Grant {
     }
 }
 
-impl Read<'_> {
+/// "Don't ask again" grants.
+#[derive(Debug)]
+pub struct Grants<'t, V>(pub(crate) &'t V);
+
+impl<V: View> Grants<'_, V> {
     /// The grants that apply: those for this session, and for any of `folders` (its
     /// project and workspace), oldest first.
-    pub fn grants(&self, session: SessionId, folders: &[String]) -> Result<Vec<Grant>, StoreError> {
+    pub fn applying(
+        &self,
+        session: SessionId,
+        folders: &[String],
+    ) -> Result<Vec<Grant>, StoreError> {
         let placeholders = vec!["?"; folders.len()].join(", ");
         let session = session.to_string();
 
-        self.all(
+        self.0.all(
             &format!(
                 "WHERE (scope = 'session' AND key = ?1)
                     OR (scope IN ('project', 'workspace') AND key IN ({placeholders}))
@@ -48,14 +57,14 @@ impl Read<'_> {
     }
 }
 
-impl Write<'_> {
+impl Grants<'_, Write<'_>> {
     /// Stores grants; ones already stored are left as they are.
-    pub fn add_grants(&self, grants: &[Grant]) -> Result<(), StoreError> {
+    pub fn add(&self, grants: &[Grant]) -> Result<(), StoreError> {
         for grant in grants {
-            self.conn.execute(
+            self.0.conn().execute(
                 "INSERT OR IGNORE INTO grants (scope, key, rule, created_at)
                  VALUES (?1, ?2, ?3, ?4)",
-                params![Named(grant.scope), grant.key, grant.rule, self.now],
+                params![Named(grant.scope), grant.key, grant.rule, self.0.now],
             )?;
         }
 

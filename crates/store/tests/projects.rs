@@ -1,21 +1,36 @@
 //! Trusted projects.
 
-use hame_store::{Store, StoreError};
+use hame_store::{Store, StoreError, View};
 
 #[tokio::test]
 async fn a_project_added_twice_keeps_its_first_record_until_removed() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("hame.db")).unwrap();
-    assert!(store.read(move |r| r.projects()).await.unwrap().is_empty());
+    assert!(
+        store
+            .read(move |r| r.projects().list())
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
-    let a = store.write(move |w| w.add_project("/h/P/a")).await.unwrap();
-    store.write(move |w| w.add_project("/h/P/b")).await.unwrap();
+    let a = store
+        .write(move |w| w.projects().add("/h/P/a"))
+        .await
+        .unwrap();
+    store
+        .write(move |w| w.projects().add("/h/P/b"))
+        .await
+        .unwrap();
     // Adding again keeps the original record.
-    let again = store.write(move |w| w.add_project("/h/P/a")).await.unwrap();
+    let again = store
+        .write(move |w| w.projects().add("/h/P/a"))
+        .await
+        .unwrap();
     assert_eq!(again, a);
 
     let paths: Vec<_> = store
-        .read(move |r| r.projects())
+        .read(move |r| r.projects().list())
         .await
         .unwrap()
         .into_iter()
@@ -24,12 +39,19 @@ async fn a_project_added_twice_keeps_its_first_record_until_removed() {
     assert_eq!(paths, vec!["/h/P/a", "/h/P/b"]);
 
     store
-        .write(move |w| w.remove_project("/h/P/a"))
+        .write(move |w| w.projects().remove("/h/P/a"))
         .await
         .unwrap();
-    assert_eq!(store.read(move |r| r.projects()).await.unwrap().len(), 1);
+    assert_eq!(
+        store
+            .read(move |r| r.projects().list())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
     assert!(matches!(
-        store.write(move |w| w.remove_project("/h/P/a")).await,
+        store.write(move |w| w.projects().remove("/h/P/a")).await,
         Err(StoreError::ProjectNotFound(_))
     ));
 }

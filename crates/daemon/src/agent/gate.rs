@@ -11,7 +11,7 @@ use hame_platform::paths::Paths;
 use hame_proto::control::config::{Level, Sourced};
 use hame_proto::control::session::{GrantScope, Remember, SessionId};
 use hame_shell::{SearchPath, Shell};
-use hame_store::{Grant, Store};
+use hame_store::{Grant, Store, View};
 use tracing::warn;
 
 use crate::config::ConfigService;
@@ -133,7 +133,11 @@ impl Gate for ConfiguredGate {
                 .flatten()
                 .map(|p| p.display().to_string())
                 .collect();
-            match self.store.read(move |r| r.grants(session, &folders)).await {
+            match self
+                .store
+                .read(move |r| r.grants().applying(session, &folders))
+                .await
+            {
                 Ok(grants) => {
                     for grant in grants {
                         let root = match grant.scope {
@@ -207,7 +211,7 @@ impl Gate for ConfiguredGate {
                 })
                 .collect::<Vec<_>>();
             self.store
-                .write(move |w| w.add_grants(&grants))
+                .write(move |w| w.grants().add(&grants))
                 .await
                 .map_err(|e| e.to_string())
         })
@@ -360,7 +364,7 @@ mod tests {
         assert!(env.gate.remember(s2, &app, &workspace).await.is_err());
         assert_eq!(
             env.store
-                .read(move |r| r.grants(s2, &[app]))
+                .read(move |r| r.grants().applying(s2, &[app]))
                 .await
                 .unwrap()
                 .len(),

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use hame_proto::control::session::{EventRecord, Seq, SessionId};
 use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
 
-use crate::{Store, StoreError};
+use crate::{Store, StoreError, View};
 
 /// One item from a subscription.
 #[derive(Debug, Clone, PartialEq)]
@@ -82,7 +82,7 @@ impl Subscription {
                     let (session, after, limit) = (self.session, self.last, self.store.page_size());
                     let page = self
                         .store
-                        .read(move |r| r.events_after(session, after, limit))
+                        .read(move |r| r.sessions().events_after(session, after, limit))
                         .await?;
                     if !page.is_empty() {
                         for record in page {

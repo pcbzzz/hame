@@ -8,7 +8,8 @@ use rusqlite::{Row, params};
 use super::Written;
 use crate::StoreError;
 use crate::db::sql::{FromRow, Named};
-use crate::store::{Read, Write};
+use crate::store::sealed::Tx;
+use crate::store::{View, Write};
 
 impl FromRow for InboxItem {
     const TABLE: &str = "inbox";
@@ -23,88 +24,81 @@ impl FromRow for InboxItem {
     }
 }
 
-impl Read<'_> {
+/// Sessions' inboxes.
+#[derive(Debug)]
+pub struct Inbox<'t, V>(pub(crate) &'t V);
+
+impl<V: View> Inbox<'_, V> {
     /// The messages waiting in a session's inbox, oldest first.
-    pub fn inbox(&self, session: SessionId) -> Result<Vec<InboxItem>, StoreError> {
-        self.all("WHERE session = ?1 ORDER BY position", [session])
+    pub fn waiting(&self, session: SessionId) -> Result<Vec<InboxItem>, StoreError> {
+        self.0
+            .all("WHERE session = ?1 ORDER BY position", [session])
     }
 
-    /// The inbox item, if it's still waiting in this session.
-    fn waiting(&self, session: SessionId, item: InputId) -> Result<InboxItem, StoreError> {
-        self.one("WHERE id = ?1 AND session = ?2", [item, session])?
+    /// The item, if it's still waiting in this session.
+    fn item(&self, session: SessionId, item: InputId) -> Result<InboxItem, StoreError> {
+        self.0
+            .one("WHERE id = ?1 AND session = ?2", [item, session])?
             .ok_or(StoreError::InputNotWaiting(item))
     }
 }
 
-impl Write<'_> {
-    /// Delivers a waiting inbox item into the conversation (`input.delivered`, with its
-    /// current text and mode). Fails with [`StoreError::InputNotWaiting`] if it was
-    /// cancelled or delivered meanwhile.
-    pub fn deliver(&mut self, session: SessionId, item: InputId) -> Result<Written, StoreError> {
-        let info = self
-            .session(session)?
+impl Inbox<'_, Write<'_>> {
+    /// Delivers a waiting item into the conversation (`input.delivered`, with its current
+    /// text and mode). Fails with [`StoreError::InputNotWaiting`] if it was cancelled or
+    /// delivered meanwhile.
+    pub fn deliver(&self, session: SessionId, item: InputId) -> Result<Written, StoreError> {
+        let sessions = self.0.sessions();
+        let info = sessions
+            .get(session)?
             .ok_or(StoreError::NotFound(session))?;
-        let waiting = self.waiting(session, item)?;
-        self.conn
-            .execute("DELETE FROM inbox WHERE id = ?1", [item])?;
+        let waiting = self.item(session, item)?;
         let event = SessionEvent::InputDelivered {
             id: item,
             text: waiting.text,
             mode: waiting.mode,
         };
 
-        self.record(session, info.last_seq + 1, event)
+        sessions.commit(info, event)
     }
 
-    /// Adds an item at `position` (the `seq` of the event that added it).
-    pub(crate) fn add_input(
+    /// How an event changes the inbox; events it doesn't mention leave it alone. Items are
+    /// ordered by the `seq` of the event that added them.
+    pub(super) fn project(
         &self,
         session: SessionId,
-        position: Seq,
-        item: &InboxItem,
+        seq: Seq,
+        event: &SessionEvent,
     ) -> Result<(), StoreError> {
-        self.conn.execute(
-            "INSERT INTO inbox (id, session, position, text, mode) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![item.id, session, position, item.text, Named(item.mode)],
-        )?;
-
-        Ok(())
-    }
-
-    pub(crate) fn edit_input(
-        &self,
-        session: SessionId,
-        item: InputId,
-        text: &str,
-    ) -> Result<(), StoreError> {
-        self.waiting(session, item)?;
-        self.conn.execute(
-            "UPDATE inbox SET text = ?2 WHERE id = ?1",
-            params![item, text],
-        )?;
-
-        Ok(())
-    }
-
-    pub(crate) fn set_input_mode(
-        &self,
-        session: SessionId,
-        item: InputId,
-        mode: InputMode,
-    ) -> Result<(), StoreError> {
-        self.waiting(session, item)?;
-        self.conn.execute(
-            "UPDATE inbox SET mode = ?2 WHERE id = ?1",
-            params![item, Named(mode)],
-        )?;
-
-        Ok(())
-    }
-
-    pub(crate) fn cancel_input(&self, session: SessionId, item: InputId) -> Result<(), StoreError> {
-        self.waiting(session, item)?;
-        self.conn
-            .execute("DELETE FROM inbox WHERE id = ?1", [item])?;
+        let conn = self.0.conn();
+        match event {
+            SessionEvent::InputAdded { item } => {
+                conn.execute(
+                    "INSERT INTO inbox (id, session, position, text, mode)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![item.id, session, seq, item.text, Named(item.mode)],
+                )?;
+            }
+            SessionEvent::InputEdited { id, text } => {
+                self.item(session, *id)?;
+                conn.execute(
+                    "UPDATE inbox SET text = ?2 WHERE id = ?1",
+                    params![id, text],
+                )?;
+            }
+            SessionEvent::InputModeChanged { id, mode } => {
+                self.item(session, *id)?;
+                conn.execute(
+                    "UPDATE inbox SET mode = ?2 WHERE id = ?1",
+                    params![id, Named(*mode)],
+                )?;
+            }
+            SessionEvent::InputCancelled { id } | SessionEvent::InputDelivered { id, .. } => {
+                self.item(session, *id)?;
+                conn.execute("DELETE FROM inbox WHERE id = ?1", [id])?;
+            }
+            _ => {}
+        }
 
         Ok(())
     }

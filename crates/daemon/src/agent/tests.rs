@@ -13,7 +13,7 @@ use hame_proto::control::session::{
     TurnOutcome,
 };
 use hame_proto::conversation::{Block, Message, ProviderId, Role, StopReason, ToolDef, Usage};
-use hame_store::Store;
+use hame_store::{Store, View};
 use serde_json::{Value, json};
 use tokio::sync::{Barrier, Notify};
 
@@ -485,7 +485,7 @@ async fn fixture_with(
     );
     let working_dir = dir.path().display().to_string();
     let session = store
-        .write(move |w| w.create_session(None, working_dir))
+        .write(move |w| w.sessions().create(None, working_dir))
         .await
         .unwrap()
         .session
@@ -553,7 +553,7 @@ impl Fixture {
     async fn state(&self) -> SessionState {
         let session = self.session;
         self.store
-            .read(move |r| r.session(session))
+            .read(move |r| r.sessions().get(session))
             .await
             .unwrap()
             .unwrap()
@@ -631,7 +631,7 @@ async fn a_message_runs_one_turn() {
     assert_eq!(f.state().await, SessionState::Idle);
     assert!(
         f.store
-            .read(move |r| r.inbox(f.session))
+            .read(move |r| r.inbox().waiting(f.session))
             .await
             .unwrap()
             .is_empty()
@@ -673,7 +673,7 @@ async fn tools_run_in_the_session_folder() {
     f.turns_ended(1).await;
     let folder = f
         .store
-        .read(move |r| r.session(f.session))
+        .read(move |r| r.sessions().get(f.session))
         .await
         .unwrap()
         .unwrap()
@@ -810,7 +810,11 @@ async fn interrupting_a_response_keeps_what_streamed_and_leaves_the_inbox() {
         reason: AbortReason::Interrupted
     }));
     // The queued message waits for the next send.
-    let inbox = f.store.read(move |r| r.inbox(f.session)).await.unwrap();
+    let inbox = f
+        .store
+        .read(move |r| r.inbox().waiting(f.session))
+        .await
+        .unwrap();
     assert_eq!(inbox.len(), 1);
     assert_eq!(inbox[0].text, "later");
     assert!(live.snapshot().is_none());
@@ -1034,7 +1038,7 @@ async fn a_turn_left_running_by_a_stopped_daemon_is_ended_on_start() {
         },
     ] {
         f.store
-            .write(move |w| w.append(f.session, event))
+            .write(move |w| w.sessions().append(f.session, event))
             .await
             .unwrap();
     }
@@ -1349,7 +1353,7 @@ async fn a_turn_waiting_for_approval_when_the_daemon_stopped_is_ended() {
         },
     ] {
         f.store
-            .write(move |w| w.append(f.session, event))
+            .write(move |w| w.sessions().append(f.session, event))
             .await
             .unwrap();
     }

@@ -19,7 +19,7 @@ use hame_proto::control::session::{
     SessionEvent, SessionId, TurnOutcome,
 };
 use hame_proto::conversation::{Block, StopReason};
-use hame_store::{Store, StoreError};
+use hame_store::{Store, StoreError, View};
 use serde_json::Value;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
@@ -197,7 +197,7 @@ impl Runner {
             self.seen_wakes = self.control.wakes();
             let next = match self.control.take_now() {
                 Some(id) => Some(id),
-                None => match self.store.read(move |r| r.inbox(session)).await {
+                None => match self.store.read(move |r| r.inbox().waiting(session)).await {
                     Ok(inbox) => inbox.first().map(|item| item.id),
                     Err(e) => {
                         warn!(session = %self.session, error = %e, "can't read the inbox");
@@ -229,7 +229,7 @@ impl Runner {
         let since = *self.control.interrupt.borrow();
         let working_dir = self
             .store
-            .read(move |r| r.session(session))
+            .read(move |r| r.sessions().get(session))
             .await?
             .map(|s| s.working_dir)
             .unwrap_or_default();
@@ -238,7 +238,11 @@ impl Runner {
             Ok(c) => (c.model.clone(), c.reasoning.clone()),
             Err(_) => (String::new(), None),
         };
-        match self.store.write(move |w| w.deliver(session, first)).await {
+        match self
+            .store
+            .write(move |w| w.inbox().deliver(session, first))
+            .await
+        {
             Ok(_) => {}
             // Cancelled meanwhile: nothing to do for it.
             Err(StoreError::InputNotWaiting(_)) => return Ok(End::Done),
@@ -738,11 +742,15 @@ The first                  2 KB:
     async fn deliver_steers(&self) -> Result<usize, StoreError> {
         let session = self.session;
         let mut delivered = 0;
-        for item in self.store.read(move |r| r.inbox(session)).await? {
+        for item in self.store.read(move |r| r.inbox().waiting(session)).await? {
             if item.mode != InputMode::Steer {
                 continue;
             }
-            match self.store.write(move |w| w.deliver(session, item.id)).await {
+            match self
+                .store
+                .write(move |w| w.inbox().deliver(session, item.id))
+                .await
+            {
                 Ok(_) => delivered += 1,
                 Err(StoreError::InputNotWaiting(_)) => {}
                 Err(e) => return Err(e),
@@ -785,7 +793,10 @@ The first                  2 KB:
     /// Appends an event and returns its `seq`.
     async fn append(&self, event: SessionEvent) -> Result<u64, StoreError> {
         let session = self.session;
-        let written = self.store.write(move |w| w.append(session, event)).await?;
+        let written = self
+            .store
+            .write(move |w| w.sessions().append(session, event))
+            .await?;
         Ok(written.record.map_or(written.session.last_seq, |r| r.seq))
     }
 
@@ -804,7 +815,7 @@ pub(crate) async fn all_events(
     loop {
         let after = events.last().map_or(0, |r: &EventRecord| r.seq);
         let page = store
-            .read(move |r| r.events_after(session, after, PAGE))
+            .read(move |r| r.sessions().events_after(session, after, PAGE))
             .await?;
         let done = page.len() < PAGE;
         events.extend(page);

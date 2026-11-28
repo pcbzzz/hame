@@ -20,7 +20,7 @@ use hame_proto::control::{Control, DaemonShutdown, DaemonStatus, Status};
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
 use hame_proto::rpc::server::{Handler, Incoming, Items};
 use hame_proto::rpc::{Done, Method};
-use hame_store::{Item, StoreError};
+use hame_store::{Item, StoreError, View};
 use interprocess::local_socket::tokio::Stream;
 
 use crate::Shared;
@@ -83,7 +83,9 @@ impl Handler for ControlHandler {
             SessionCreate::NAME => call.run(async |p| self.create_session(p).await).await,
             SessionList::NAME => {
                 call.run(async |p: SessionList| {
-                    let sessions = store.read(move |r| r.sessions(p.include_archived)).await?;
+                    let sessions = store
+                        .read(move |r| r.sessions().list(p.include_archived))
+                        .await?;
                     Ok(Sessions { sessions })
                 })
                 .await;
@@ -92,7 +94,7 @@ impl Handler for ControlHandler {
                 call.run(async |p: SessionRename| {
                     let event = SessionEvent::Renamed { title: p.title };
                     Ok(store
-                        .write(move |w| w.append(p.session, event))
+                        .write(move |w| w.sessions().append(p.session, event))
                         .await?
                         .session)
                 })
@@ -101,7 +103,7 @@ impl Handler for ControlHandler {
             SessionArchive::NAME => {
                 call.run(async |p: SessionArchive| {
                     Ok(store
-                        .write(move |w| w.append(p.session, SessionEvent::Archived))
+                        .write(move |w| w.sessions().append(p.session, SessionEvent::Archived))
                         .await?
                         .session)
                 })
@@ -110,7 +112,7 @@ impl Handler for ControlHandler {
             SessionUnarchive::NAME => {
                 call.run(async |p: SessionUnarchive| {
                     Ok(store
-                        .write(move |w| w.append(p.session, SessionEvent::Unarchived))
+                        .write(move |w| w.sessions().append(p.session, SessionEvent::Unarchived))
                         .await?
                         .session)
                 })
@@ -123,7 +125,7 @@ impl Handler for ControlHandler {
             SessionInterrupt::NAME => {
                 call.run(async |p: SessionInterrupt| {
                     store
-                        .read(move |r| r.session(p.session))
+                        .read(move |r| r.sessions().get(p.session))
                         .await?
                         .ok_or(StoreError::NotFound(p.session))?;
                     shared.agents.interrupt(p.session);
@@ -144,7 +146,9 @@ impl Handler for ControlHandler {
                         id: p.id,
                         text: p.text,
                     };
-                    store.write(move |w| w.append(p.session, event)).await?;
+                    store
+                        .write(move |w| w.sessions().append(p.session, event))
+                        .await?;
                     Ok(Done {})
                 })
                 .await;
@@ -155,7 +159,9 @@ impl Handler for ControlHandler {
                         id: p.id,
                         mode: p.mode,
                     };
-                    store.write(move |w| w.append(p.session, event)).await?;
+                    store
+                        .write(move |w| w.sessions().append(p.session, event))
+                        .await?;
                     Ok(Done {})
                 })
                 .await;
@@ -163,7 +169,9 @@ impl Handler for ControlHandler {
             InputCancel::NAME => {
                 call.run(async |p: InputCancel| {
                     let event = SessionEvent::InputCancelled { id: p.id };
-                    store.write(move |w| w.append(p.session, event)).await?;
+                    store
+                        .write(move |w| w.sessions().append(p.session, event))
+                        .await?;
                     Ok(Done {})
                 })
                 .await;
@@ -268,7 +276,10 @@ impl ControlHandler {
         let created = self
             .shared
             .store
-            .write(move |w| w.create_session(params.title, canonical.display().to_string()))
+            .write(move |w| {
+                w.sessions()
+                    .create(params.title, canonical.display().to_string())
+            })
             .await?;
 
         Ok(created.session)
