@@ -111,6 +111,7 @@ fn add(
     )?;
     let info = load(&tx, &id)?.ok_or_else(|| StoreError::CredentialNotFound(id.clone()))?;
     tx.commit()?;
+
     Ok(info)
 }
 
@@ -124,6 +125,7 @@ fn remove(conn: &mut Connection, id: &str) -> Result<CredentialInfo, StoreError>
         promote_newest(&tx, &info.provider)?;
     }
     tx.commit()?;
+
     Ok(info)
 }
 
@@ -134,6 +136,7 @@ fn promote_newest(tx: &Transaction<'_>, provider: &str) -> Result<(), StoreError
              ORDER BY rowid DESC LIMIT 1)",
         params![provider],
     )?;
+
     Ok(())
 }
 
@@ -146,6 +149,7 @@ fn set_default(conn: &mut Connection, id: &str) -> Result<CredentialInfo, StoreE
     )?;
     let info = load(&tx, id)?.ok_or_else(|| StoreError::CredentialNotFound(id.to_string()))?;
     tx.commit()?;
+
     Ok(info)
 }
 

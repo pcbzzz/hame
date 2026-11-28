@@ -113,17 +113,8 @@ fn create_session(
         params![id.as_bytes().as_slice(), title, working_dir, now],
     )?;
     let event = SessionEvent::Created { title, working_dir };
-    let record = insert_event(&tx, id, 1, now, event)?;
-    tx.execute(
-        "UPDATE sessions SET last_seq = 1 WHERE id = ?1",
-        params![id.as_bytes().as_slice()],
-    )?;
-    let session = load_session(&tx, id)?.ok_or(StoreError::NotFound(id))?;
-    tx.commit()?;
-    Ok(Written {
-        session,
-        record: Some(Arc::new(record)),
-    })
+
+    commit_event(tx, id, 1, now, event)
 }
 
 fn append(
@@ -235,17 +226,8 @@ fn append(
         | SessionEvent::ResponseAborted { .. }
         | SessionEvent::ToolResult { .. } => {}
     }
-    let record = insert_event(&tx, id, seq, now, event)?;
-    tx.execute(
-        "UPDATE sessions SET last_seq = ?2 WHERE id = ?1",
-        params![id_bytes, seq_param(seq)],
-    )?;
-    let session = load_session(&tx, id)?.ok_or(StoreError::NotFound(id))?;
-    tx.commit()?;
-    Ok(Written {
-        session,
-        record: Some(Arc::new(record)),
-    })
+
+    commit_event(tx, id, seq, now, event)
 }
 
 /// Delivers an inbox item: removes it and appends `input.delivered`, in one transaction.
@@ -257,19 +239,31 @@ fn deliver(conn: &mut Connection, id: SessionId, item: InputId) -> Result<Writte
         "DELETE FROM inbox WHERE id = ?1",
         params![item.as_bytes().as_slice()],
     )?;
-    let seq = session.last_seq + 1;
     let event = SessionEvent::InputDelivered {
         id: item,
         text: waiting.text,
         mode: waiting.mode,
     };
-    let record = insert_event(&tx, id, seq, now_ms(), event)?;
+
+    commit_event(tx, id, session.last_seq + 1, now_ms(), event)
+}
+
+/// Stores `event` as the session's `seq`, moves its `last_seq` there, and commits.
+fn commit_event(
+    tx: Transaction<'_>,
+    id: SessionId,
+    seq: u64,
+    now: i64,
+    event: SessionEvent,
+) -> Result<Written, StoreError> {
+    let record = insert_event(&tx, id, seq, now, event)?;
     tx.execute(
         "UPDATE sessions SET last_seq = ?2 WHERE id = ?1",
         params![id.as_bytes().as_slice(), seq_param(seq)],
     )?;
     let session = load_session(&tx, id)?.ok_or(StoreError::NotFound(id))?;
     tx.commit()?;
+
     Ok(Written {
         session,
         record: Some(Arc::new(record)),
@@ -305,6 +299,7 @@ fn add_grants(conn: &mut Connection, grants: &[crate::read::Grant]) -> Result<()
         )?;
     }
     tx.commit()?;
+
     Ok(())
 }
 
@@ -313,6 +308,7 @@ fn set_state(tx: &Transaction<'_>, id: SessionId, state: SessionState) -> Result
         "UPDATE sessions SET state = ?2 WHERE id = ?1",
         params![id.as_bytes().as_slice(), state_str(state)],
     )?;
+
     Ok(())
 }
 
@@ -340,6 +336,7 @@ fn insert_event(
             payload.to_string()
         ],
     )?;
+
     Ok(EventRecord {
         session,
         seq,

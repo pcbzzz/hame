@@ -58,6 +58,7 @@ fn add(conn: &mut Connection, path: &str) -> Result<ProjectInfo, StoreError> {
     )?;
     let info = load(&tx, path)?.ok_or_else(|| StoreError::ProjectNotFound(path.to_string()))?;
     tx.commit()?;
+
     Ok(info)
 }
 
@@ -66,6 +67,7 @@ fn remove(conn: &mut Connection, path: &str) -> Result<ProjectInfo, StoreError> 
     let info = load(&tx, path)?.ok_or_else(|| StoreError::ProjectNotFound(path.to_string()))?;
     tx.execute("DELETE FROM projects WHERE path = ?1", params![path])?;
     tx.commit()?;
+
     Ok(info)
 }
 

@@ -144,15 +144,12 @@ impl Store {
         schema::migrate(&mut conn)?;
 
         let (commands, receiver) = mpsc::channel(256);
-        let (events, _) = broadcast::channel(options.broadcast_capacity.max(1));
+        let (events, _) = broadcast::channel(options.broadcast_capacity);
         let writer_events = events.clone();
         std::thread::Builder::new()
             .name("harness-store-writer".into())
             .spawn(move || writer::run(conn, receiver, writer_events))
-            .map_err(|source| StoreError::CreateDir {
-                path: path.to_path_buf(),
-                source,
-            })?;
+            .expect("the writer thread can start");
 
         Ok(Self {
             inner: Arc::new(Inner {
@@ -165,7 +162,7 @@ impl Store {
     }
 
     pub(crate) fn page_size(&self) -> usize {
-        self.inner.options.page_size.max(1)
+        self.inner.options.page_size
     }
 
     /// Creates a session; its first event (`seq` 1) is `session.created`.
@@ -174,7 +171,7 @@ impl Store {
         title: Option<String>,
         working_dir: String,
     ) -> Result<Written, StoreError> {
-        self.write(|reply| writer::Command::CreateSession {
+        self.command(|reply| writer::Command::CreateSession {
             title,
             working_dir,
             reply,
@@ -189,7 +186,7 @@ impl Store {
         session: SessionId,
         event: SessionEvent,
     ) -> Result<Written, StoreError> {
-        self.write(|reply| writer::Command::Append {
+        self.command(|reply| writer::Command::Append {
             session,
             event,
             reply,
@@ -201,19 +198,14 @@ impl Store {
     /// current text and mode). Fails with [`StoreError::InputNotWaiting`] if it was
     /// cancelled or delivered meanwhile.
     pub async fn deliver(&self, session: SessionId, id: InputId) -> Result<Written, StoreError> {
-        self.write(|reply| writer::Command::Deliver { session, id, reply })
+        self.command(|reply| writer::Command::Deliver { session, id, reply })
             .await
     }
 
     /// Stores "don't ask again" grants (duplicates are ignored).
     pub async fn add_grants(&self, grants: Vec<Grant>) -> Result<(), StoreError> {
-        let (reply, result) = oneshot::channel();
-        self.inner
-            .commands
-            .send(writer::Command::Grant { grants, reply })
+        self.command(|reply| writer::Command::Grant { grants, reply })
             .await
-            .map_err(|_| StoreError::Closed)?;
-        result.await.map_err(|_| StoreError::Closed)?
     }
 
     /// The grants for a session and its project and workspace folders.
@@ -231,16 +223,18 @@ impl Store {
         self.read(move |conn| read::inbox(conn, session)).await
     }
 
-    async fn write(
+    /// Sends a command to the writer thread and waits for its answer.
+    async fn command<T>(
         &self,
-        command: impl FnOnce(writer::Reply) -> writer::Command,
-    ) -> Result<Written, StoreError> {
+        command: impl FnOnce(oneshot::Sender<Result<T, StoreError>>) -> writer::Command,
+    ) -> Result<T, StoreError> {
         let (reply, result) = oneshot::channel();
         self.inner
             .commands
             .send(command(reply))
             .await
             .map_err(|_| StoreError::Closed)?;
+
         result.await.map_err(|_| StoreError::Closed)?
     }
 
@@ -252,27 +246,33 @@ impl Store {
         label: Option<String>,
         hint: String,
     ) -> Result<CredentialInfo, StoreError> {
-        self.credential_write(|reply| credentials::Command::Add {
-            provider,
-            label,
-            hint,
-            reply,
+        self.command(|reply| {
+            writer::Command::Credential(credentials::Command::Add {
+                provider,
+                label,
+                hint,
+                reply,
+            })
         })
         .await
     }
 
     /// Removes a credential's metadata, promoting another default if needed.
     pub async fn remove_credential(&self, id: CredentialId) -> Result<CredentialInfo, StoreError> {
-        self.credential_write(|reply| credentials::Command::Remove { id, reply })
-            .await
+        self.command(|reply| {
+            writer::Command::Credential(credentials::Command::Remove { id, reply })
+        })
+        .await
     }
 
     pub async fn set_default_credential(
         &self,
         id: CredentialId,
     ) -> Result<CredentialInfo, StoreError> {
-        self.credential_write(|reply| credentials::Command::SetDefault { id, reply })
-            .await
+        self.command(|reply| {
+            writer::Command::Credential(credentials::Command::SetDefault { id, reply })
+        })
+        .await
     }
 
     pub async fn list_credentials(&self) -> Result<Vec<CredentialInfo>, StoreError> {
@@ -285,45 +285,19 @@ impl Store {
 
     /// Adds (trusts) a project by canonical path. Adding one already there is a no-op.
     pub async fn add_project(&self, path: String) -> Result<ProjectInfo, StoreError> {
-        self.project_write(|reply| projects::Command::Add { path, reply })
+        self.command(|reply| writer::Command::Project(projects::Command::Add { path, reply }))
             .await
     }
 
     /// Removes (stops trusting) a project.
     pub async fn remove_project(&self, path: String) -> Result<ProjectInfo, StoreError> {
-        self.project_write(|reply| projects::Command::Remove { path, reply })
+        self.command(|reply| writer::Command::Project(projects::Command::Remove { path, reply }))
             .await
     }
 
     /// Trusted projects, by path.
     pub async fn list_projects(&self) -> Result<Vec<ProjectInfo>, StoreError> {
         self.read(projects::list).await
-    }
-
-    async fn project_write(
-        &self,
-        command: impl FnOnce(projects::Reply) -> projects::Command,
-    ) -> Result<ProjectInfo, StoreError> {
-        let (reply, result) = oneshot::channel();
-        self.inner
-            .commands
-            .send(writer::Command::Project(command(reply)))
-            .await
-            .map_err(|_| StoreError::Closed)?;
-        result.await.map_err(|_| StoreError::Closed)?
-    }
-
-    async fn credential_write(
-        &self,
-        command: impl FnOnce(credentials::Reply) -> credentials::Command,
-    ) -> Result<CredentialInfo, StoreError> {
-        let (reply, result) = oneshot::channel();
-        self.inner
-            .commands
-            .send(writer::Command::Credential(command(reply)))
-            .await
-            .map_err(|_| StoreError::Closed)?;
-        result.await.map_err(|_| StoreError::Closed)?
     }
 
     pub async fn session(&self, id: SessionId) -> Result<Option<SessionInfo>, StoreError> {
@@ -362,6 +336,7 @@ impl Store {
         if self.session(session).await?.is_none() {
             return Err(StoreError::NotFound(session));
         }
+
         Ok(Subscription::new(self.clone(), session, after, live))
     }
 

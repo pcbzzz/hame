@@ -91,6 +91,7 @@ pub(crate) fn configure_writer(conn: &Connection) -> Result<(), StoreError> {
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
+
     Ok(())
 }
 
@@ -98,6 +99,7 @@ pub(crate) fn configure_writer(conn: &Connection) -> Result<(), StoreError> {
 pub(crate) fn configure_reader(conn: &Connection) -> Result<(), StoreError> {
     conn.pragma_update(None, "query_only", "ON")?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
+
     Ok(())
 }
 
@@ -118,5 +120,6 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
         tx.commit()?;
         tracing::info!(version = target, "applied database migration");
     }
+
     Ok(())
 }

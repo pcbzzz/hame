@@ -71,10 +71,6 @@ impl Subscription {
         }
     }
 
-    pub fn session(&self) -> SessionId {
-        self.session
-    }
-
     /// The next item, or `None` once the store has shut down.
     pub async fn next(&mut self) -> Result<Option<Item>, StoreError> {
         loop {

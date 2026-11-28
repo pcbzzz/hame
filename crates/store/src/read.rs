@@ -50,6 +50,7 @@ impl Readers {
         if idle.len() < MAX_IDLE {
             idle.push(conn);
         }
+
         result
     }
 }
@@ -161,6 +162,7 @@ pub(crate) fn grants(
             });
         }
     }
+
     Ok(out)
 }
 
@@ -270,5 +272,6 @@ pub(crate) fn events_after(
             event,
         });
     }
+
     Ok(records)
 }
