@@ -148,7 +148,7 @@ impl Store {
         let writer_events = events.clone();
         std::thread::Builder::new()
             .name("harness-store-writer".into())
-            .spawn(move || writer::run(conn, receiver, writer_events))
+            .spawn(move || writer::Writer::new(conn, writer_events).run(receiver))
             .expect("the writer thread can start");
 
         Ok(Self {

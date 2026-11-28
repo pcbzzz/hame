@@ -5,6 +5,7 @@ use harness_proto::control::config::ProjectInfo;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use tokio::sync::oneshot;
 
+use crate::writer::Writer;
 use crate::{StoreError, now_ms};
 
 pub(crate) type Reply = oneshot::Sender<Result<ProjectInfo, StoreError>>;
@@ -20,17 +21,6 @@ pub(crate) enum Command {
         path: String,
         reply: Reply,
     },
-}
-
-pub(crate) fn apply(conn: &mut Connection, command: Command) {
-    match command {
-        Command::Add { path, reply } => {
-            let _ = reply.send(add(conn, &path));
-        }
-        Command::Remove { path, reply } => {
-            let _ = reply.send(remove(conn, &path));
-        }
-    }
 }
 
 fn from_row(row: &Row<'_>) -> rusqlite::Result<ProjectInfo> {
@@ -50,25 +40,39 @@ fn load(conn: &Connection, path: &str) -> Result<Option<ProjectInfo>, StoreError
     .map_err(Into::into)
 }
 
-fn add(conn: &mut Connection, path: &str) -> Result<ProjectInfo, StoreError> {
-    let tx = conn.transaction()?;
-    tx.execute(
-        "INSERT OR IGNORE INTO projects (path, added_at) VALUES (?1, ?2)",
-        params![path, now_ms()],
-    )?;
-    let info = load(&tx, path)?.ok_or_else(|| StoreError::ProjectNotFound(path.to_string()))?;
-    tx.commit()?;
+impl Writer {
+    /// Applies one project command and sends its reply.
+    pub(crate) fn project(&mut self, command: Command) {
+        match command {
+            Command::Add { path, reply } => {
+                let _ = reply.send(self.add_project(&path));
+            }
+            Command::Remove { path, reply } => {
+                let _ = reply.send(self.remove_project(&path));
+            }
+        }
+    }
 
-    Ok(info)
-}
+    fn add_project(&mut self, path: &str) -> Result<ProjectInfo, StoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO projects (path, added_at) VALUES (?1, ?2)",
+            params![path, now_ms()],
+        )?;
+        let info = load(&tx, path)?.ok_or_else(|| StoreError::ProjectNotFound(path.to_string()))?;
+        tx.commit()?;
 
-fn remove(conn: &mut Connection, path: &str) -> Result<ProjectInfo, StoreError> {
-    let tx = conn.transaction()?;
-    let info = load(&tx, path)?.ok_or_else(|| StoreError::ProjectNotFound(path.to_string()))?;
-    tx.execute("DELETE FROM projects WHERE path = ?1", params![path])?;
-    tx.commit()?;
+        Ok(info)
+    }
 
-    Ok(info)
+    fn remove_project(&mut self, path: &str) -> Result<ProjectInfo, StoreError> {
+        let tx = self.conn.transaction()?;
+        let info = load(&tx, path)?.ok_or_else(|| StoreError::ProjectNotFound(path.to_string()))?;
+        tx.execute("DELETE FROM projects WHERE path = ?1", params![path])?;
+        tx.commit()?;
+
+        Ok(info)
+    }
 }
 
 pub(crate) fn list(conn: &Connection) -> Result<Vec<ProjectInfo>, StoreError> {

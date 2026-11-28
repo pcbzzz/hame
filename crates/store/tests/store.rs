@@ -80,7 +80,7 @@ fn projection(info: &SessionInfo) -> (Option<String>, String, bool, Seq) {
 }
 
 #[tokio::test]
-async fn create_append_and_list() {
+async fn sessions_list_newest_first_and_hide_archived_ones() {
     let (_dir, path) = temp_db();
     let store = Store::open(&path).unwrap();
 
@@ -151,7 +151,7 @@ async fn archiving_twice_appends_nothing() {
 }
 
 #[tokio::test]
-async fn invalid_appends_are_rejected() {
+async fn events_only_the_store_writes_are_refused() {
     let (_dir, path) = temp_db();
     let store = Store::open(&path).unwrap();
     let id = new_session(&store).await;
@@ -274,11 +274,15 @@ async fn data_persists_across_reopen_and_migrations_rerun_safely() {
 #[tokio::test]
 async fn a_newer_schema_is_refused() {
     let (_dir, path) = temp_db();
-    drop(Store::open(&path).unwrap());
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
-        .unwrap();
-    drop(conn);
+    {
+        let _store = Store::open(&path).unwrap();
+    }
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+    }
+
     assert!(matches!(
         Store::open(&path),
         Err(StoreError::NewerSchema { found, .. }) if found == SCHEMA_VERSION + 1
@@ -286,7 +290,7 @@ async fn a_newer_schema_is_refused() {
 }
 
 #[tokio::test]
-async fn subscribe_catches_up_then_goes_live() {
+async fn a_subscriber_gets_history_then_live_events() {
     let (_dir, path) = temp_db();
     let store = Store::open(&path).unwrap();
     let id = new_session(&store).await;
@@ -311,7 +315,7 @@ async fn subscribe_catches_up_then_goes_live() {
 }
 
 #[tokio::test]
-async fn subscriptions_ignore_other_sessions() {
+async fn a_subscriber_only_sees_its_own_session() {
     let (_dir, path) = temp_db();
     let store = Store::open(&path).unwrap();
     let a = new_session(&store).await;
@@ -330,7 +334,7 @@ async fn subscriptions_ignore_other_sessions() {
 /// The core guarantee: while events are being written, subscribers that start at any
 /// moment, from any cursor, see exactly the contiguous sequence with no gaps or duplicates.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn stress_subscribe_while_writing() {
+async fn a_subscriber_never_misses_or_repeats_an_event_while_writing() {
     const TOTAL: Seq = 3000;
     let (_dir, path) = temp_db();
     // A small page size makes catch-up span many queries, racing the writer more often.

@@ -3,7 +3,7 @@
 use harness_store::{Store, StoreError};
 
 #[tokio::test]
-async fn add_list_and_remove_projects() {
+async fn a_project_added_twice_keeps_its_first_record_until_removed() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("harness.db")).unwrap();
     assert!(store.list_projects().await.unwrap().is_empty());

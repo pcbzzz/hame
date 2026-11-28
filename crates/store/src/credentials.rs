@@ -3,10 +3,11 @@
 //! in the OS keychain or a private file).
 
 use harness_proto::control::credential::{CredentialId, CredentialInfo};
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+use crate::writer::Writer;
 use crate::{StoreError, now_ms};
 
 pub(crate) type Reply = oneshot::Sender<Result<CredentialInfo, StoreError>>;
@@ -27,26 +28,6 @@ pub(crate) enum Command {
         id: CredentialId,
         reply: Reply,
     },
-}
-
-/// Applies one command on the writer thread and sends its reply.
-pub(crate) fn apply(conn: &mut Connection, command: Command) {
-    match command {
-        Command::Add {
-            provider,
-            label,
-            hint,
-            reply,
-        } => {
-            let _ = reply.send(add(conn, &provider, label, &hint));
-        }
-        Command::Remove { id, reply } => {
-            let _ = reply.send(remove(conn, &id));
-        }
-        Command::SetDefault { id, reply } => {
-            let _ = reply.send(set_default(conn, &id));
-        }
-    }
 }
 
 const COLUMNS: &str = "id, provider, label, hint, created_at, is_default";
@@ -78,79 +59,95 @@ fn new_id(provider: &str) -> CredentialId {
     format!("{provider}-{}", &random[random.len() - 6..])
 }
 
-fn add(
-    conn: &mut Connection,
-    provider: &str,
-    label: Option<String>,
-    hint: &str,
-) -> Result<CredentialInfo, StoreError> {
-    let tx = conn.transaction()?;
-    let has_default: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM credentials WHERE provider = ?1 AND is_default = 1)",
-        params![provider],
-        |row| row.get(0),
-    )?;
-    // Ids are never reused; retry the (unlikely) collision with a past id.
-    let mut id = new_id(provider);
-    for _ in 0..8 {
-        let taken: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM credential_ids WHERE id = ?1)",
-            params![id],
+impl Writer {
+    /// Applies one credential command and sends its reply.
+    pub(crate) fn credential(&mut self, command: Command) {
+        match command {
+            Command::Add {
+                provider,
+                label,
+                hint,
+                reply,
+            } => {
+                let _ = reply.send(self.add_credential(&provider, label, &hint));
+            }
+            Command::Remove { id, reply } => {
+                let _ = reply.send(self.remove_credential(&id));
+            }
+            Command::SetDefault { id, reply } => {
+                let _ = reply.send(self.set_default_credential(&id));
+            }
+        }
+    }
+
+    fn add_credential(
+        &mut self,
+        provider: &str,
+        label: Option<String>,
+        hint: &str,
+    ) -> Result<CredentialInfo, StoreError> {
+        let tx = self.conn.transaction()?;
+        let has_default: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM credentials WHERE provider = ?1 AND is_default = 1)",
+            params![provider],
             |row| row.get(0),
         )?;
-        if !taken {
-            break;
+        // Ids are never reused; retry the (unlikely) collision with a past id.
+        let mut id = new_id(provider);
+        for _ in 0..8 {
+            let taken: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM credential_ids WHERE id = ?1)",
+                params![id],
+                |row| row.get(0),
+            )?;
+            if !taken {
+                break;
+            }
+            id = new_id(provider);
         }
-        id = new_id(provider);
+        tx.execute("INSERT INTO credential_ids (id) VALUES (?1)", params![id])?;
+        tx.execute(
+            "INSERT INTO credentials (id, provider, label, hint, created_at, is_default)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, provider, label, hint, now_ms(), !has_default],
+        )?;
+        let info = load(&tx, &id)?.ok_or_else(|| StoreError::CredentialNotFound(id.clone()))?;
+        tx.commit()?;
+
+        Ok(info)
     }
-    tx.execute("INSERT INTO credential_ids (id) VALUES (?1)", params![id])?;
-    tx.execute(
-        "INSERT INTO credentials (id, provider, label, hint, created_at, is_default)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![id, provider, label, hint, now_ms(), !has_default],
-    )?;
-    let info = load(&tx, &id)?.ok_or_else(|| StoreError::CredentialNotFound(id.clone()))?;
-    tx.commit()?;
 
-    Ok(info)
-}
+    /// Removes a credential. If it was the default, the provider's newest remaining
+    /// credential becomes the default. Returns the removed credential.
+    fn remove_credential(&mut self, id: &str) -> Result<CredentialInfo, StoreError> {
+        let tx = self.conn.transaction()?;
+        let info = load(&tx, id)?.ok_or_else(|| StoreError::CredentialNotFound(id.to_string()))?;
+        tx.execute("DELETE FROM credentials WHERE id = ?1", params![id])?;
+        if info.is_default {
+            tx.execute(
+                "UPDATE credentials SET is_default = 1 WHERE id = (
+                     SELECT id FROM credentials WHERE provider = ?1
+                     ORDER BY rowid DESC LIMIT 1)",
+                params![info.provider],
+            )?;
+        }
+        tx.commit()?;
 
-/// Removes a credential. If it was the default, the provider's newest remaining
-/// credential becomes the default. Returns the removed credential.
-fn remove(conn: &mut Connection, id: &str) -> Result<CredentialInfo, StoreError> {
-    let tx = conn.transaction()?;
-    let info = load(&tx, id)?.ok_or_else(|| StoreError::CredentialNotFound(id.to_string()))?;
-    tx.execute("DELETE FROM credentials WHERE id = ?1", params![id])?;
-    if info.is_default {
-        promote_newest(&tx, &info.provider)?;
+        Ok(info)
     }
-    tx.commit()?;
 
-    Ok(info)
-}
+    fn set_default_credential(&mut self, id: &str) -> Result<CredentialInfo, StoreError> {
+        let tx = self.conn.transaction()?;
+        let info = load(&tx, id)?.ok_or_else(|| StoreError::CredentialNotFound(id.to_string()))?;
+        tx.execute(
+            "UPDATE credentials SET is_default = (id = ?1) WHERE provider = ?2",
+            params![id, info.provider],
+        )?;
+        let info = load(&tx, id)?.ok_or_else(|| StoreError::CredentialNotFound(id.to_string()))?;
+        tx.commit()?;
 
-fn promote_newest(tx: &Transaction<'_>, provider: &str) -> Result<(), StoreError> {
-    tx.execute(
-        "UPDATE credentials SET is_default = 1 WHERE id = (
-             SELECT id FROM credentials WHERE provider = ?1
-             ORDER BY rowid DESC LIMIT 1)",
-        params![provider],
-    )?;
-
-    Ok(())
-}
-
-fn set_default(conn: &mut Connection, id: &str) -> Result<CredentialInfo, StoreError> {
-    let tx = conn.transaction()?;
-    let info = load(&tx, id)?.ok_or_else(|| StoreError::CredentialNotFound(id.to_string()))?;
-    tx.execute(
-        "UPDATE credentials SET is_default = (id = ?1) WHERE provider = ?2",
-        params![id, info.provider],
-    )?;
-    let info = load(&tx, id)?.ok_or_else(|| StoreError::CredentialNotFound(id.to_string()))?;
-    tx.commit()?;
-
-    Ok(info)
+        Ok(info)
+    }
 }
 
 /// Every credential, grouped by provider, newest first. "Newest" is insertion order

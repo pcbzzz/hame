@@ -80,6 +80,25 @@ const MIGRATIONS: &[&str] = &[
         UNIQUE (scope, key, rule)
     ) STRICT;
     ",
+    // 6: every session has a working folder. SQLite can't add NOT NULL to a column, so the
+    // table is rebuilt.
+    r"
+    CREATE TABLE sessions_new (
+        id          BLOB PRIMARY KEY,
+        title       TEXT,
+        working_dir TEXT    NOT NULL,
+        created_at  INTEGER NOT NULL,
+        archived_at INTEGER,
+        last_seq    INTEGER NOT NULL,
+        state       TEXT    NOT NULL DEFAULT 'idle'
+    ) STRICT;
+
+    INSERT INTO sessions_new (id, title, working_dir, created_at, archived_at, last_seq, state)
+        SELECT id, title, working_dir, created_at, archived_at, last_seq, state FROM sessions;
+
+    DROP TABLE sessions;
+    ALTER TABLE sessions_new RENAME TO sessions;
+    ",
 ];
 
 /// The schema version this build writes.
@@ -89,7 +108,6 @@ pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 pub(crate) fn configure_writer(conn: &Connection) -> Result<(), StoreError> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
-    conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
 
     Ok(())
@@ -104,6 +122,10 @@ pub(crate) fn configure_reader(conn: &Connection) -> Result<(), StoreError> {
 }
 
 /// Brings the database up to [`SCHEMA_VERSION`]. Safe to run on every start.
+///
+/// Foreign keys are off while migrations run, since rebuilding a table that others refer
+/// to (SQLite's way to change a column) would otherwise break them midway; afterwards
+/// every reference is checked.
 pub(crate) fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
     let current: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if current > SCHEMA_VERSION {
@@ -112,6 +134,8 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
             supported: SCHEMA_VERSION,
         });
     }
+
+    conn.pragma_update(None, "foreign_keys", "OFF")?;
     for (index, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
         let target = index as u32 + 1;
         let tx = conn.transaction()?;
@@ -120,6 +144,17 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
         tx.commit()?;
         tracing::info!(version = target, "applied database migration");
     }
+    let broken: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+        [],
+        |row| row.get(0),
+    )?;
+    if broken {
+        return Err(StoreError::Corrupt(
+            "a migration broke a reference between tables".into(),
+        ));
+    }
+    conn.pragma_update(None, "foreign_keys", "ON")?;
 
     Ok(())
 }

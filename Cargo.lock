@@ -1138,6 +1138,7 @@ version = "0.1.0"
 dependencies = [
  "harness-proto",
  "rusqlite",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",

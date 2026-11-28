@@ -9,6 +9,9 @@ use harness_proto::control::session::{
     SessionState,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{StoreError, schema};
@@ -70,43 +73,29 @@ pub(crate) fn session_from_row(row: &Row<'_>) -> rusqlite::Result<SessionInfo> {
         created_at: row.get(3)?,
         archived: archived_at.is_some(),
         last_seq: get_seq(row, 5)?,
-        state: state_from_str(&state).ok_or_else(|| text_error(6, "session state", &state))?,
+        state: SessionState::from_text(&state)
+            .ok_or_else(|| text_error(6, "session state", &state))?,
     })
 }
 
-pub(crate) fn state_str(state: SessionState) -> &'static str {
-    match state {
-        SessionState::Idle => "idle",
-        SessionState::Running => "running",
-        SessionState::WaitingForApproval => "waiting_for_approval",
-        SessionState::Error => "error",
+/// A field-less enum stored as its serde name (`waiting_for_approval`), the same name it
+/// has on the wire.
+pub(crate) trait Text: Serialize + DeserializeOwned {
+    fn as_text(&self) -> String {
+        match serde_json::to_value(self) {
+            Ok(Value::String(text)) => text,
+            _ => unreachable!("stored enums serialize to their name"),
+        }
+    }
+
+    fn from_text(text: &str) -> Option<Self> {
+        serde_json::from_value(Value::String(text.to_string())).ok()
     }
 }
 
-fn state_from_str(s: &str) -> Option<SessionState> {
-    Some(match s {
-        "idle" => SessionState::Idle,
-        "running" => SessionState::Running,
-        "waiting_for_approval" => SessionState::WaitingForApproval,
-        "error" => SessionState::Error,
-        _ => return None,
-    })
-}
-
-pub(crate) fn mode_str(mode: InputMode) -> &'static str {
-    match mode {
-        InputMode::Queue => "queue",
-        InputMode::Steer => "steer",
-    }
-}
-
-fn mode_from_str(s: &str) -> Option<InputMode> {
-    Some(match s {
-        "queue" => InputMode::Queue,
-        "steer" => InputMode::Steer,
-        _ => return None,
-    })
-}
+impl Text for SessionState {}
+impl Text for InputMode {}
+impl Text for GrantScope {}
 
 fn text_error(column: usize, what: &str, value: &str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
@@ -122,48 +111,37 @@ pub(crate) fn inbox_item_from_row(row: &Row<'_>) -> rusqlite::Result<InboxItem> 
     Ok(InboxItem {
         id: uuid_from(&id, 0)?,
         text: row.get(1)?,
-        mode: mode_from_str(&mode).ok_or_else(|| text_error(2, "input mode", &mode))?,
+        mode: InputMode::from_text(&mode).ok_or_else(|| text_error(2, "input mode", &mode))?,
     })
 }
 
 /// Grants that apply: those for this session, and for any of `folders` (the project and
-/// workspace), as `(scope, key, rule)`.
+/// workspace).
 pub(crate) fn grants(
     conn: &Connection,
     session: SessionId,
     folders: &[String],
 ) -> Result<Vec<Grant>, StoreError> {
-    let mut stmt = conn.prepare_cached("SELECT scope, key, rule FROM grants ORDER BY id")?;
-    let rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-        ))
-    })?;
+    let placeholders = vec!["?"; folders.len()].join(", ");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT scope, key, rule FROM grants
+         WHERE (scope = 'session' AND key = ?1)
+            OR (scope IN ('project', 'workspace') AND key IN ({placeholders}))
+         ORDER BY id"
+    ))?;
     let session = session.to_string();
-    let mut out = Vec::new();
-    for row in rows {
-        let (scope, key, rule) = row?;
-        let applies = match scope.as_str() {
-            "session" => key == session,
-            "project" | "workspace" => folders.contains(&key),
-            _ => false,
-        };
-        if applies {
-            out.push(Grant {
-                scope: match scope.as_str() {
-                    "session" => GrantScope::Session,
-                    "project" => GrantScope::Project,
-                    _ => GrantScope::Workspace,
-                },
-                key,
-                rule,
-            });
-        }
-    }
+    let params = std::iter::once(&session).chain(folders);
+    let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
+        let scope: String = row.get(0)?;
+        Ok(Grant {
+            scope: GrantScope::from_text(&scope)
+                .ok_or_else(|| text_error(0, "grant scope", &scope))?,
+            key: row.get(1)?,
+            rule: row.get(2)?,
+        })
+    })?;
 
-    Ok(out)
+    rows.collect::<Result<_, _>>().map_err(Into::into)
 }
 
 /// A stored "don't ask again" grant.
@@ -173,14 +151,6 @@ pub struct Grant {
     /// The session id, or the project or workspace folder.
     pub key: String,
     pub rule: String,
-}
-
-pub(crate) fn scope_str(scope: GrantScope) -> &'static str {
-    match scope {
-        GrantScope::Session => "session",
-        GrantScope::Project => "project",
-        GrantScope::Workspace => "workspace",
-    }
 }
 
 /// The messages waiting in a session's inbox, oldest first.

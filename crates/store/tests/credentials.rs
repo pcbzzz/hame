@@ -71,7 +71,7 @@ async fn removing_the_default_promotes_the_newest_remaining() {
 }
 
 #[tokio::test]
-async fn unknown_ids_are_errors() {
+async fn unknown_credential_ids_are_not_found() {
     let (_dir, store) = store();
     assert!(matches!(
         store.remove_credential("anthropic-000000".into()).await,
