@@ -7,9 +7,10 @@ use rusqlite::{OptionalExtension, Row, params};
 use uuid::Uuid;
 
 use crate::StoreError;
+use crate::db::sql::FromRow;
 use crate::store::Tx;
 
-/// The `credentials` columns [`credential`] reads.
+/// The `credentials` columns [`CredentialInfo::from_row`] reads.
 const COLUMNS: &str = "id, provider, label, hint, created_at, is_default";
 
 /// Provider credentials' metadata.
@@ -23,7 +24,7 @@ impl Credentials<'_> {
         let mut stmt = self.0.conn.prepare_cached(&format!(
             "SELECT {COLUMNS} FROM credentials ORDER BY provider, rowid DESC"
         ))?;
-        let rows = stmt.query_map([], credential)?;
+        let rows = stmt.query_map([], CredentialInfo::from_row)?;
 
         rows.collect::<Result<_, _>>().map_err(Into::into)
     }
@@ -32,7 +33,7 @@ impl Credentials<'_> {
         self.0
             .conn
             .prepare_cached(&format!("SELECT {COLUMNS} FROM credentials WHERE id = ?1"))?
-            .query_row([id], credential)
+            .query_row([id], CredentialInfo::from_row)
             .optional()
             .map_err(Into::into)
     }
@@ -45,52 +46,62 @@ impl Credentials<'_> {
         label: Option<String>,
         hint: &str,
     ) -> Result<CredentialInfo, StoreError> {
-        let conn = self.0.conn;
-        let has_default: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM credentials WHERE provider = ?1 AND is_default)",
-            [provider],
-            |row| row.get(0),
-        )?;
         let id = self.new_id(provider)?;
-        conn.execute(
-            "INSERT INTO credentials (id, provider, label, hint, created_at, is_default)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, provider, label, hint, self.0.now, !has_default],
-        )?;
 
-        self.existing(&id)
+        self.0
+            .conn
+            .query_row(
+                &format!(
+                    "INSERT INTO credentials (id, provider, label, hint, created_at, is_default)
+                     VALUES (?1, ?2, ?3, ?4, ?5, NOT EXISTS(
+                         SELECT 1 FROM credentials WHERE provider = ?2 AND is_default))
+                     RETURNING {COLUMNS}"
+                ),
+                params![id, provider, label, hint, self.0.now],
+                CredentialInfo::from_row,
+            )
+            .map_err(Into::into)
     }
 
     /// Removes a credential. If it was the default, the provider's newest remaining
     /// credential becomes the default. Returns the removed credential.
     pub fn remove(&self, id: &str) -> Result<CredentialInfo, StoreError> {
         let conn = self.0.conn;
-        let info = self.existing(id)?;
-        conn.execute("DELETE FROM credentials WHERE id = ?1", [id])?;
-        if info.is_default {
+        let removed = conn
+            .query_row(
+                &format!("DELETE FROM credentials WHERE id = ?1 RETURNING {COLUMNS}"),
+                [id],
+                CredentialInfo::from_row,
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::CredentialNotFound(id.to_string()))?;
+
+        if removed.is_default {
             conn.execute(
                 "UPDATE credentials SET is_default = 1 WHERE id = (
                      SELECT id FROM credentials WHERE provider = ?1
                      ORDER BY rowid DESC LIMIT 1)",
-                [&info.provider],
+                [&removed.provider],
             )?;
         }
 
-        Ok(info)
+        Ok(removed)
     }
 
+    /// Makes a credential its provider's default, and the provider's others not.
     pub fn set_default(&self, id: &str) -> Result<CredentialInfo, StoreError> {
-        let info = self.existing(id)?;
-        self.0.conn.execute(
-            "UPDATE credentials SET is_default = (id = ?1) WHERE provider = ?2",
-            params![id, info.provider],
-        )?;
+        let mut stmt = self.0.conn.prepare_cached(&format!(
+            "UPDATE credentials SET is_default = (id = ?1)
+             WHERE provider = (SELECT provider FROM credentials WHERE id = ?1)
+             RETURNING {COLUMNS}"
+        ))?;
+        let updated = stmt
+            .query_map([id], CredentialInfo::from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
 
-        self.existing(id)
-    }
-
-    fn existing(&self, id: &str) -> Result<CredentialInfo, StoreError> {
-        self.get(id)?
+        updated
+            .into_iter()
+            .find(|credential| credential.id == id)
             .ok_or_else(|| StoreError::CredentialNotFound(id.to_string()))
     }
 
@@ -110,13 +121,15 @@ impl Credentials<'_> {
     }
 }
 
-fn credential(row: &Row<'_>) -> rusqlite::Result<CredentialInfo> {
-    Ok(CredentialInfo {
-        id: row.get("id")?,
-        provider: row.get("provider")?,
-        label: row.get("label")?,
-        hint: row.get("hint")?,
-        created_at: row.get("created_at")?,
-        is_default: row.get("is_default")?,
-    })
+impl FromRow for CredentialInfo {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(CredentialInfo {
+            id: row.get("id")?,
+            provider: row.get("provider")?,
+            label: row.get("label")?,
+            hint: row.get("hint")?,
+            created_at: row.get("created_at")?,
+            is_default: row.get("is_default")?,
+        })
+    }
 }

@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension, Row, params};
 
 use super::Written;
 use crate::StoreError;
-use crate::db::named::Named;
+use crate::db::sql::{FromRow, Named};
 use crate::store::Tx;
 
 /// Sessions' inboxes.
@@ -20,7 +20,7 @@ impl Inbox<'_> {
         let mut stmt = self.0.conn.prepare_cached(
             "SELECT id, text, mode FROM inbox WHERE session = ?1 ORDER BY position",
         )?;
-        let rows = stmt.query_map([session], item)?;
+        let rows = stmt.query_map([session], InboxItem::from_row)?;
 
         rows.collect::<Result<_, _>>().map_err(Into::into)
     }
@@ -89,16 +89,18 @@ impl Inbox<'_> {
         self.0
             .conn
             .prepare_cached("SELECT id, text, mode FROM inbox WHERE id = ?1 AND session = ?2")?
-            .query_row([id, session], item)
+            .query_row([id, session], InboxItem::from_row)
             .optional()?
             .ok_or(StoreError::InputNotWaiting(id))
     }
 }
 
-fn item(row: &Row<'_>) -> rusqlite::Result<InboxItem> {
-    Ok(InboxItem {
-        id: row.get("id")?,
-        text: row.get("text")?,
-        mode: row.get::<_, Named<InputMode>>("mode")?.0,
-    })
+impl FromRow for InboxItem {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(InboxItem {
+            id: row.get("id")?,
+            text: row.get("text")?,
+            mode: row.get::<_, Named<InputMode>>("mode")?.0,
+        })
+    }
 }

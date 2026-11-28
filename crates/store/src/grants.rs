@@ -5,7 +5,7 @@ use hame_proto::control::session::{GrantScope, SessionId};
 use rusqlite::{Row, params, params_from_iter};
 
 use crate::StoreError;
-use crate::db::named::Named;
+use crate::db::sql::{FromRow, Named};
 use crate::store::Tx;
 
 /// A stored "don't ask again" grant.
@@ -17,7 +17,7 @@ pub struct Grant {
     pub rule: String,
 }
 
-impl Grant {
+impl FromRow for Grant {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Grant {
             scope: row.get::<_, Named<GrantScope>>("scope")?.0,

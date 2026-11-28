@@ -1,9 +1,16 @@
-//! Enums stored by name, a conversion rusqlite doesn't have.
+//! Conversions rusqlite doesn't have: rows into types, and enums stored by name.
 
+use rusqlite::Row;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+
+/// A type read from a query row. Columns are read by name, so a query lacking one fails
+/// rather than misreading another.
+pub(crate) trait FromRow: Sized {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self>;
+}
 
 /// A field-less enum stored as its serde name (`waiting_for_approval`), the same name it
 /// has on the wire.

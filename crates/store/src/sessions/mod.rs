@@ -13,7 +13,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use uuid::Uuid;
 
 use crate::StoreError;
-use crate::db::named::Named;
+use crate::db::sql::{FromRow, Named};
 use crate::store::Tx;
 
 /// The session after a write, and the event that was appended (if any).
@@ -23,7 +23,7 @@ pub struct Written {
     pub record: Option<Arc<EventRecord>>,
 }
 
-/// The `sessions` columns [`session`] reads.
+/// The `sessions` columns [`SessionInfo::from_row`] reads.
 const COLUMNS: &str = "id, title, working_dir, created_at, archived_at, last_seq, state";
 
 /// Sessions and their event logs.
@@ -35,7 +35,7 @@ impl Sessions<'_> {
         self.0
             .conn
             .prepare_cached(&format!("SELECT {COLUMNS} FROM sessions WHERE id = ?1"))?
-            .query_row([id], session)
+            .query_row([id], SessionInfo::from_row)
             .optional()
             .map_err(Into::into)
     }
@@ -47,7 +47,7 @@ impl Sessions<'_> {
              WHERE ?1 OR archived_at IS NULL
              ORDER BY created_at DESC, id DESC"
         ))?;
-        let rows = stmt.query_map([include_archived], session)?;
+        let rows = stmt.query_map([include_archived], SessionInfo::from_row)?;
 
         rows.collect::<Result<_, _>>().map_err(Into::into)
     }
@@ -91,17 +91,17 @@ impl Sessions<'_> {
         title: Option<String>,
         working_dir: String,
     ) -> Result<Written, StoreError> {
-        let id = Uuid::now_v7();
-        self.0.conn.execute(
-            "INSERT INTO sessions (id, title, working_dir, created_at, archived_at, last_seq)
-             VALUES (?1, ?2, ?3, ?4, NULL, 0)",
-            params![id, title, working_dir, self.0.now],
+        let session = self.0.conn.query_row(
+            &format!(
+                "INSERT INTO sessions (id, title, working_dir, created_at, archived_at, last_seq)
+                 VALUES (?1, ?2, ?3, ?4, NULL, 0)
+                 RETURNING {COLUMNS}"
+            ),
+            params![Uuid::now_v7(), title, working_dir, self.0.now],
+            SessionInfo::from_row,
         )?;
 
-        self.commit(
-            self.existing(id)?,
-            SessionEvent::Created { title, working_dir },
-        )
+        self.commit(session, SessionEvent::Created { title, working_dir })
     }
 
     /// Appends an event to a session. Returns the session as it is afterwards; the record
@@ -169,14 +169,15 @@ impl Sessions<'_> {
                 payload.to_string()
             ],
         )?;
-        self.0.conn.execute(
-            "UPDATE sessions SET last_seq = ?2 WHERE id = ?1",
+        let session = self.0.conn.query_row(
+            &format!("UPDATE sessions SET last_seq = ?2 WHERE id = ?1 RETURNING {COLUMNS}"),
             params![id, seq],
+            SessionInfo::from_row,
         )?;
         self.0.broadcast(Arc::clone(&record));
 
         Ok(Written {
-            session: self.existing(id)?,
+            session,
             record: Some(record),
         })
     }
@@ -244,14 +245,16 @@ impl Sessions<'_> {
     }
 }
 
-fn session(row: &Row<'_>) -> rusqlite::Result<SessionInfo> {
-    Ok(SessionInfo {
-        id: row.get("id")?,
-        title: row.get("title")?,
-        working_dir: row.get("working_dir")?,
-        created_at: row.get("created_at")?,
-        archived: row.get::<_, Option<i64>>("archived_at")?.is_some(),
-        last_seq: row.get("last_seq")?,
-        state: row.get::<_, Named<SessionState>>("state")?.0,
-    })
+impl FromRow for SessionInfo {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(SessionInfo {
+            id: row.get("id")?,
+            title: row.get("title")?,
+            working_dir: row.get("working_dir")?,
+            created_at: row.get("created_at")?,
+            archived: row.get::<_, Option<i64>>("archived_at")?.is_some(),
+            last_seq: row.get("last_seq")?,
+            state: row.get::<_, Named<SessionState>>("state")?.0,
+        })
+    }
 }
