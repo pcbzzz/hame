@@ -6,9 +6,6 @@ use interprocess::local_socket::{
     ListenerOptions, Name,
     tokio::{Listener, Stream, prelude::*},
 };
-use tracing::warn;
-
-use crate::fs::PrivatePath;
 
 /// Longest socket path the OS accepts (`sun_path` minus the trailing NUL).
 pub const MAX_PATH_LEN: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
@@ -90,8 +87,11 @@ impl SocketPath {
             .create_tokio()
             .map_err(io(format!("binding {}", path.display())))?;
         #[cfg(unix)]
-        path.make_private()
-            .map_err(io(format!("restricting {}", path.display())))?;
+        {
+            use crate::fs::PrivatePath;
+            path.make_private()
+                .map_err(io(format!("restricting {}", path.display())))?;
+        }
 
         Ok(listener)
     }
@@ -135,8 +135,11 @@ pub trait PeerCheck {
     fn peer_is(&self, owner: Option<u32>) -> bool;
 }
 
+#[cfg(unix)]
 impl PeerCheck for Stream {
     fn peer_is(&self, owner: Option<u32>) -> bool {
+        use tracing::warn;
+
         let Some(owner) = owner else {
             return true;
         };
@@ -155,6 +158,14 @@ impl PeerCheck for Stream {
                 false
             }
         }
+    }
+}
+
+/// Elsewhere there's no owner uid to compare, so every peer is let through.
+#[cfg(not(unix))]
+impl PeerCheck for Stream {
+    fn peer_is(&self, _owner: Option<u32>) -> bool {
+        true
     }
 }
 
