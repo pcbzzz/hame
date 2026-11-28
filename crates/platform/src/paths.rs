@@ -4,7 +4,7 @@
 //! Resolution is pure: callers pass an environment lookup, so tests don't touch the real
 //! environment.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const APP: &str = "harness";
 
@@ -190,27 +190,6 @@ impl Paths {
     }
 }
 
-/// The Windows named pipe name for a socket path. Pipes live in their own namespace, so the
-/// name is derived with a fixed hash (FNV-1a): daemon and client must compute the same name
-/// even when built by different compiler versions.
-pub fn pipe_name_for(socket: &Path) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in socket.as_os_str().as_encoded_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-
-    format!("harness-{hash:016x}")
-}
-
-/// Longest socket path the OS accepts (`sun_path` minus the trailing NUL).
-pub const MAX_SOCKET_PATH_LEN: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
-
-/// Whether `path` fits in a Unix socket address.
-pub fn socket_path_fits(path: &Path) -> bool {
-    path.as_os_str().len() <= MAX_SOCKET_PATH_LEN
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,24 +269,6 @@ mod tests {
             p.socket(),
             PathBuf::from("/Users/u/.local/state/harness/run/daemon.sock")
         );
-    }
-
-    #[test]
-    fn the_pipe_name_never_changes_between_builds() {
-        let a = resolve(&[("HARNESS_HOME", "/h")]).unwrap();
-        let b = resolve(&[("HARNESS_HOME", "/other")]).unwrap();
-        let name = |paths: &Paths| pipe_name_for(&paths.socket());
-
-        assert_ne!(name(&a), name(&b));
-        // Pinned value: changing the hash would break daemons and clients of other versions.
-        assert_eq!(name(&a), "harness-34864db335cdabb1");
-    }
-
-    #[test]
-    fn a_socket_path_too_long_for_the_os_is_caught() {
-        assert!(socket_path_fits(Path::new("/tmp/h/run/daemon.sock")));
-        let long = format!("/{}", "x".repeat(MAX_SOCKET_PATH_LEN));
-        assert!(!socket_path_fits(Path::new(&long)));
     }
 
     #[test]

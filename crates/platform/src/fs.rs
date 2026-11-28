@@ -11,6 +11,7 @@ pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
+
     Ok(())
 }
 
@@ -23,6 +24,7 @@ pub fn make_private_file(path: &Path) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     let _ = path;
+
     Ok(())
 }
 
@@ -38,13 +40,15 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     let mut file = options.open(path)?;
     file.write_all(bytes)?;
+
     file.sync_all()
 }
 
 /// Replaces `path` atomically: write a temporary file next to it, then rename.
 pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
+    let tmp = path.with_added_extension("tmp");
     write_private(&tmp, bytes)?;
+
     std::fs::rename(&tmp, path)
 }
 

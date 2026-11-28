@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use harness_platform::lock::{LockError, SingletonLock};
-use harness_platform::paths::{self, Paths};
+use harness_platform::paths::Paths;
 use harness_platform::{fs, socket};
 use harness_store::{Store, StoreError};
 use interprocess::local_socket::tokio::prelude::*;
@@ -30,7 +30,7 @@ use tracing::{info, warn};
 pub enum RunError {
     #[error("a daemon is already running{}", pid.map(|p| format!(" (pid {p})")).unwrap_or_default())]
     AlreadyRunning { pid: Option<u32> },
-    #[error("socket path {0} is too long for this OS (max {max} bytes); set HARNESS_HOME to a shorter folder", max = paths::MAX_SOCKET_PATH_LEN)]
+    #[error("socket path {0} is too long for this OS (max {max} bytes); set HARNESS_HOME to a shorter folder", max = harness_platform::socket::MAX_PATH_LEN)]
     SocketPathTooLong(PathBuf),
     #[error("opening the session store: {0}")]
     Store(#[from] StoreError),
@@ -56,7 +56,7 @@ impl From<LockError> for RunError {
         match e {
             LockError::Held { pid } => RunError::AlreadyRunning { pid },
             LockError::Io { path, source } => RunError::Io {
-                context: format!("locking {path}"),
+                context: format!("locking {}", path.display()),
                 source,
             },
         }
@@ -90,7 +90,7 @@ pub async fn run(paths: Paths, stop: impl Future<Output = ()>) -> Result<(), Run
     fs::create_private_dir(&paths.runtime)
         .map_err(io_err(format!("creating {}", paths.runtime.display())))?;
     let socket_path = paths.socket();
-    if !paths::socket_path_fits(&socket_path) {
+    if !harness_platform::socket::path_fits(&socket_path) {
         return Err(RunError::SocketPathTooLong(socket_path));
     }
     let _lock = SingletonLock::acquire(&paths.lock())?;

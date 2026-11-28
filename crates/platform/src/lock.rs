@@ -3,16 +3,16 @@
 
 use std::fs::{File, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LockError {
     /// Another process holds the lock; `pid` is what it wrote into the file, if readable.
     #[error("already running{}", pid.map(|p| format!(" (pid {p})")).unwrap_or_default())]
     Held { pid: Option<u32> },
-    #[error("lock file {path}: {source}")]
+    #[error("lock file {}: {source}", path.display())]
     Io {
-        path: String,
+        path: PathBuf,
         #[source]
         source: std::io::Error,
     },
@@ -27,7 +27,7 @@ impl SingletonLock {
     /// Takes the lock and records this process's pid in it, or reports who holds it.
     pub fn acquire(path: &Path) -> Result<Self, LockError> {
         let io = |source| LockError::Io {
-            path: path.display().to_string(),
+            path: path.to_path_buf(),
             source,
         };
         let mut file = File::options()
@@ -53,6 +53,7 @@ impl SingletonLock {
         file.seek(SeekFrom::Start(0)).map_err(io)?;
         write!(file, "{}", std::process::id()).map_err(io)?;
         file.flush().map_err(io)?;
+
         Ok(Self { file })
     }
 }

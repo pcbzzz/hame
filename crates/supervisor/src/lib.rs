@@ -69,7 +69,7 @@ pub async fn run(
     let _lock = SingletonLock::acquire(&paths.supervisor_lock()).map_err(|e| match e {
         LockError::Held { pid } => SupervisorError::AlreadyRunning { pid },
         LockError::Io { path, source } => SupervisorError::Io {
-            context: format!("locking {path}"),
+            context: format!("locking {}", path.display()),
             source,
         },
     })?;

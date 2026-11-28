@@ -2,18 +2,20 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::paths;
 use interprocess::local_socket::{
     ListenerOptions, Name,
     tokio::{Listener, Stream, prelude::*},
 };
 use tracing::warn;
 
+/// Longest socket path the OS accepts (`sun_path` minus the trailing NUL).
+pub const MAX_PATH_LEN: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
+
 #[derive(Debug, thiserror::Error)]
 pub enum BindError {
     #[error(
         "socket path {0} is too long for this OS (max {max} bytes); set HARNESS_HOME to a shorter folder",
-        max = paths::MAX_SOCKET_PATH_LEN
+        max = MAX_PATH_LEN
     )]
     PathTooLong(PathBuf),
     #[error("{context}: {source}")]
@@ -24,9 +26,27 @@ pub enum BindError {
     },
 }
 
+/// Whether `path` fits in a Unix socket address.
+pub fn path_fits(path: &Path) -> bool {
+    path.as_os_str().len() <= MAX_PATH_LEN
+}
+
+/// The Windows named pipe name for a socket path. Pipes live in their own namespace, so the
+/// name is derived with a fixed hash (FNV-1a): daemon and client must compute the same name
+/// even when built by different compiler versions.
+pub fn pipe_name(path: &Path) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in path.as_os_str().as_encoded_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+
+    format!("harness-{hash:016x}")
+}
+
 /// The socket name for a socket path: the file itself on Unix, a derived pipe name on
 /// Windows.
-pub fn name(path: &Path) -> std::io::Result<Name<'static>> {
+fn name(path: &Path) -> std::io::Result<Name<'static>> {
     #[cfg(unix)]
     {
         use interprocess::local_socket::GenericFilePath;
@@ -35,7 +55,7 @@ pub fn name(path: &Path) -> std::io::Result<Name<'static>> {
     #[cfg(windows)]
     {
         use interprocess::local_socket::GenericNamespaced;
-        paths::pipe_name_for(path)
+        pipe_name(path)
             .to_ns_name::<GenericNamespaced>()
             .map(|n| n.into_owned())
     }
@@ -45,7 +65,7 @@ pub fn name(path: &Path) -> std::io::Result<Name<'static>> {
 /// file already there belongs to a process that died, and is removed. The socket is made
 /// private to the user, and removed again when the listener is dropped.
 pub fn bind(path: &Path) -> Result<Listener, BindError> {
-    if !paths::socket_path_fits(path) {
+    if !path_fits(path) {
         return Err(BindError::PathTooLong(path.to_path_buf()));
     }
     let io = |context: String| move |source| BindError::Io { context, source };
@@ -61,6 +81,7 @@ pub fn bind(path: &Path) -> Result<Listener, BindError> {
         .map_err(io(format!("binding {}", path.display())))?;
     #[cfg(unix)]
     crate::fs::make_private_file(path).map_err(io(format!("restricting {}", path.display())))?;
+
     Ok(listener)
 }
 
@@ -95,5 +116,27 @@ pub fn peer_allowed(stream: &Stream, owner: Option<u32>) -> bool {
             warn!(error = %e, "could not read peer credentials; refusing connection");
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pipe_name_never_changes_between_builds() {
+        let name = pipe_name(Path::new("/h/run/daemon.sock"));
+
+        assert_ne!(name, pipe_name(Path::new("/other/run/daemon.sock")));
+        // Pinned value: changing the hash would break daemons and clients of other versions.
+        assert_eq!(name, "harness-34864db335cdabb1");
+    }
+
+    #[test]
+    fn a_socket_path_too_long_for_the_os_is_caught() {
+        let long = format!("/{}", "x".repeat(MAX_PATH_LEN));
+
+        assert!(path_fits(Path::new("/tmp/h/run/daemon.sock")));
+        assert!(!path_fits(Path::new(&long)));
     }
 }
