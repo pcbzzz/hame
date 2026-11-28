@@ -338,7 +338,6 @@ impl SessionEvent {
         }
         let mut object = match payload {
             Value::Object(map) => map,
-            Value::Null => serde_json::Map::new(),
             other => {
                 return Err(EventDecodeError::Invalid {
                     kind: kind.to_string(),
@@ -430,7 +429,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn encode_decode_round_trip() {
+    fn every_event_reads_back_as_written() {
         for event in [
             SessionEvent::Created {
                 title: Some("t".into()),
@@ -511,17 +510,7 @@ mod tests {
     }
 
     #[test]
-    fn unit_events_store_an_empty_payload() {
-        let (_, _, payload) = SessionEvent::Archived.encode().unwrap();
-        assert_eq!(payload, json!({}));
-        assert_eq!(
-            SessionEvent::decode("session.archived", 1, Value::Null).unwrap(),
-            SessionEvent::Archived
-        );
-    }
-
-    #[test]
-    fn old_versions_are_upgraded_on_read() {
+    fn an_old_stored_event_is_upgraded_on_read() {
         // A pretend history: `session.renamed` v0 called the field `name`.
         fn rename_name_to_title(mut v: Value) -> Result<Value, String> {
             let obj = v.as_object_mut().ok_or("not an object")?;
@@ -548,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn newer_or_unknown_stored_events_are_errors() {
+    fn a_stored_event_this_build_cant_read_is_an_error_not_a_guess() {
         assert!(matches!(
             SessionEvent::decode("session.renamed", 7, json!({})),
             Err(EventDecodeError::TooNew { .. })
@@ -560,7 +549,7 @@ mod tests {
     }
 
     #[test]
-    fn clients_decode_unknown_types_and_items_as_unknown() {
+    fn an_old_client_reads_a_newer_daemons_events_as_unknown() {
         let record = json!({"session": Uuid::nil(), "seq": 1, "id": Uuid::nil(), "ts": 0,
                             "event": {"type": "tool.called", "name": "Bash"}});
         let parsed: EventRecord = serde_json::from_value(record).unwrap();
@@ -571,18 +560,9 @@ mod tests {
         assert_eq!(item, SubscriptionItem::Unknown);
     }
 
+    /// Clients of other versions read these.
     #[test]
-    fn live_item_wire_shapes() {
-        assert_eq!(
-            serde_json::to_value(SubscriptionItem::Delta {
-                response: 7,
-                index: 1,
-                text: "he".into(),
-                delta_seq: 3,
-            })
-            .unwrap(),
-            json!({"item": "delta", "response": 7, "index": 1, "text": "he", "delta_seq": 3})
-        );
+    fn subscription_items_keep_their_wire_shape() {
         let snapshot = SubscriptionItem::Snapshot {
             response: 7,
             blocks: vec![LiveBlock {
@@ -596,18 +576,25 @@ mod tests {
                 delta_seq: 2,
             }],
         };
+        let delta = SubscriptionItem::Delta {
+            response: 7,
+            index: 1,
+            text: "he".into(),
+            delta_seq: 3,
+        };
+
+        assert_eq!(
+            serde_json::to_value(SubscriptionItem::CaughtUp { seq: 4 }).unwrap(),
+            json!({"item": "caught_up", "seq": 4})
+        );
+        assert_eq!(
+            serde_json::to_value(delta).unwrap(),
+            json!({"item": "delta", "response": 7, "index": 1, "text": "he", "delta_seq": 3})
+        );
         let text = serde_json::to_string(&snapshot).unwrap();
         assert_eq!(
             serde_json::from_str::<SubscriptionItem>(&text).unwrap(),
             snapshot
-        );
-    }
-
-    #[test]
-    fn subscription_item_wire_shape() {
-        assert_eq!(
-            serde_json::to_value(SubscriptionItem::CaughtUp { seq: 4 }).unwrap(),
-            json!({"item": "caught_up", "seq": 4})
         );
     }
 }

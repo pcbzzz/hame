@@ -56,7 +56,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn secrets_are_redacted_and_hinted() {
+    fn a_secret_never_shows_in_debug_output() {
         let secret = Secret::new("sk-ant-api03-abcdWXYZ");
         assert_eq!(format!("{secret:?}"), "Secret(<redacted>)");
         assert_eq!(secret.hint(), "WXYZ");

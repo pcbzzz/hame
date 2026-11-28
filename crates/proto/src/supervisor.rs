@@ -164,7 +164,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn wire_shapes() {
+    fn supervisor_messages_keep_their_wire_shape() {
         let spawn = Request::Spawn {
             req: 1,
             spec: SpawnSpec {
@@ -200,7 +200,7 @@ mod tests {
     }
 
     #[test]
-    fn process_ids_are_folder_safe() {
+    fn a_process_id_that_could_escape_its_folder_is_refused() {
         let spec = |id: &str| SpawnSpec {
             id: id.into(),
             argv: vec!["true".into()],

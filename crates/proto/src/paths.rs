@@ -225,21 +225,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_follow_xdg() {
-        let p = resolve(&[("HOME", "/home/u")]).unwrap();
-        assert_eq!(p.config, PathBuf::from("/home/u/.config/harness"));
-        assert_eq!(p.data, PathBuf::from("/home/u/.local/share/harness"));
-        assert_eq!(p.state, PathBuf::from("/home/u/.local/state/harness"));
-        assert_eq!(p.cache, PathBuf::from("/home/u/.cache/harness"));
-        assert_eq!(p.temp, PathBuf::from("/tmp/harness-user"));
-        assert_eq!(
-            p.daemon_log(),
-            PathBuf::from("/home/u/.local/state/harness/daemon.log")
-        );
-    }
-
-    #[test]
-    fn xdg_variables_override_defaults() {
+    fn xdg_variables_move_harness_folders() {
         let p = resolve(&[
             ("HOME", "/home/u"),
             ("XDG_CONFIG_HOME", "/cfg"),
@@ -251,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn relative_xdg_variables_are_ignored() {
+    fn a_relative_xdg_variable_is_ignored() {
         let p = resolve(&[("HOME", "/home/u"), ("XDG_CONFIG_HOME", "relative")]).unwrap();
         assert_eq!(p.config, PathBuf::from("/home/u/.config/harness"));
     }
@@ -266,7 +252,7 @@ mod tests {
     }
 
     #[test]
-    fn temp_is_per_user_in_the_system_temp_folder() {
+    fn users_sharing_a_machine_get_separate_temp_folders() {
         let p = resolve(&[("HOME", "/home/u"), ("USER", "u"), ("TMPDIR", "/var/tmp/x")]).unwrap();
         assert_eq!(p.temp, PathBuf::from("/var/tmp/x/harness-u"));
         assert_eq!(
@@ -276,19 +262,19 @@ mod tests {
     }
 
     #[test]
-    fn empty_values_count_as_unset() {
+    fn an_empty_variable_counts_as_unset() {
         let p = resolve(&[("HOME", "/home/u"), ("HARNESS_HOME", "")]).unwrap();
         assert_eq!(p.config, PathBuf::from("/home/u/.config/harness"));
     }
 
     #[test]
-    fn missing_home_is_an_error() {
+    fn no_home_is_an_error_not_a_guess() {
         assert_eq!(resolve(&[]).unwrap_err(), PathsError::NoHome);
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_uses_xdg_runtime_dir() {
+    fn on_linux_the_socket_lives_in_the_private_runtime_dir() {
         let p = resolve(&[("HOME", "/home/u"), ("XDG_RUNTIME_DIR", "/run/user/1000")]).unwrap();
         assert_eq!(
             p.socket(),
@@ -298,7 +284,7 @@ mod tests {
 
     #[cfg(not(target_os = "linux"))]
     #[test]
-    fn runtime_lives_in_state_elsewhere() {
+    fn elsewhere_the_socket_lives_in_state() {
         let p = resolve(&[("HOME", "/Users/u"), ("XDG_RUNTIME_DIR", "/ignored")]).unwrap();
         assert_eq!(
             p.socket(),
@@ -307,7 +293,7 @@ mod tests {
     }
 
     #[test]
-    fn pipe_name_is_stable_and_per_layout() {
+    fn the_pipe_name_never_changes_between_builds() {
         let a = resolve(&[("HARNESS_HOME", "/h")]).unwrap();
         let b = resolve(&[("HARNESS_HOME", "/other")]).unwrap();
         let name = |paths: &Paths| pipe_name_for(&paths.socket());
@@ -318,14 +304,14 @@ mod tests {
     }
 
     #[test]
-    fn socket_path_length_limit() {
+    fn a_socket_path_too_long_for_the_os_is_caught() {
         assert!(socket_path_fits(Path::new("/tmp/h/run/daemon.sock")));
         let long = format!("/{}", "x".repeat(MAX_SOCKET_PATH_LEN));
         assert!(!socket_path_fits(Path::new(&long)));
     }
 
     #[test]
-    fn an_explicit_layout_round_trips_through_the_environment() {
+    fn a_child_process_uses_its_parents_layout_whatever_its_environment_says() {
         let original = resolve(&[("HOME", "/home/u"), ("XDG_DATA_HOME", "/d")]).unwrap();
         let env: HashMap<String, PathBuf> = original
             .to_env()

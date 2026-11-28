@@ -530,113 +530,107 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Clients and daemons of other versions read these.
     #[test]
-    fn request_wire_shape() {
-        let msg = ClientMessage::Request(Call::DaemonStatus.into_request(7));
+    fn messages_keep_their_wire_shape() {
+        let request = ClientMessage::Request(Call::DaemonStatus.into_request(7));
+        let ok = ServerMessage::Response(Response::ok(1, &Done {}));
+        let error = ServerMessage::Response(Response::error(
+            2,
+            ErrorBody::new(ErrorCode::UnknownMethod, "nope"),
+        ));
+        let item = ServerMessage::StreamItem(StreamItem {
+            id: 3,
+            item: json!({"item": "caught_up", "seq": 0}),
+        });
+        let status = ServerMessage::Response(Response::ok(
+            4,
+            &StatusResult {
+                daemon_version: "1".into(),
+                protocol_version: 1,
+                pid: 42,
+                uptime_secs: 3,
+            },
+        ));
+
         assert_eq!(
-            serde_json::to_value(&msg).unwrap(),
+            serde_json::to_value(&request).unwrap(),
             json!({"kind": "request", "id": 7, "method": "daemon.status"})
         );
-    }
-
-    #[test]
-    fn response_wire_shapes() {
-        let ok = ServerMessage::Response(Response::ok(1, &Done {}));
+        assert_eq!(
+            serde_json::to_value(ClientMessage::Cancel { id: 9 }).unwrap(),
+            json!({"kind": "cancel", "id": 9})
+        );
         assert_eq!(
             serde_json::to_value(&ok).unwrap(),
             json!({"kind": "response", "id": 1, "result": {}})
         );
-
-        let err = ServerMessage::Response(Response::error(
-            2,
-            ErrorBody::new(ErrorCode::UnknownMethod, "nope"),
-        ));
         assert_eq!(
-            serde_json::to_value(&err).unwrap(),
+            serde_json::to_value(&error).unwrap(),
             json!({"kind": "response", "id": 2, "error": {"code": "unknown_method", "message": "nope"}})
         );
-    }
-
-    #[test]
-    fn responses_round_trip() {
-        for msg in [
-            ServerMessage::Response(Response::ok(
-                1,
-                &StatusResult {
-                    daemon_version: "1".into(),
-                    protocol_version: 1,
-                    pid: 42,
-                    uptime_secs: 3,
-                },
-            )),
-            ServerMessage::Response(Response::error(2, ErrorBody::new(ErrorCode::Internal, "x"))),
-        ] {
-            let text = serde_json::to_string(&msg).unwrap();
-            assert_eq!(serde_json::from_str::<ServerMessage>(&text).unwrap(), msg);
+        assert_eq!(
+            serde_json::to_value(&item).unwrap(),
+            json!({"kind": "stream_item", "id": 3, "item": {"item": "caught_up", "seq": 0}})
+        );
+        for message in [ok, error, item, status] {
+            let text = serde_json::to_string(&message).unwrap();
+            assert_eq!(
+                serde_json::from_str::<ServerMessage>(&text).unwrap(),
+                message
+            );
         }
     }
 
     #[test]
-    fn unknown_fields_and_kinds_are_tolerated() {
+    fn an_old_client_reads_a_newer_daemons_responses() {
         let newer = r#"{"kind":"response","id":1,"result":{"daemon_version":"9","protocol_version":1,"pid":1,"uptime_secs":0,"new_field":true},"trace":"abc"}"#;
-        let ServerMessage::Response(resp) = serde_json::from_str(newer).unwrap() else {
+        let unknown_kind = r#"{"kind":"notification","topic":"x"}"#;
+        let unknown_code =
+            r#"{"kind":"response","id":1,"error":{"code":"brand_new","message":"m"}}"#;
+
+        let ServerMessage::Response(response) = serde_json::from_str(newer).unwrap() else {
             panic!()
         };
-        let status: StatusResult = resp.outcome.decode().unwrap();
+        let status: StatusResult = response.outcome.decode().unwrap();
         assert_eq!(status.daemon_version, "9");
-
-        let unknown_kind = r#"{"kind":"notification","topic":"x"}"#;
         assert_eq!(
             serde_json::from_str::<ServerMessage>(unknown_kind).unwrap(),
             ServerMessage::Unknown
         );
-
-        let unknown_code =
-            r#"{"kind":"response","id":1,"error":{"code":"brand_new","message":"m"}}"#;
-        let ServerMessage::Response(resp) = serde_json::from_str(unknown_code).unwrap() else {
+        let ServerMessage::Response(response) = serde_json::from_str(unknown_code).unwrap() else {
             panic!()
         };
         assert_eq!(
-            resp.outcome.decode::<Done>().unwrap_err().code,
+            response.outcome.decode::<Done>().unwrap_err().code,
             ErrorCode::Unknown
         );
     }
 
     #[test]
-    fn unknown_method_is_a_typed_error() {
-        let req = Request {
+    fn an_unknown_method_is_answered_not_dropped() {
+        let request = Request {
             id: 3,
             method: "session.teleport".into(),
             params: Value::Null,
         };
+
         assert_eq!(
-            Call::from_request(&req).unwrap_err().code,
+            Call::from_request(&request).unwrap_err().code,
             ErrorCode::UnknownMethod
         );
     }
 
     #[test]
-    fn cancel_and_stream_item_wire_shapes() {
-        assert_eq!(
-            serde_json::to_value(ClientMessage::Cancel { id: 9 }).unwrap(),
-            json!({"kind": "cancel", "id": 9})
-        );
-        let item = ServerMessage::StreamItem(StreamItem {
-            id: 3,
-            item: json!({"item": "caught_up", "seq": 0}),
-        });
-        let text = serde_json::to_string(&item).unwrap();
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
-            json!({"kind": "stream_item", "id": 3, "item": {"item": "caught_up", "seq": 0}})
-        );
-        assert_eq!(serde_json::from_str::<ServerMessage>(&text).unwrap(), item);
-    }
-
-    #[test]
-    fn session_calls_round_trip_through_requests() {
+    fn every_call_survives_the_wire() {
         let session = uuid::Uuid::now_v7();
-        for call in [
+        let folder = |path: &str| FolderRef { path: path.into() };
+        let credential = || CredentialRef {
+            id: "anthropic-1a2b3c".into(),
+        };
+        let calls = [
+            Call::DaemonStatus,
+            Call::DaemonShutdown,
             Call::SessionCreate(SessionCreateParams {
                 title: Some("t".into()),
                 working_dir: "/work".into(),
@@ -674,39 +668,13 @@ mod tests {
                 session,
                 id: session,
             }),
-        ] {
-            let request = call.clone().into_request(1);
-            let wire: Request =
-                serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
-            assert_eq!(Call::from_request(&wire).unwrap(), call);
-        }
-    }
-
-    #[test]
-    fn missing_params_use_defaults_and_bad_params_are_rejected() {
-        let list = Request {
-            id: 1,
-            method: "session.list".into(),
-            params: Value::Null,
-        };
-        assert_eq!(
-            Call::from_request(&list).unwrap(),
-            Call::SessionList(SessionListParams::default())
-        );
-        let bad = Request {
-            id: 2,
-            method: "session.rename".into(),
-            params: json!({"session": "not-a-uuid"}),
-        };
-        assert_eq!(
-            Call::from_request(&bad).unwrap_err().code,
-            ErrorCode::InvalidParams
-        );
-    }
-
-    #[test]
-    fn credential_calls_round_trip_and_verify_by_default() {
-        for call in [
+            Call::PermissionAnswer(PermissionAnswerParams {
+                session,
+                id: session,
+                answer: PermissionAnswer::Deny {
+                    message: Some("not now".into()),
+                },
+            }),
             Call::CredentialAdd(CredentialAddParams {
                 provider: "anthropic".into(),
                 label: Some("personal".into()),
@@ -714,36 +682,61 @@ mod tests {
                 verify: false,
             }),
             Call::CredentialList,
-            Call::ConfigResolve(FolderRef { path: "/p".into() }),
-            Call::ConfigSubscribe(FolderRef { path: "/p".into() }),
-            Call::ProjectAdd(FolderRef { path: "/p".into() }),
-            Call::ProjectRemove(FolderRef { path: "/p".into() }),
+            Call::CredentialRemove(credential()),
+            Call::CredentialSetDefault(credential()),
+            Call::ConfigResolve(folder("/p")),
+            Call::ConfigSubscribe(folder("/p")),
+            Call::ProjectAdd(folder("/p")),
+            Call::ProjectRemove(folder("/p")),
             Call::ProjectList,
-            Call::WorkspaceAdd(FolderRef { path: "/w".into() }),
-            Call::WorkspaceRemove(FolderRef { path: "/w".into() }),
+            Call::WorkspaceAdd(folder("/w")),
+            Call::WorkspaceRemove(folder("/w")),
             Call::WorkspaceList,
-            Call::CredentialRemove(CredentialRef {
-                id: "anthropic-1a2b3c".into(),
-            }),
-            Call::CredentialSetDefault(CredentialRef {
-                id: "anthropic-1a2b3c".into(),
-            }),
-        ] {
+        ];
+
+        for call in calls {
             let request = call.clone().into_request(1);
             let wire: Request =
                 serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
             assert_eq!(Call::from_request(&wire).unwrap(), call);
         }
+    }
+
+    #[test]
+    fn omitted_params_take_defaults_and_bad_params_are_refused() {
+        let list = Request {
+            id: 1,
+            method: "session.list".into(),
+            params: Value::Null,
+        };
+        let bad = Request {
+            id: 2,
+            method: "session.rename".into(),
+            params: json!({"session": "not-a-uuid"}),
+        };
+
+        assert_eq!(
+            Call::from_request(&list).unwrap(),
+            Call::SessionList(SessionListParams::default())
+        );
+        assert_eq!(
+            Call::from_request(&bad).unwrap_err().code,
+            ErrorCode::InvalidParams
+        );
+    }
+
+    /// A client that leaves out `verify` must not skip checking the key.
+    #[test]
+    fn credential_add_verifies_unless_asked_not_to() {
         let without_verify = Request {
             id: 1,
             method: "credential.add".into(),
             params: json!({"provider": "anthropic", "secret": "sk-x"}),
         };
-        match Call::from_request(&without_verify).unwrap() {
-            Call::CredentialAdd(p) => {
-                assert!(p.verify, "keys are checked unless a client opts out")
-            }
-            other => panic!("unexpected {other:?}"),
-        }
+
+        let Call::CredentialAdd(params) = Call::from_request(&without_verify).unwrap() else {
+            panic!("not a credential.add call");
+        };
+        assert!(params.verify);
     }
 }

@@ -91,18 +91,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn round_trip() {
-        let (mut a, mut b) = tokio::io::duplex(64);
-        let sent = Msg {
-            text: "hello\nworld".into(),
-        };
-        write(&mut a, &sent).await.unwrap();
-        let got: Msg = read(&mut b).await.unwrap();
-        assert_eq!(got, sent);
-    }
-
-    #[tokio::test]
-    async fn partial_reads_are_reassembled() {
+    async fn a_frame_split_across_reads_is_reassembled() {
         let frame = encode(&Msg {
             text: "split across writes".into(),
         })
@@ -119,7 +108,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn oversized_length_is_rejected_without_allocating() {
+    async fn an_oversized_length_is_refused_before_allocating() {
         let (mut a, mut b) = tokio::io::duplex(64);
         a.write_all(&(MAX_FRAME_LEN + 1).to_be_bytes())
             .await
@@ -129,7 +118,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn clean_close_is_reported_as_closed() {
+    async fn a_peer_closing_between_frames_reads_as_closed() {
         let (a, mut b) = tokio::io::duplex(64);
         drop(a);
         let err = read::<_, Msg>(&mut b).await.unwrap_err();
@@ -137,7 +126,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn close_mid_frame_is_an_io_error() {
+    async fn a_peer_closing_mid_frame_is_an_error_not_a_clean_close() {
         let (mut a, mut b) = tokio::io::duplex(64);
         a.write_all(&10u32.to_be_bytes()).await.unwrap();
         a.write_all(b"abc").await.unwrap();

@@ -120,7 +120,7 @@ mod tests {
     }
 
     #[test]
-    fn picks_newest_common_version() {
+    fn a_client_offering_a_newer_version_gets_one_the_daemon_speaks() {
         let mut hello = Hello::new("test");
         hello.protocol_versions = vec![1, 99];
         match hello.negotiate(daemon()) {
@@ -130,7 +130,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_without_common_version() {
+    fn a_client_with_no_common_version_learns_which_the_daemon_speaks() {
         let mut hello = Hello::new("test");
         hello.protocol_versions = vec![999];
         match hello.negotiate(daemon()) {
@@ -143,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_without_common_encoding() {
+    fn a_client_with_no_common_encoding_is_rejected() {
         let mut hello = Hello::new("test");
         hello.encodings = vec!["cbor".into()];
         assert!(matches!(
@@ -156,7 +156,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_reject_reason_decodes_as_other() {
+    fn an_old_client_reads_a_newer_daemons_rejection() {
         let json = r#"{"result":"rejected","reason":"from_the_future","message":"x","supported_protocol_versions":[2]}"#;
         let reply: HelloReply = serde_json::from_str(json).unwrap();
         assert!(matches!(

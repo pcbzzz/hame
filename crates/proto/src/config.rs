@@ -124,7 +124,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn modes_are_ordered_strict_to_loose() {
+    fn reordering_modes_would_let_a_repo_file_loosen_the_mode() {
         use PermissionMode::*;
         assert!(AllowAll.looser_than(Ask));
         assert!(Ask.looser_than(ReadOnly));
@@ -133,7 +133,7 @@ mod tests {
     }
 
     #[test]
-    fn only_you_grant() {
+    fn repo_config_can_never_grant_permissions() {
         assert!(Level::Global.may_grant());
         assert!(Level::Session.may_grant());
         for repo in [Level::Workspace, Level::Project, Level::ProjectLocal] {
