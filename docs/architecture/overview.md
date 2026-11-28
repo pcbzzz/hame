@@ -54,7 +54,7 @@ There is one `harness` binary (D42, D52), built by the `harness` crate: no argum
 
 ```
 crates/
-  proto             # wire types, envelope format, protocol versioning. No I/O.
+  proto             # everything that crosses the wire: framing, handshake, envelope, calls, and their payloads. No I/O.
   identity          # user/device keys, device lists, grants, signatures
   net               # iroh endpoint, ALPN routing, address resolution, gossip, forwarding
   llm               # model provider interface and adapters (Anthropic, OpenAI, Gemini, OpenAI-compatible)
@@ -64,7 +64,7 @@ crates/
   shell             # reading shell commands with tree-sitter: plain parts, words, wrappers, redirects. Describes, decides nothing
   permissions       # permission decisions: rules, modes, protected paths, policy on commands read by shell. No I/O
   supervisor        # the process supervisor and the client the daemon uses
-  platform          # OS plumbing: singleton lock, private files, local sockets, detached processes
+  platform          # OS plumbing: where harness keeps its files, singleton lock, private files, local sockets, detached processes
   client            # client library: connect (local or iroh), auth, subscribe, reconnect
   ffi               # UniFFI bindings over client, for Swift (and later Kotlin)
   harness           # the `harness` binary: CLI, TUI, and entry points for daemon and supervisor

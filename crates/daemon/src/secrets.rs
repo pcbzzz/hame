@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use harness_platform::paths::Paths;
 use harness_proto::credential::Secret;
-use harness_proto::paths::Paths;
 use tracing::warn;
 
 #[derive(Debug, thiserror::Error)]

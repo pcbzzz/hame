@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use harness_proto::paths::Paths;
+use harness_platform::paths::Paths;
 use interprocess::local_socket::tokio::Stream;
 use tracing::debug;
 

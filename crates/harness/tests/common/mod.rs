@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use harness_proto::message::StatusResult;
-use harness_proto::paths::Paths;
+use harness_platform::paths::Paths;
+use harness_proto::call::StatusResult;
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_harness");
 

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use harness_proto::paths::Paths;
+use harness_platform::paths::Paths;
 use harness_proto::supervisor::{ProcessInfo, ProcessState, SpawnSpec, StopSignal};
 use harness_supervisor::{ClientError, Options, SupervisorClient};
 

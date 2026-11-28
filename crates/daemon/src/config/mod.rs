@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use harness_config::{Layer, Location, expand_home, files, locate, merge};
+use harness_platform::paths::Paths;
 use harness_proto::config::{ConfigProblem, ProblemKind, ProjectInfo, Resolution, WorkspaceInfo};
 use harness_proto::message::{ErrorBody, ErrorCode};
-use harness_proto::paths::Paths;
 use harness_store::Store;
 use tokio::sync::mpsc;
 use tracing::warn;

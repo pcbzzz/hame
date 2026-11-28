@@ -63,8 +63,8 @@ Borrowed from irpc's design:
 
 The first exchange on every connection:
 
-- **Client → daemon:** supported protocol versions, encodings, client kind and version, and capabilities.
-- **Daemon → client:** the chosen version and encoding, its own version, and capabilities.
+- **Client → daemon:** supported protocol versions, client kind and version, and capabilities.
+- **Daemon → client:** the chosen version, its own version, and capabilities.
 - If the client's binary is newer than the daemon, it can request an upgrade, which starts the in-place handover ([daemon.md](daemon.md)).
 
 Who's connecting:

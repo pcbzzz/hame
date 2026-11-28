@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use harness_proto::paths;
+use crate::paths;
 use interprocess::local_socket::{
     ListenerOptions, Name,
     tokio::{Listener, Stream, prelude::*},

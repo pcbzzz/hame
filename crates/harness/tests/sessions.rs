@@ -175,11 +175,10 @@ async fn dropping_a_subscription_leaves_the_connection_usable() {
 #[cfg(unix)]
 #[tokio::test]
 async fn cancel_ends_the_stream_on_the_daemon() {
+    use harness_proto::call::{Call, SessionSubscribeParams};
     use harness_proto::frame;
     use harness_proto::handshake::{Hello, HelloReply};
-    use harness_proto::message::{
-        Call, ClientMessage, Outcome, ServerMessage, SessionSubscribeParams,
-    };
+    use harness_proto::message::{ClientMessage, Outcome, ServerMessage};
     use interprocess::local_socket::{GenericFilePath, tokio::Stream, tokio::prelude::*};
 
     let home = Home::new();

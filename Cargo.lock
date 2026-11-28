@@ -999,6 +999,7 @@ dependencies = [
  "clap",
  "harness-client",
  "harness-daemon",
+ "harness-platform",
  "harness-proto",
  "harness-supervisor",
  "interprocess",
@@ -1098,7 +1099,6 @@ dependencies = [
 name = "harness-platform"
 version = "0.1.0"
 dependencies = [
- "harness-proto",
  "interprocess",
  "rustix",
  "thiserror",

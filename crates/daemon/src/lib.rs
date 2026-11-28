@@ -19,8 +19,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use harness_platform::lock::{LockError, SingletonLock};
+use harness_platform::paths::{self, Paths};
 use harness_platform::{fs, socket};
-use harness_proto::paths::{self, Paths};
 use harness_store::{Store, StoreError};
 use interprocess::local_socket::tokio::prelude::*;
 use tokio::sync::watch;

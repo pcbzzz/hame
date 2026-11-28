@@ -13,7 +13,8 @@ mod tests;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use harness_proto::message::{ErrorBody, ErrorCode, SendMode};
+use harness_proto::call::SendMode;
+use harness_proto::message::{ErrorBody, ErrorCode};
 use harness_proto::session::{
     AbortReason, InboxItem, InputId, InputMode, PermissionAnswer, PromptId, SessionEvent,
     SessionId, SessionState, TurnOutcome,

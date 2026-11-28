@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use common::{FakeHttp, Home};
 use harness_client::{Client, ConnectOptions, Subscription};
+use harness_proto::call::SendMode;
 use harness_proto::conversation::{Block, StopReason};
-use harness_proto::message::SendMode;
 use harness_proto::session::{SessionEvent, SessionId, SubscriptionItem, TurnOutcome};
 
 /// A real Anthropic response, recorded by `crates/llm/examples/record.rs`.

@@ -1,6 +1,6 @@
 [package]
 name = "harness-proto"
-description = "Wire types, framing and shared layout for harness"
+description = "Everything that crosses the wire between harness processes"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

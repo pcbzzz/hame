@@ -4,8 +4,9 @@
 use std::sync::Arc;
 
 use harness_llm::anthropic::{Anthropic, AnthropicConfig, ApiKey};
+use harness_proto::call::CredentialAddParams;
 use harness_proto::credential::{CredentialId, CredentialInfo, Secret};
-use harness_proto::message::{CredentialAddParams, ErrorBody, ErrorCode};
+use harness_proto::message::{ErrorBody, ErrorCode};
 use harness_store::Store;
 use tracing::{info, warn};
 

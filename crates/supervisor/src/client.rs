@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use harness_platform::paths::Paths;
 use harness_platform::socket;
 use harness_proto::frame::{self, FrameError};
-use harness_proto::paths::Paths;
 use harness_proto::supervisor::{
     Hello, HelloReply, Message, ProcessId, ProcessInfo, Req, Request, SUPERVISOR_PROTOCOL_VERSION,
     SpawnSpec, StopSignal,

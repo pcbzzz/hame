@@ -9,8 +9,8 @@ use std::time::Duration;
 use harness_llm::{
     BlockKind, Completion, ErrorKind, Event, EventStream, LlmError, Provider, Request,
 };
+use harness_proto::call::SendMode;
 use harness_proto::conversation::{Block, Message, ProviderId, Role, StopReason, ToolDef, Usage};
-use harness_proto::message::SendMode;
 use harness_proto::session::{
     AbortReason, EventRecord, InputMode, SessionEvent, SessionId, SessionState, SubscriptionItem,
     TurnOutcome,

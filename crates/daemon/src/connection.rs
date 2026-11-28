@@ -10,13 +10,16 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use harness_proto::call::{
+    Call, ConfigResult, CredentialListResult, CredentialResult, Done, InputSendResult,
+    ProjectListResult, ProjectResult, SessionListResult, SessionResult, StatusResult,
+    WorkspaceListResult,
+};
 use harness_proto::frame::{self, FrameError};
 use harness_proto::handshake::{DaemonInfo, Hello, HelloReply};
 use harness_proto::message::{
-    Call, ClientMessage, ConfigResult, CredentialListResult, CredentialResult, Done, ErrorBody,
-    ErrorCode, InputSendResult, Outcome, ProjectListResult, ProjectResult, Request, RequestId,
-    Response, ServerMessage, SessionListResult, SessionResult, StatusResult, StreamItem,
-    WorkspaceListResult,
+    ClientMessage, ErrorBody, ErrorCode, Outcome, Request, RequestId, Response, ServerMessage,
+    StreamItem,
 };
 use harness_proto::session::{SessionEvent, SubscriptionItem};
 use harness_store::{Item, StoreError};

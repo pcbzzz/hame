@@ -2,15 +2,13 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ENCODING_JSON, SUPPORTED_PROTOCOL_VERSIONS, VERSION};
+use crate::{SUPPORTED_PROTOCOL_VERSIONS, VERSION};
 
 /// Sent by the client as its first frame.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
     /// Protocol versions the client supports.
     pub protocol_versions: Vec<u32>,
-    /// Encodings the client supports, in order of preference.
-    pub encodings: Vec<String>,
     pub client: ClientInfo,
 }
 
@@ -32,7 +30,6 @@ pub enum HelloReply {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Welcome {
     pub protocol_version: u32,
-    pub encoding: String,
     pub daemon: DaemonInfo,
 }
 
@@ -54,7 +51,6 @@ pub struct Rejected {
 #[serde(rename_all = "snake_case")]
 pub enum RejectReason {
     NoCommonProtocolVersion,
-    NoCommonEncoding,
     #[serde(other)]
     Other,
 }
@@ -64,7 +60,6 @@ impl Hello {
     pub fn new(kind: impl Into<String>) -> Self {
         Self {
             protocol_versions: SUPPORTED_PROTOCOL_VERSIONS.to_vec(),
-            encodings: vec![ENCODING_JSON.to_string()],
             client: ClientInfo {
                 kind: kind.into(),
                 version: VERSION.to_string(),
@@ -72,8 +67,7 @@ impl Hello {
         }
     }
 
-    /// The daemon's reply: the newest protocol version and the first encoding both sides
-    /// support.
+    /// The daemon's reply: the newest protocol version both sides support.
     pub fn negotiate(&self, daemon: DaemonInfo) -> HelloReply {
         let version = SUPPORTED_PROTOCOL_VERSIONS
             .iter()
@@ -89,20 +83,9 @@ impl Hello {
                 supported_protocol_versions: SUPPORTED_PROTOCOL_VERSIONS.to_vec(),
             });
         };
-        if !self.encodings.iter().any(|e| e == ENCODING_JSON) {
-            return HelloReply::Rejected(Rejected {
-                reason: RejectReason::NoCommonEncoding,
-                message: format!(
-                    "client offered encodings {:?}, daemon supports [\"{ENCODING_JSON}\"]",
-                    self.encodings
-                ),
-                supported_protocol_versions: SUPPORTED_PROTOCOL_VERSIONS.to_vec(),
-            });
-        }
 
         HelloReply::Welcome(Welcome {
             protocol_version,
-            encoding: ENCODING_JSON.to_string(),
             daemon,
         })
     }
@@ -140,19 +123,6 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
-    }
-
-    #[test]
-    fn a_client_with_no_common_encoding_is_rejected() {
-        let mut hello = Hello::new("test");
-        hello.encodings = vec!["cbor".into()];
-        assert!(matches!(
-            hello.negotiate(daemon()),
-            HelloReply::Rejected(Rejected {
-                reason: RejectReason::NoCommonEncoding,
-                ..
-            })
-        ));
     }
 
     #[test]

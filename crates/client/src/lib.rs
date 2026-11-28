@@ -12,19 +12,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use harness_platform::paths::Paths;
+use harness_proto::call::{
+    Call, ConfigResult, CredentialAddParams, CredentialListResult, CredentialRef, CredentialResult,
+    Done, FolderRef, InputEditParams, InputRef, InputSendParams, InputSendResult,
+    InputSetModeParams, PermissionAnswerParams, ProjectListResult, ProjectResult, SendMode,
+    SessionCreateParams, SessionListParams, SessionListResult, SessionRef, SessionRenameParams,
+    SessionResult, SessionSubscribeParams, StatusResult, WorkspaceListResult,
+};
 use harness_proto::config::{ProjectInfo, Resolution, WorkspaceInfo};
 use harness_proto::credential::{CredentialId, CredentialInfo, Secret};
 use harness_proto::frame::{self, FrameError};
 use harness_proto::handshake::{Hello, HelloReply, Rejected, Welcome};
-use harness_proto::message::{
-    Call, ClientMessage, ConfigResult, CredentialAddParams, CredentialListResult, CredentialRef,
-    CredentialResult, Done, ErrorBody, FolderRef, InputEditParams, InputRef, InputSendParams,
-    InputSendResult, InputSetModeParams, Outcome, PermissionAnswerParams, ProjectListResult,
-    ProjectResult, RequestId, SendMode, ServerMessage, SessionCreateParams, SessionListParams,
-    SessionListResult, SessionRef, SessionRenameParams, SessionResult, SessionSubscribeParams,
-    StatusResult, WorkspaceListResult,
-};
-use harness_proto::paths::Paths;
+use harness_proto::message::{ClientMessage, ErrorBody, Outcome, RequestId, ServerMessage};
 use harness_proto::session::{
     InputId, InputMode, PermissionAnswer, PromptId, Seq, SessionId, SessionInfo, SubscriptionItem,
 };

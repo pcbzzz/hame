@@ -5,7 +5,7 @@ use std::fs::OpenOptions;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use harness_proto::paths::Paths;
+use crate::paths::Paths;
 
 /// Starts `program args` detached from the caller: in a session of its own with no
 /// controlling terminal, working in the data folder, stdout and stderr appended to `log`.

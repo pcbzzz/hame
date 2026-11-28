@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use harness_client::{AutoStart, Client, ClientError, ConnectOptions};
-use harness_proto::paths::Paths;
+use harness_platform::paths::Paths;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]

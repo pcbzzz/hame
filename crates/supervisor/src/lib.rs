@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use harness_platform::lock::{LockError, SingletonLock};
+use harness_platform::paths::Paths;
 use harness_platform::{fs, socket};
-use harness_proto::paths::Paths;
 use interprocess::local_socket::tokio::prelude::*;
 use tracing::{info, warn};
 
