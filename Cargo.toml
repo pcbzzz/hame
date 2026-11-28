@@ -32,6 +32,7 @@ getopts = "0.2"
 base64 = "0.23"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 grep-matcher = "0.1"
 grep-regex = "0.1"
 grep-searcher = "0.1"
@@ -57,6 +58,7 @@ tree-sitter-bash = "0.25"
 tree-sitter-zsh = "0.64"
 toml_edit = "0.25"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "sync", "time", "signal", "process"] }
+tokio-util = { version = "0.7", features = ["codec"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v7", "serde"] }

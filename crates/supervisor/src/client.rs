@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use harness_platform::paths::Paths;
 use harness_platform::socket;
-use harness_proto::frame::{FrameError, FrameRead, FrameWrite};
+use harness_proto::frame::{FrameError, FrameReader, FrameWriter};
 use harness_proto::supervisor::{
     Hello, HelloReply, Message, ProcessId, ProcessInfo, Req, Request, SUPERVISOR_PROTOCOL_VERSION,
     SpawnSpec, StopSignal,
@@ -44,7 +44,7 @@ type Pending = Arc<std::sync::Mutex<HashMap<Req, oneshot::Sender<Message>>>>;
 
 #[derive(Debug)]
 pub struct SupervisorClient {
-    writer: Mutex<WriteHalf<Stream>>,
+    writer: Mutex<FrameWriter<WriteHalf<Stream>>>,
     pending: Pending,
     next: AtomicU64,
     exits: broadcast::Sender<ProcessInfo>,
@@ -95,14 +95,15 @@ impl SupervisorClient {
     }
 
     async fn handshake(stream: Stream) -> Result<Self, ClientError> {
-        let (mut reader, mut writer) = tokio::io::split(stream);
+        let (reader, writer) = tokio::io::split(stream);
+        let (mut reader, mut writer) = (FrameReader::new(reader), FrameWriter::new(writer));
         writer
-            .write_frame(&Hello {
+            .write(&Hello {
                 protocol_version: SUPERVISOR_PROTOCOL_VERSION,
                 client_version: harness_proto::VERSION.to_string(),
             })
             .await?;
-        let reply: HelloReply = tokio::time::timeout(Duration::from_secs(5), reader.read_frame())
+        let reply: HelloReply = tokio::time::timeout(Duration::from_secs(5), reader.read())
             .await
             .map_err(|_| ClientError::Disconnected)??;
         let supervisor_pid = match reply {
@@ -136,7 +137,7 @@ impl SupervisorClient {
             .insert(req, tx);
         let sent = {
             let mut writer = self.writer.lock().await;
-            writer.write_frame(&make(req)).await
+            writer.write(&make(req)).await
         };
         if let Err(e) = sent {
             self.pending.lock().expect("pending poisoned").remove(&req);
@@ -193,12 +194,12 @@ impl Drop for SupervisorClient {
 }
 
 async fn read_loop(
-    mut reader: tokio::io::ReadHalf<Stream>,
+    mut reader: FrameReader<tokio::io::ReadHalf<Stream>>,
     pending: Pending,
     exits: broadcast::Sender<ProcessInfo>,
 ) {
     loop {
-        match reader.read_frame::<Message>().await {
+        match reader.read::<Message>().await {
             Ok(Message::Exited { info }) => {
                 let _ = exits.send(info);
             }

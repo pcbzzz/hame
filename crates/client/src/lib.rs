@@ -22,7 +22,7 @@ use harness_proto::call::{
 };
 use harness_proto::config::{ProjectInfo, Resolution, WorkspaceInfo};
 use harness_proto::credential::{CredentialId, CredentialInfo, Secret};
-use harness_proto::frame::{FrameError, FrameRead, FrameWrite};
+use harness_proto::frame::{FrameError, FrameReader, FrameWriter};
 use harness_proto::handshake::{Hello, HelloReply, Rejected, Welcome};
 use harness_proto::message::{ClientMessage, ErrorBody, Outcome, RequestId, ServerMessage};
 use harness_proto::session::{
@@ -107,7 +107,7 @@ enum StreamEvent {
 }
 
 type Pending = Arc<std::sync::Mutex<HashMap<RequestId, Waiter>>>;
-type SharedWriter = Arc<Mutex<WriteHalf<Stream>>>;
+type SharedWriter = Arc<Mutex<FrameWriter<WriteHalf<Stream>>>>;
 
 /// Items buffered per stream before the connection's reader waits for the consumer.
 const STREAM_BUFFER: usize = 256;
@@ -141,13 +141,14 @@ impl Client {
     }
 
     async fn handshake(stream: Stream, options: &ConnectOptions) -> Result<Self, ClientError> {
-        let (mut reader, mut writer) = tokio::io::split(stream);
+        let (reader, writer) = tokio::io::split(stream);
+        let (mut reader, mut writer) = (FrameReader::new(reader), FrameWriter::new(writer));
         let mut hello = Hello::new(options.client_kind.clone());
         hello
             .protocol_versions
             .clone_from(&options.protocol_versions);
-        writer.write_frame(&hello).await?;
-        let reply: HelloReply = tokio::time::timeout(HANDSHAKE_TIMEOUT, reader.read_frame())
+        writer.write(&hello).await?;
+        let reply: HelloReply = tokio::time::timeout(HANDSHAKE_TIMEOUT, reader.read())
             .await
             .map_err(|_| ClientError::HandshakeTimedOut)??;
         let welcome = match reply {
@@ -178,7 +179,7 @@ impl Client {
         let sent = {
             let mut writer = self.writer.lock().await;
             writer
-                .write_frame(&ClientMessage::Request(call.into_request(id)))
+                .write(&ClientMessage::Request(call.into_request(id)))
                 .await
         };
         if let Err(e) = sent {
@@ -533,7 +534,7 @@ impl<T> Drop for Subscription<T> {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 let mut writer = writer.lock().await;
-                let _ = writer.write_frame(&ClientMessage::Cancel { id }).await;
+                let _ = writer.write(&ClientMessage::Cancel { id }).await;
             });
         }
     }
@@ -545,9 +546,9 @@ fn lock(pending: &Pending) -> std::sync::MutexGuard<'_, HashMap<RequestId, Waite
 
 /// Delivers responses and stream items until the connection ends. When it ends, every
 /// waiter is dropped, so pending calls fail with `Disconnected` and streams end.
-async fn read_loop(mut reader: tokio::io::ReadHalf<Stream>, pending: Pending) {
+async fn read_loop(mut reader: FrameReader<tokio::io::ReadHalf<Stream>>, pending: Pending) {
     loop {
-        match reader.read_frame::<ServerMessage>().await {
+        match reader.read::<ServerMessage>().await {
             Ok(ServerMessage::Response(response)) => {
                 let waiter = lock(&pending).remove(&response.id);
                 match waiter {

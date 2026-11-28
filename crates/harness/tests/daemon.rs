@@ -162,7 +162,7 @@ async fn concurrent_calls_on_one_connection() {
 #[cfg(unix)]
 #[tokio::test]
 async fn unknown_method_keeps_the_connection_open() {
-    use harness_proto::frame::{FrameRead, FrameWrite};
+    use harness_proto::frame::{FrameReader, FrameWriter};
     use harness_proto::handshake::{Hello, HelloReply};
     use harness_proto::message::{ClientMessage, ErrorCode, Outcome, Request, ServerMessage};
     use interprocess::local_socket::{GenericFilePath, tokio::Stream, tokio::prelude::*};
@@ -175,11 +175,12 @@ async fn unknown_method_keeps_the_connection_open() {
         .unwrap()
         .into_owned();
     let stream = Stream::connect(name).await.unwrap();
-    let (mut rd, mut wr) = tokio::io::split(stream);
+    let (rd, wr) = tokio::io::split(stream);
+    let (mut rd, mut wr) = (FrameReader::new(rd), FrameWriter::new(wr));
 
-    wr.write_frame(&Hello::new("raw-test")).await.unwrap();
+    wr.write(&Hello::new("raw-test")).await.unwrap();
     assert!(matches!(
-        rd.read_frame::<HelloReply>().await.unwrap(),
+        rd.read::<HelloReply>().await.unwrap(),
         HelloReply::Welcome(_)
     ));
 
@@ -188,10 +189,8 @@ async fn unknown_method_keeps_the_connection_open() {
         method: "session.teleport".into(),
         params: serde_json::Value::Null,
     };
-    wr.write_frame(&ClientMessage::Request(unknown))
-        .await
-        .unwrap();
-    let ServerMessage::Response(resp) = rd.read_frame().await.unwrap() else {
+    wr.write(&ClientMessage::Request(unknown)).await.unwrap();
+    let ServerMessage::Response(resp) = rd.read().await.unwrap() else {
         panic!()
     };
     assert_eq!(resp.id, 1);
@@ -202,10 +201,8 @@ async fn unknown_method_keeps_the_connection_open() {
         method: "daemon.status".into(),
         params: serde_json::Value::Null,
     };
-    wr.write_frame(&ClientMessage::Request(status))
-        .await
-        .unwrap();
-    let ServerMessage::Response(resp) = rd.read_frame().await.unwrap() else {
+    wr.write(&ClientMessage::Request(status)).await.unwrap();
+    let ServerMessage::Response(resp) = rd.read().await.unwrap() else {
         panic!()
     };
     assert_eq!(resp.id, 2);

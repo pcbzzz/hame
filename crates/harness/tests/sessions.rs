@@ -176,7 +176,7 @@ async fn dropping_a_subscription_leaves_the_connection_usable() {
 #[tokio::test]
 async fn cancel_ends_the_stream_on_the_daemon() {
     use harness_proto::call::{Call, SessionSubscribeParams};
-    use harness_proto::frame::{FrameRead, FrameWrite};
+    use harness_proto::frame::{FrameReader, FrameWriter};
     use harness_proto::handshake::{Hello, HelloReply};
     use harness_proto::message::{ClientMessage, Outcome, ServerMessage};
     use interprocess::local_socket::{GenericFilePath, tokio::Stream, tokio::prelude::*};
@@ -189,10 +189,11 @@ async fn cancel_ends_the_stream_on_the_daemon() {
         .to_fs_name::<GenericFilePath>()
         .unwrap()
         .into_owned();
-    let (mut rd, mut wr) = tokio::io::split(Stream::connect(name).await.unwrap());
-    wr.write_frame(&Hello::new("raw-test")).await.unwrap();
+    let (rd, wr) = tokio::io::split(Stream::connect(name).await.unwrap());
+    let (mut rd, mut wr) = (FrameReader::new(rd), FrameWriter::new(wr));
+    wr.write(&Hello::new("raw-test")).await.unwrap();
     assert!(matches!(
-        rd.read_frame::<HelloReply>().await.unwrap(),
+        rd.read::<HelloReply>().await.unwrap(),
         HelloReply::Welcome(_)
     ));
 
@@ -200,12 +201,12 @@ async fn cancel_ends_the_stream_on_the_daemon() {
         session: session.id,
         after_seq: 0,
     });
-    wr.write_frame(&ClientMessage::Request(subscribe.into_request(1)))
+    wr.write(&ClientMessage::Request(subscribe.into_request(1)))
         .await
         .unwrap();
     // Read until caught up.
     loop {
-        match rd.read_frame::<ServerMessage>().await.unwrap() {
+        match rd.read::<ServerMessage>().await.unwrap() {
             ServerMessage::StreamItem(item) => {
                 assert_eq!(item.id, 1);
                 if item.item["item"] == "caught_up" {
@@ -216,20 +217,18 @@ async fn cancel_ends_the_stream_on_the_daemon() {
         }
     }
 
-    wr.write_frame(&ClientMessage::Cancel { id: 1 })
-        .await
-        .unwrap();
-    let ServerMessage::Response(response) = rd.read_frame().await.unwrap() else {
+    wr.write(&ClientMessage::Cancel { id: 1 }).await.unwrap();
+    let ServerMessage::Response(response) = rd.read().await.unwrap() else {
         panic!("expected the stream's final response");
     };
     assert_eq!(response.id, 1);
     assert!(matches!(response.outcome, Outcome::Error(e) if e.code == ErrorCode::Cancelled));
 
     // Same connection, new request.
-    wr.write_frame(&ClientMessage::Request(Call::DaemonStatus.into_request(2)))
+    wr.write(&ClientMessage::Request(Call::DaemonStatus.into_request(2)))
         .await
         .unwrap();
-    let ServerMessage::Response(response) = rd.read_frame().await.unwrap() else {
+    let ServerMessage::Response(response) = rd.read().await.unwrap() else {
         panic!("expected a response");
     };
     assert_eq!(response.id, 2);

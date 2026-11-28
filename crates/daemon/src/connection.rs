@@ -15,7 +15,7 @@ use harness_proto::call::{
     ProjectListResult, ProjectResult, SessionListResult, SessionResult, StatusResult,
     WorkspaceListResult,
 };
-use harness_proto::frame::{FrameError, FrameRead, FrameWrite};
+use harness_proto::frame::{FrameError, FrameReader, FrameWriter};
 use harness_proto::handshake::{DaemonInfo, Hello, HelloReply};
 use harness_proto::message::{
     ClientMessage, ErrorBody, ErrorCode, Outcome, Request, RequestId, Response, ServerMessage,
@@ -42,9 +42,10 @@ pub(crate) async fn serve(stream: Stream, shared: Arc<Shared>) {
     if !harness_platform::socket::peer_allowed(&stream, shared.owner_uid) {
         return;
     }
-    let (mut reader, mut writer) = tokio::io::split(stream);
+    let (reader, writer) = tokio::io::split(stream);
+    let (mut reader, mut writer) = (FrameReader::new(reader), FrameWriter::new(writer));
 
-    let hello: Hello = match tokio::time::timeout(HELLO_TIMEOUT, reader.read_frame()).await {
+    let hello: Hello = match tokio::time::timeout(HELLO_TIMEOUT, reader.read()).await {
         Ok(Ok(hello)) => hello,
         Ok(Err(e)) => {
             debug!(error = %e, "connection closed before handshake");
@@ -66,7 +67,7 @@ pub(crate) async fn serve(stream: Stream, shared: Arc<Shared>) {
             None
         }
     };
-    if let Err(e) = writer.write_frame(&reply).await {
+    if let Err(e) = writer.write(&reply).await {
         debug!(error = %e, "could not send handshake reply");
         return;
     }
@@ -78,7 +79,7 @@ pub(crate) async fn serve(stream: Stream, shared: Arc<Shared>) {
     let (out_tx, mut out_rx) = mpsc::channel::<Outgoing>(OUTGOING_BUFFER);
     let writer_task = tokio::spawn(async move {
         while let Some((message, written)) = out_rx.recv().await {
-            if let Err(e) = writer.write_frame(&message).await {
+            if let Err(e) = writer.write(&message).await {
                 debug!(error = %e, "client went away");
                 break;
             }
@@ -91,7 +92,7 @@ pub(crate) async fn serve(stream: Stream, shared: Arc<Shared>) {
     let (in_tx, in_rx) = mpsc::channel::<ClientMessage>(64);
     let reader_task = tokio::spawn(async move {
         loop {
-            match reader.read_frame::<ClientMessage>().await {
+            match reader.read::<ClientMessage>().await {
                 Ok(message) => {
                     if in_tx.send(message).await.is_err() {
                         break;

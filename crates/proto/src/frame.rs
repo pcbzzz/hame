@@ -1,20 +1,20 @@
-//! Length-prefixed frames: a 4-byte big-endian length, then the encoded message. Read and
-//! written through [`FrameRead`] and [`FrameWrite`] on any async stream.
+//! Messages as length-prefixed JSON frames: tokio-util's length-delimited codec (a 4-byte
+//! big-endian length, then the body) with serde_json on top.
 
-use std::future::Future;
-
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 
 /// Largest frame either side will send or accept.
-pub const MAX_FRAME_LEN: u32 = 16 * 1024 * 1024;
+pub const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FrameError {
-    #[error("frame of {0} bytes exceeds the {MAX_FRAME_LEN} byte limit")]
-    TooLarge(u64),
     #[error("connection closed")]
     Closed,
+    /// Includes a frame over [`MAX_FRAME_LEN`] and a stream that ends mid-frame.
     #[error("i/o error: {0}")]
     Io(#[from] std::io::Error),
     #[error("could not encode message: {0}")]
@@ -23,57 +23,45 @@ pub enum FrameError {
     Decode(serde_json::Error),
 }
 
-/// Reading messages from a stream of frames.
-pub trait FrameRead: AsyncRead + Unpin + Send {
+/// Reads messages from a stream of frames.
+#[derive(Debug)]
+pub struct FrameReader<R>(FramedRead<R, LengthDelimitedCodec>);
+
+/// Writes messages as frames.
+#[derive(Debug)]
+pub struct FrameWriter<W>(FramedWrite<W, LengthDelimitedCodec>);
+
+impl<R: AsyncRead + Unpin> FrameReader<R> {
+    pub fn new(reader: R) -> Self {
+        let codec = LengthDelimitedCodec::builder()
+            .max_frame_length(MAX_FRAME_LEN)
+            .new_codec();
+
+        Self(FramedRead::new(reader, codec))
+    }
+
     /// Reads and decodes one message. [`FrameError::Closed`] when the stream ends cleanly
     /// before a new frame starts.
-    fn read_frame<T: DeserializeOwned>(
-        &mut self,
-    ) -> impl Future<Output = Result<T, FrameError>> + Send;
-}
+    pub async fn read<T: DeserializeOwned>(&mut self) -> Result<T, FrameError> {
+        let frame = self.0.next().await.ok_or(FrameError::Closed)??;
 
-/// Writing messages as frames.
-pub trait FrameWrite: AsyncWrite + Unpin + Send {
-    /// Writes one message as a frame and flushes.
-    fn write_frame<T: Serialize + Sync>(
-        &mut self,
-        message: &T,
-    ) -> impl Future<Output = Result<(), FrameError>> + Send;
-}
-
-impl<R: AsyncRead + Unpin + Send + ?Sized> FrameRead for R {
-    async fn read_frame<T: DeserializeOwned>(&mut self) -> Result<T, FrameError> {
-        let mut len_bytes = [0u8; 4];
-        match self.read_exact(&mut len_bytes).await {
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                return Err(FrameError::Closed);
-            }
-            Err(e) => return Err(e.into()),
-        }
-        let len = u32::from_be_bytes(len_bytes);
-        if len > MAX_FRAME_LEN {
-            return Err(FrameError::TooLarge(u64::from(len)));
-        }
-
-        let mut body = vec![0u8; len as usize];
-        self.read_exact(&mut body).await?;
-
-        serde_json::from_slice(&body).map_err(FrameError::Decode)
+        serde_json::from_slice(&frame).map_err(FrameError::Decode)
     }
 }
 
-impl<W: AsyncWrite + Unpin + Send + ?Sized> FrameWrite for W {
-    async fn write_frame<T: Serialize + Sync>(&mut self, message: &T) -> Result<(), FrameError> {
-        let body = serde_json::to_vec(message).map_err(FrameError::Encode)?;
-        let len = u32::try_from(body.len())
-            .ok()
-            .filter(|len| *len <= MAX_FRAME_LEN)
-            .ok_or(FrameError::TooLarge(body.len() as u64))?;
+impl<W: AsyncWrite + Unpin> FrameWriter<W> {
+    pub fn new(writer: W) -> Self {
+        let codec = LengthDelimitedCodec::builder()
+            .max_frame_length(MAX_FRAME_LEN)
+            .new_codec();
 
-        self.write_all(&len.to_be_bytes()).await?;
-        self.write_all(&body).await?;
-        self.flush().await?;
+        Self(FramedWrite::new(writer, codec))
+    }
+
+    /// Writes one message as a frame and flushes.
+    pub async fn write<T: Serialize>(&mut self, message: &T) -> Result<(), FrameError> {
+        let body = serde_json::to_vec(message).map_err(FrameError::Encode)?;
+        self.0.send(Bytes::from(body)).await?;
 
         Ok(())
     }
@@ -83,68 +71,61 @@ impl<W: AsyncWrite + Unpin + Send + ?Sized> FrameWrite for W {
 mod tests {
     use super::*;
     use serde::Deserialize;
+    use tokio::io::AsyncWriteExt;
 
     #[derive(Debug, PartialEq, Serialize, Deserialize)]
     struct Msg {
         text: String,
     }
 
+    /// The wire format other clients implement: a 4-byte big-endian length, then JSON.
     #[tokio::test]
-    async fn a_frame_split_across_reads_is_reassembled() {
-        let mut frame = Vec::new();
-        frame
-            .write_frame(&Msg {
-                text: "split across writes".into(),
-            })
-            .await
-            .unwrap();
-        let (mut a, mut b) = tokio::io::duplex(4);
+    async fn a_frame_is_a_big_endian_length_then_json() {
+        let mut writer = FrameWriter::new(Vec::new());
 
-        let writer = tokio::spawn(async move {
-            for chunk in frame.chunks(3) {
-                a.write_all(chunk).await.unwrap();
-            }
-        });
-        let got: Msg = b.read_frame().await.unwrap();
-        writer.await.unwrap();
+        writer.write(&Msg { text: "hi".into() }).await.unwrap();
 
-        assert_eq!(got.text, "split across writes");
+        let body = br#"{"text":"hi"}"#;
+        let mut expected = (body.len() as u32).to_be_bytes().to_vec();
+        expected.extend_from_slice(body);
+        assert_eq!(writer.0.into_inner(), expected);
     }
 
     #[tokio::test]
     async fn an_oversized_length_is_refused_before_allocating() {
-        let (mut a, mut b) = tokio::io::duplex(64);
+        let (mut a, b) = tokio::io::duplex(64);
+        let mut reader = FrameReader::new(b);
 
-        a.write_all(&(MAX_FRAME_LEN + 1).to_be_bytes())
+        a.write_all(&(MAX_FRAME_LEN as u32 + 1).to_be_bytes())
             .await
             .unwrap();
-        let err = b.read_frame::<Msg>().await.unwrap_err();
+        let err = reader.read::<Msg>().await.unwrap_err();
 
-        assert!(matches!(err, FrameError::TooLarge(_)), "{err:?}");
+        assert!(matches!(err, FrameError::Io(_)), "{err:?}");
     }
 
     #[tokio::test]
     async fn a_peer_closing_between_frames_reads_as_closed() {
-        let mut b = {
+        let mut reader = {
             let (_a, b) = tokio::io::duplex(64);
-            b
+            FrameReader::new(b)
         };
 
-        let err = b.read_frame::<Msg>().await.unwrap_err();
+        let err = reader.read::<Msg>().await.unwrap_err();
 
         assert!(matches!(err, FrameError::Closed), "{err:?}");
     }
 
     #[tokio::test]
     async fn a_peer_closing_mid_frame_is_an_error_not_a_clean_close() {
-        let mut b = {
+        let mut reader = {
             let (mut a, b) = tokio::io::duplex(64);
             a.write_all(&10u32.to_be_bytes()).await.unwrap();
             a.write_all(b"abc").await.unwrap();
-            b
+            FrameReader::new(b)
         };
 
-        let err = b.read_frame::<Msg>().await.unwrap_err();
+        let err = reader.read::<Msg>().await.unwrap_err();
 
         assert!(matches!(err, FrameError::Io(_)), "{err:?}");
     }

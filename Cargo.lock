@@ -871,6 +871,7 @@ checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
  "futures-core",
  "futures-macro",
+ "futures-sink",
  "futures-task",
  "pin-project-lite",
  "slab",
@@ -1110,10 +1111,13 @@ dependencies = [
 name = "harness-proto"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "futures-util",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
+ "tokio-util",
  "uuid",
 ]
 
