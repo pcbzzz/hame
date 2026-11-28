@@ -1,5 +1,8 @@
-//! Sessions: each one's event log, and the `sessions` table derived from it in the same
-//! transaction as every event.
+//! Sessions: each one's event log, the tables derived from it in the same transaction as
+//! every event (`sessions` here, the inbox in [`inbox`]), and live subscriptions to it.
+
+mod inbox;
+pub(crate) mod subscription;
 
 use std::sync::Arc;
 
@@ -10,7 +13,7 @@ use rusqlite::{Row, params};
 use uuid::Uuid;
 
 use crate::StoreError;
-use crate::sql::{FromRow, Named};
+use crate::db::sql::{FromRow, Named};
 use crate::store::{Read, Write};
 
 /// The session after a write, and the event that was appended (if any).

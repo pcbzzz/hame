@@ -9,9 +9,9 @@ use hame_proto::control::session::{EventRecord, Seq, SessionId};
 use rusqlite::{Connection, OptionalExtension, Params};
 
 use crate::StoreError;
+use crate::db::sql::FromRow;
 use crate::db::{Readers, Writer};
-use crate::sql::FromRow;
-use crate::subscription::Subscription;
+use crate::sessions::subscription::Subscription;
 
 /// Tuning knobs, mainly so tests can force edge cases.
 #[derive(Debug, Clone, Copy)]

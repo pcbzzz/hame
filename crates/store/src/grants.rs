@@ -5,7 +5,7 @@ use hame_proto::control::session::{GrantScope, SessionId};
 use rusqlite::{Row, params, params_from_iter};
 
 use crate::StoreError;
-use crate::sql::{FromRow, Named};
+use crate::db::sql::{FromRow, Named};
 use crate::store::{Read, Write};
 
 /// A stored "don't ask again" grant.

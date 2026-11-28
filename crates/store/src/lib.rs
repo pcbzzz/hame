@@ -16,16 +16,13 @@ mod credentials;
 mod db;
 mod error;
 mod grants;
-mod inbox;
 mod projects;
 mod sessions;
-mod sql;
 mod store;
-mod subscription;
 
 pub use db::SCHEMA_VERSION;
 pub use error::StoreError;
 pub use grants::Grant;
 pub use sessions::Written;
+pub use sessions::subscription::{Item, Subscription};
 pub use store::{Read, Store, StoreOptions, Write};
-pub use subscription::{Item, Subscription};

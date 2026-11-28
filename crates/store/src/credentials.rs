@@ -7,7 +7,7 @@ use rusqlite::{Row, params};
 use uuid::Uuid;
 
 use crate::StoreError;
-use crate::sql::FromRow;
+use crate::db::sql::FromRow;
 use crate::store::{Read, Write};
 
 impl FromRow for CredentialInfo {

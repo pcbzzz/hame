@@ -5,7 +5,7 @@ use hame_proto::control::config::ProjectInfo;
 use rusqlite::{Row, params};
 
 use crate::StoreError;
-use crate::sql::FromRow;
+use crate::db::sql::FromRow;
 use crate::store::{Read, Write};
 
 impl FromRow for ProjectInfo {

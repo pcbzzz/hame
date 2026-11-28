@@ -5,9 +5,9 @@
 use hame_proto::control::session::{InboxItem, InputId, InputMode, Seq, SessionEvent, SessionId};
 use rusqlite::{Row, params};
 
+use super::Written;
 use crate::StoreError;
-use crate::sessions::Written;
-use crate::sql::{FromRow, Named};
+use crate::db::sql::{FromRow, Named};
 use crate::store::{Read, Write};
 
 impl FromRow for InboxItem {
