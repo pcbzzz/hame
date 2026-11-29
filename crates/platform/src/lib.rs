@@ -1,9 +1,10 @@
 //! OS plumbing shared by the daemon, the process supervisor and clients: where hame keeps
-//! its files, private files and folders, the singleton lock, local sockets, and starting
-//! detached processes.
+//! its files, private files and folders, the singleton lock, local sockets, starting
+//! detached processes, and signalling process groups.
 
 pub mod fs;
 pub mod lock;
 pub mod paths;
+pub mod process;
 pub mod socket;
 pub mod spawn;

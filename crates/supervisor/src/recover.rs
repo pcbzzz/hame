@@ -1,98 +1,112 @@
 //! What a starting supervisor does with the folders a previous one left behind.
 //!
-//! - Finished commands (with `exit.json`) are loaded so the daemon can still read them.
+//! - Ended commands (with `exit.json`) are loaded so the daemon can still read them.
 //! - Commands that were running when the previous supervisor died are still running,
 //!   unwatched: a parent's death doesn't kill its children on Unix. If one can be positively
 //!   identified (same pid *and* same OS start time), its whole process group is stopped.
 //!   Either way it's marked lost.
-//! - Finished commands older than the retention period are deleted.
+//! - Ended commands older than the retention period are deleted.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hame_proto::supervisor::{ProcessInfo, ProcessState, StopSignal};
+use hame_platform::process::{ProcessGroup, Signal};
+use hame_proto::supervisor::{ProcessInfo, ProcessState};
 use tracing::{info, warn};
 
-use crate::process::{Meta, alive, now_ms, signal_group, start_marker, write_json};
+use crate::process::{Meta, Registry, now_ms, write_json};
 
-/// How long finished commands are kept if the daemon never forgets them.
-pub(crate) const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// How long ended commands are kept if the daemon never forgets them.
+const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// How long a leftover command gets to stop after the polite signal.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 
-pub(crate) async fn recover(dir: &Path) -> Vec<ProcessInfo> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut known = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        match recover_one(&path).await {
-            Some(info) => known.push(info),
-            None => {
-                let _ = std::fs::remove_dir_all(&path);
+impl Registry {
+    /// The registry for `dir`, with whatever a previous supervisor left there recovered.
+    pub(crate) async fn open(dir: PathBuf) -> Self {
+        let mut known = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                match recover(&path).await {
+                    Some(info) => known.push(info),
+                    None => {
+                        let _ = std::fs::remove_dir_all(&path);
+                    }
+                }
             }
         }
+
+        Self::new(dir, known)
     }
-    known
 }
 
-/// Returns the command's record, or `None` if its folder should be deleted.
-async fn recover_one(path: &Path) -> Option<ProcessInfo> {
+/// The command's record, or `None` if its folder should be deleted.
+async fn recover(path: &Path) -> Option<ProcessInfo> {
     // No metadata means it never finished starting; nothing to keep.
     let meta: Meta = read_json(&path.join("meta.json"))?;
-    let output = path.join("output").display().to_string();
     let state = match read_json::<ProcessState>(&path.join("exit.json")) {
         Some(state) => {
-            if ended_at(&state).is_some_and(|t| now_ms() - t > RETENTION.as_millis() as i64) {
+            let expired = state
+                .ended_at()
+                .is_some_and(|t| now_ms() - t > RETENTION.as_millis() as i64);
+            if expired {
                 return None;
             }
             state
         }
-        None => stop_leftover(&meta, path).await,
+        None => meta.stop_if_left_running(path).await,
     };
+
     Some(ProcessInfo {
         id: meta.id,
         pid: meta.pid,
         started_at: meta.started_at,
         state,
-        output,
+        output: path.join("output").display().to_string(),
     })
 }
 
-async fn stop_leftover(meta: &Meta, path: &Path) -> ProcessState {
-    let same_process = match &meta.start_marker {
-        Some(marker) if alive(meta.pid) => start_marker(meta.pid).await.as_deref() == Some(marker),
-        _ => false,
-    };
-    if same_process {
-        info!(id = %meta.id, pid = meta.pid, "stopping a command left running by a previous supervisor");
-        let _ = signal_group(meta.pid, StopSignal::Terminate);
-        let deadline = tokio::time::Instant::now() + STOP_GRACE;
-        while alive(meta.pid) && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        if alive(meta.pid) {
-            let _ = signal_group(meta.pid, StopSignal::Kill);
-        }
-    } else if alive(meta.pid) {
-        warn!(id = %meta.id, pid = meta.pid, "pid now belongs to a different process; leaving it alone");
-    }
-    let state = ProcessState::Lost { ended_at: now_ms() };
-    if let Err(e) = write_json(&path.join("exit.json"), &state) {
-        warn!(error = %e, "could not record a lost command");
-    }
-    state
-}
+impl Meta {
+    /// Stops the command if it's still running and positively this process, and records
+    /// it as lost either way.
+    async fn stop_if_left_running(&self, path: &Path) -> ProcessState {
+        let group = ProcessGroup { pid: self.pid };
+        let same_process = match &self.start_marker {
+            Some(marker) if group.is_alive() => {
+                tokio::task::spawn_blocking(move || group.start_marker())
+                    .await
+                    .expect("looking up a start marker doesn't panic")
+                    .as_ref()
+                    == Some(marker)
+            }
+            _ => false,
+        };
 
-fn ended_at(state: &ProcessState) -> Option<i64> {
-    match state {
-        ProcessState::Exited { ended_at, .. } | ProcessState::Lost { ended_at } => Some(*ended_at),
-        ProcessState::Running => None,
+        if same_process {
+            info!(id = %self.id, pid = self.pid, "stopping a command left running by a previous supervisor");
+            let _ = group.signal(Signal::Terminate);
+            let deadline = tokio::time::Instant::now() + STOP_GRACE;
+            while group.is_alive() && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if group.is_alive() {
+                let _ = group.signal(Signal::Kill);
+            }
+        } else if group.is_alive() {
+            warn!(id = %self.id, pid = self.pid, "pid now belongs to a different process; leaving it alone");
+        }
+
+        let state = ProcessState::Lost { ended_at: now_ms() };
+        if let Err(e) = write_json(&path.join("exit.json"), &state) {
+            warn!(error = %e, "could not record a lost command");
+        }
+
+        state
     }
 }
 

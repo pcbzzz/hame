@@ -144,7 +144,19 @@ pub struct ProcessInfo {
 impl ProcessInfo {
     /// Whether it has ended, by exiting or by being lost.
     pub fn ended(&self) -> bool {
-        !matches!(self.state, ProcessState::Running)
+        self.state.ended_at().is_some()
+    }
+}
+
+impl ProcessState {
+    /// When it ended, if it has.
+    pub fn ended_at(&self) -> Option<i64> {
+        match self {
+            ProcessState::Exited { ended_at, .. } | ProcessState::Lost { ended_at } => {
+                Some(*ended_at)
+            }
+            ProcessState::Running => None,
+        }
     }
 }
 

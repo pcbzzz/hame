@@ -1,6 +1,5 @@
 //! Serving the daemon: one connection at a time in practice, any number in principle.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -12,8 +11,6 @@ use hame_proto::supervisor::{
     Forget, List, ProcessInfo, Processes, Signal, Spawn, Supervisor, Watch,
 };
 use interprocess::local_socket::tokio::Stream;
-use tokio::sync::broadcast::error::RecvError;
-use tracing::debug;
 
 use crate::process::Registry;
 
@@ -65,7 +62,10 @@ impl Handler for SupervisorHandler {
         let registry = &self.registry;
 
         match call.method() {
-            Spawn::NAME => call.run(async |p: Spawn| registry.spawn(p).await).await,
+            Spawn::NAME => {
+                call.run(async |p: Spawn| Ok(registry.spawn(p).await?))
+                    .await
+            }
             List::NAME => {
                 call.run(async |_: List| {
                     Ok(Processes {
@@ -101,17 +101,8 @@ impl SupervisorHandler {
     /// Every command that has ended and isn't forgotten, then each one as it ends, until
     /// cancelled.
     async fn watch(&self, mut items: Items<ProcessInfo>) -> Result<Done, ErrorBody> {
-        // Listen before listing, so an exit in between is caught by one or the other.
-        let mut exits = self.registry.subscribe();
-        let ended: Vec<ProcessInfo> = self
-            .registry
-            .list()
-            .into_iter()
-            .filter(ProcessInfo::ended)
-            .collect();
-        let mut already_sent: HashSet<String> = HashSet::new();
+        let (ended, mut exits) = self.registry.watch();
         for info in ended {
-            already_sent.insert(info.id.clone());
             if !items.send(&info).await {
                 return Ok(Done {});
             }
@@ -121,18 +112,10 @@ impl SupervisorHandler {
             let info = tokio::select! {
                 error = items.cancelled() => return Err(error),
                 exit = exits.recv() => match exit {
-                    Ok(info) => info,
-                    Err(RecvError::Lagged(skipped)) => {
-                        // The daemon can re-list to catch up; exits are also on disk.
-                        debug!(skipped, "a watcher fell behind on exits");
-                        continue;
-                    }
-                    Err(RecvError::Closed) => return Ok(Done {}),
+                    Some(info) => info,
+                    None => return Ok(Done {}),
                 },
             };
-            if already_sent.remove(&info.id) {
-                continue;
-            }
             if !items.send(&info).await {
                 return Ok(Done {});
             }

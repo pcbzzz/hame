@@ -10,7 +10,6 @@ mod process;
 mod recover;
 mod server;
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -77,13 +76,12 @@ pub async fn run(
             source,
         },
     })?;
-    let processes_dir: PathBuf = paths.processes();
+    let processes_dir = paths.processes();
     for dir in [&paths.state, &processes_dir] {
         dir.create_private_dir()
             .map_err(io_err(format!("creating {}", dir.display())))?;
     }
-    let known = recover::recover(&processes_dir).await;
-    let registry = Arc::new(process::Registry::new(processes_dir, known));
+    let registry = Arc::new(process::Registry::open(processes_dir).await);
     let listener = paths.supervisor_socket().bind()?;
     let owner_uid = paths.runtime.owner_uid();
     let connections = Arc::new(AtomicUsize::new(0));
@@ -119,5 +117,6 @@ pub async fn run(
             }
         }
     }
+
     Ok(())
 }

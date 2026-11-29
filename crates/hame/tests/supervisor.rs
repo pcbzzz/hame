@@ -7,6 +7,7 @@ use std::process::{Child, Stdio};
 use std::time::Duration;
 
 use common::{Home, wait_until};
+use hame_platform::process::ProcessGroup;
 use hame_proto::supervisor::{List, ProcessState, Spawn};
 use hame_supervisor::SupervisorClient;
 
@@ -24,8 +25,7 @@ fn spawn_supervisor(home: &Home, idle_secs: &str) -> Child {
 
 #[cfg(unix)]
 fn alive(pid: u32) -> bool {
-    rustix::process::Pid::from_raw(pid as i32)
-        .is_some_and(|p| rustix::process::test_kill_process(p).is_ok())
+    ProcessGroup { pid }.is_alive()
 }
 
 #[test]

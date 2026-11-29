@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hame_platform::paths::Paths;
-use hame_proto::rpc::client::Subscription;
+use hame_proto::rpc::client::{self, Subscription};
 use hame_proto::supervisor::{
     Forget, List, ProcessInfo, ProcessState, Signal, Spawn, StopSignal, Watch,
 };
-use hame_supervisor::{ClientError, Options, SupervisorClient};
+use hame_supervisor::{Options, SupervisorClient};
 
 struct Running {
     _dir: tempfile::TempDir,
@@ -104,7 +104,7 @@ fn alive(pid: i32) -> bool {
 }
 
 #[tokio::test]
-async fn output_and_exit_codes() {
+async fn a_commands_output_and_exit_code_are_kept() {
     let s = start().await;
     let client = SupervisorClient::connect(&s.paths).await.unwrap();
     let ok = run_to_exit(&client, spec("ok", &["echo", "hi"])).await;
@@ -137,7 +137,7 @@ async fn stdout_and_stderr_share_one_file_in_order() {
 }
 
 #[tokio::test]
-async fn working_directory_and_environment() {
+async fn commands_run_in_the_folder_and_environment_given() {
     let s = start().await;
     let client = SupervisorClient::connect(&s.paths).await.unwrap();
     let work = tempfile::tempdir().unwrap();
@@ -232,7 +232,7 @@ async fn signals_reach_the_whole_process_group() {
 }
 
 #[tokio::test]
-async fn many_commands_at_once() {
+async fn many_commands_at_once_each_keep_their_own_output_and_exit() {
     let s = start().await;
     let client = std::sync::Arc::new(SupervisorClient::connect(&s.paths).await.unwrap());
     let mut exits = client.stream(Watch {}).await.unwrap();
@@ -260,20 +260,20 @@ async fn many_commands_at_once() {
 }
 
 #[tokio::test]
-async fn ids_validation_and_forget() {
+async fn bad_or_reused_ids_are_refused_and_forget_removes_only_ended_commands() {
     let s = start().await;
     let client = SupervisorClient::connect(&s.paths).await.unwrap();
     assert!(matches!(
         client.call(spec("../escape", &["true"])).await,
-        Err(ClientError::Supervisor(e)) if e.message.contains("invalid process id")
+        Err(client::Error::Remote(e)) if e.message.contains("invalid process id")
     ));
     assert!(matches!(
         client.call(spec("empty", &[])).await,
-        Err(ClientError::Supervisor(e)) if e.message.contains("argv is empty")
+        Err(client::Error::Remote(e)) if e.message.contains("argv is empty")
     ));
     assert!(matches!(
         client.call(spec("missing", &["definitely-not-a-program-xyz"])).await,
-        Err(ClientError::Supervisor(e)) if e.message.contains("could not start")
+        Err(client::Error::Remote(e)) if e.message.contains("could not start")
     ));
     assert!(
         !s.paths.processes().join("missing").exists(),
@@ -284,11 +284,11 @@ async fn ids_validation_and_forget() {
     client.call(spec("long", &["sleep", "100"])).await.unwrap();
     assert!(matches!(
         client.call(spec("long", &["true"])).await,
-        Err(ClientError::Supervisor(e)) if e.message.contains("already in use")
+        Err(client::Error::Remote(e)) if e.message.contains("already in use")
     ));
     assert!(matches!(
         client.call(Forget { id: "long".into() }).await,
-        Err(ClientError::Supervisor(e)) if e.message.contains("still running")
+        Err(client::Error::Remote(e)) if e.message.contains("still running")
     ));
     client
         .call(Signal {
@@ -303,7 +303,7 @@ async fn ids_validation_and_forget() {
     assert!(client.call(List {}).await.unwrap().processes.is_empty());
     assert!(matches!(
         client.call(Forget { id: "long".into() }).await,
-        Err(ClientError::Supervisor(_))
+        Err(client::Error::Remote(_))
     ));
 }
 
