@@ -158,6 +158,7 @@ The session event log ([event-log.md](event-log.md)) and provider requirements l
 
 - Provider compaction returns blocks that must be kept and sent back on later requests. They're stored in the event log like any other raw provider block, so this fits the append-only rule.
 - Our own summarization, where used, is a new event that marks where the summary replaces older history when building the next request.
+- A second method, a tree of summaries sent in place of history, is to be designed with compaction ([open-questions.md](../open-questions.md#model-providers)).
 
 ## Model catalog
 

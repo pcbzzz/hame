@@ -49,6 +49,7 @@ Grouped by area. When one is settled, record it in [decisions.md](decisions.md) 
 - **Crate name:** `llm` is a working name.
 - **Pool presentation:** how pools and switches show up in clients, and the default failover order.
 - **Credential encryption:** which scheme for wrapping data keys to nodes (e.g. HPKE with X25519), and whether nodes derive the encryption key from their device key or keep a separate one.
+- **A second compaction method: a summary tree.** To design when compaction is built, as a per-session choice next to provider compaction. Taelin's UniiChat design ([gist](https://gist.github.com/VictorTaelin/91837951a5ce5b38f341ec1ba1df6449)) keeps the raw log, builds a binary tree of summaries of at most 512 bytes over it, and sends a view of tree lines (dense near now, coarse in the past) instead of history; merges come in batches so the view only grows at its end and stays cached, and a `zoom` tool opens a line back down to raw messages. Fits the event log (tree nodes and merge batches as stored derived data), but questions to settle: it replaces raw-history replay rather than adding a compaction point (D20, D23), drops reasoning between turns, costs a small-model call per long message and merge, needs per-block cache hints in `Request`, and its cache numbers are the author's simulations, to be measured on real sessions. See [models.md](architecture/models.md#compaction).
 
 ## Plugins
 
