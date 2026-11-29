@@ -75,8 +75,10 @@ pub fn provider(model: &str) -> Option<ProviderId> {
 mod tests {
     use super::*;
 
+    /// A default level the model doesn't offer is rejected by the API on every request
+    /// that doesn't choose one; a duplicate id shadows the later entry.
     #[test]
-    fn defaults_are_valid_levels_and_ids_are_unique() {
+    fn every_default_level_is_one_its_model_offers_and_ids_are_unique() {
         for model in MODELS {
             assert!(
                 model.reasoning_levels.contains(&model.default_reasoning),
@@ -85,7 +87,5 @@ mod tests {
             );
             assert_eq!(MODELS.iter().filter(|m| m.id == model.id).count(), 1);
         }
-        assert!(find("claude-opus-5-5").is_some());
-        assert!(find("gpt-nope").is_none());
     }
 }

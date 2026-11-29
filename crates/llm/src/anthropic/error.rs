@@ -7,22 +7,25 @@ use reqwest::header::HeaderMap;
 use super::api::{ErrorBody, ErrorResponse};
 use crate::provider::{ErrorKind, LlmError};
 
-/// The kind for an API error `type`, as sent in error bodies and mid-stream `error` events.
-fn kind_for_type(error_type: &str) -> ErrorKind {
-    match error_type {
-        "invalid_request_error" => ErrorKind::InvalidRequest,
-        "authentication_error" => ErrorKind::Authentication,
-        "permission_error" => ErrorKind::Permission,
-        "not_found_error" => ErrorKind::NotFound,
-        "billing_error" => ErrorKind::Billing,
-        "request_too_large" => ErrorKind::RequestTooLarge,
-        "rate_limit_error" => ErrorKind::RateLimited,
-        "overloaded_error" => ErrorKind::Overloaded,
-        "api_error" => ErrorKind::Server,
-        _ => ErrorKind::Server,
+impl ErrorBody {
+    /// The kind for the error's `type`, as sent in error bodies and mid-stream `error`
+    /// events.
+    fn kind(&self) -> ErrorKind {
+        match self.error_type.as_str() {
+            "invalid_request_error" => ErrorKind::InvalidRequest,
+            "authentication_error" => ErrorKind::Authentication,
+            "permission_error" => ErrorKind::Permission,
+            "not_found_error" => ErrorKind::NotFound,
+            "billing_error" => ErrorKind::Billing,
+            "request_too_large" => ErrorKind::RequestTooLarge,
+            "rate_limit_error" => ErrorKind::RateLimited,
+            "overloaded_error" => ErrorKind::Overloaded,
+            _ => ErrorKind::Server,
+        }
     }
 }
 
+/// The kind for an HTTP status, when the body doesn't name the error.
 fn kind_for_status(status: u16) -> ErrorKind {
     match status {
         400 => ErrorKind::InvalidRequest,
@@ -50,7 +53,7 @@ pub(crate) fn from_response(status: u16, headers: &HeaderMap, body: &str) -> Llm
         {
             (ErrorKind::SpendCap, error.message)
         }
-        Some(ErrorResponse { error }) => (kind_for_type(&error.kind), error.message),
+        Some(ErrorResponse { error }) => (error.kind(), error.message),
         None => (
             kind_for_status(status),
             format!("HTTP {status}: {}", truncate(body, 300)),
@@ -65,9 +68,11 @@ pub(crate) fn from_response(status: u16, headers: &HeaderMap, body: &str) -> Llm
     }
 }
 
-/// Builds the error for a mid-stream `error` event.
-pub(crate) fn from_body(error: &ErrorBody) -> LlmError {
-    LlmError::new(kind_for_type(&error.kind), error.message.clone())
+/// A mid-stream `error` event.
+impl From<ErrorBody> for LlmError {
+    fn from(error: ErrorBody) -> Self {
+        LlmError::new(error.kind(), error.message)
+    }
 }
 
 /// `retry-after` in seconds. (Anthropic sends whole seconds; HTTP dates aren't used.)
@@ -119,7 +124,7 @@ mod tests {
     }
 
     #[test]
-    fn overloaded_and_bad_requests() {
+    fn overload_is_retryable_and_a_bad_request_is_not() {
         let e = from_response(
             529,
             &HeaderMap::new(),

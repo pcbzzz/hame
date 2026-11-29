@@ -8,8 +8,7 @@
 use serde_json::{Map, Value};
 
 use super::api::{Delta, MessageDelta, MessageStart, StreamEvent, UsageBody};
-use super::error;
-use crate::provider::{ErrorKind, LlmError};
+use crate::provider::LlmError;
 use crate::types::{
     Block, BlockKind, Completion, Event, Message, ProviderId, Raw, Role, StopReason, Usage,
 };
@@ -71,7 +70,7 @@ impl Assembler {
     /// Handles one server-sent event's data, returning the canonical events it produces.
     pub(crate) fn handle(&mut self, data: &str) -> Result<Vec<Event>, LlmError> {
         let event: StreamEvent = serde_json::from_str(data)
-            .map_err(|e| protocol(format!("invalid stream event: {e}")))?;
+            .map_err(|e| LlmError::protocol(format!("invalid stream event: {e}")))?;
         match event {
             StreamEvent::MessageStart { message } => Ok(self.message_start(message)),
             StreamEvent::ContentBlockStart {
@@ -83,7 +82,7 @@ impl Assembler {
             StreamEvent::MessageDelta { delta, usage } => Ok(self.message_delta(delta, usage)),
             StreamEvent::MessageStop => self.message_stop(),
             StreamEvent::Ping => Ok(Vec::new()),
-            StreamEvent::Error { error } => Err(error::from_body(&error)),
+            StreamEvent::Error { error } => Err(error.into()),
             StreamEvent::Unknown => {
                 tracing::debug!("ignoring an unknown stream event");
                 Ok(Vec::new())
@@ -96,7 +95,7 @@ impl Assembler {
             self.model = model;
         }
         if let Some(usage) = &message.usage {
-            merge_usage(&mut self.usage, usage);
+            usage.apply(&mut self.usage);
         }
 
         vec![Event::MessageStart {
@@ -165,7 +164,9 @@ impl Assembler {
             .partials
             .get_mut(index)
             .and_then(Option::as_mut)
-            .ok_or_else(|| protocol(format!("delta for block {index}, which hasn't started")))?;
+            .ok_or_else(|| {
+                LlmError::protocol(format!("delta for block {index}, which hasn't started"))
+            })?;
         let event = match (partial, delta) {
             (Partial::Text { text: buf, .. }, Delta::TextDelta { text }) => {
                 buf.push_str(&text);
@@ -215,7 +216,9 @@ impl Assembler {
             .partials
             .get_mut(index)
             .and_then(Option::take)
-            .ok_or_else(|| protocol(format!("stop for block {index}, which hasn't started")))?;
+            .ok_or_else(|| {
+                LlmError::protocol(format!("stop for block {index}, which hasn't started"))
+            })?;
         let block = self.finish_block(partial);
         if self.blocks.len() <= index {
             self.blocks.resize_with(index + 1, || None);
@@ -297,14 +300,13 @@ impl Assembler {
     }
 
     fn message_delta(&mut self, delta: MessageDelta, usage: Option<UsageBody>) -> Vec<Event> {
-        if let Some(reason) = delta.stop_reason {
-            let category = delta.stop_details.and_then(|d| d.category);
-            self.stop = Some(stop_reason(&reason, category));
+        if let Some(stop) = delta.stop_reason() {
+            self.stop = Some(stop);
         }
 
         match usage {
             Some(usage) => {
-                merge_usage(&mut self.usage, &usage);
+                usage.apply(&mut self.usage);
                 vec![Event::Usage(self.usage)]
             }
             None => Vec::new(),
@@ -333,7 +335,7 @@ impl Assembler {
         let stop = self
             .stop
             .take()
-            .ok_or_else(|| protocol("message ended without a stop reason"))?;
+            .ok_or_else(|| LlmError::protocol("message ended without a stop reason"))?;
         let mut content: Vec<Block> = std::mem::take(&mut self.blocks)
             .into_iter()
             .flatten()
@@ -368,35 +370,40 @@ impl Assembler {
     }
 }
 
-fn stop_reason(reason: &str, category: Option<String>) -> StopReason {
-    match reason {
-        "end_turn" => StopReason::EndTurn,
-        "tool_use" => StopReason::ToolUse,
-        "max_tokens" => StopReason::MaxTokens,
-        "stop_sequence" => StopReason::StopSequence,
-        "pause_turn" => StopReason::PauseTurn,
-        "refusal" => StopReason::Refusal { category },
-        other => StopReason::Other {
-            reason: other.to_string(),
-        },
+impl MessageDelta {
+    /// The stop reason, if this delta carries one.
+    fn stop_reason(self) -> Option<StopReason> {
+        let category = self.stop_details.and_then(|d| d.category);
+
+        self.stop_reason.map(|reason| match reason.as_str() {
+            "end_turn" => StopReason::EndTurn,
+            "tool_use" => StopReason::ToolUse,
+            "max_tokens" => StopReason::MaxTokens,
+            "stop_sequence" => StopReason::StopSequence,
+            "pause_turn" => StopReason::PauseTurn,
+            "refusal" => StopReason::Refusal { category },
+            _ => StopReason::Other { reason },
+        })
     }
 }
 
-/// Usage arrives in pieces: input and cache counts in `message_start`, the cumulative
-/// output count in `message_delta`. Later values replace earlier ones.
-fn merge_usage(usage: &mut Usage, body: &UsageBody) {
-    let pairs = [
-        (&mut usage.input_tokens, body.input_tokens),
-        (&mut usage.output_tokens, body.output_tokens),
-        (&mut usage.cache_read_tokens, body.cache_read_input_tokens),
-        (
-            &mut usage.cache_write_tokens,
-            body.cache_creation_input_tokens,
-        ),
-    ];
-    for (field, value) in pairs {
-        if let Some(value) = value {
-            *field = value;
+impl UsageBody {
+    /// Usage arrives in pieces: input and cache counts in `message_start`, the cumulative
+    /// output count in `message_delta`. Values present here replace earlier ones.
+    fn apply(&self, usage: &mut Usage) {
+        let pairs = [
+            (&mut usage.input_tokens, self.input_tokens),
+            (&mut usage.output_tokens, self.output_tokens),
+            (&mut usage.cache_read_tokens, self.cache_read_input_tokens),
+            (
+                &mut usage.cache_write_tokens,
+                self.cache_creation_input_tokens,
+            ),
+        ];
+        for (field, value) in pairs {
+            if let Some(value) = value {
+                *field = value;
+            }
         }
     }
 }
@@ -408,10 +415,6 @@ fn str_field(map: &Map<String, Value>, field: &str) -> String {
         .to_string()
 }
 
-fn protocol(message: impl Into<String>) -> LlmError {
-    LlmError::new(ErrorKind::Protocol, message)
-}
-
 /// Cases that can't be recorded on demand (a server error mid-stream, a safety refusal,
 /// redacted thinking) are tested here with event shapes from Anthropic's documentation.
 /// Everything that can be recorded is tested against real recordings in
@@ -419,6 +422,7 @@ fn protocol(message: impl Into<String>) -> LlmError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::ErrorKind;
     use serde_json::json;
 
     fn feed(events: &[Value]) -> Result<Vec<Event>, LlmError> {

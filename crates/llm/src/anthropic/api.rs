@@ -209,7 +209,7 @@ pub struct ErrorResponse {
 #[derive(Debug, Deserialize)]
 pub struct ErrorBody {
     #[serde(rename = "type")]
-    pub kind: String,
+    pub error_type: String,
     pub message: String,
     /// Set on some errors, e.g. `enforced_spend_limit_reached`.
     pub error_code: Option<String>,

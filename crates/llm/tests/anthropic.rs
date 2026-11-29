@@ -11,7 +11,7 @@ use std::time::Duration;
 use std::sync::Arc;
 
 use futures_util::StreamExt;
-use hame_llm::anthropic::{self, request};
+use hame_llm::anthropic::{self, api::MessagesRequest};
 use hame_llm::{
     Block, BlockKind, Completion, ErrorKind, Event, LlmError, Message, Provider, ProviderId,
     Providers, Request, Role, StopReason, ToolDef,
@@ -44,7 +44,7 @@ fn adapter(server: &FakeServer) -> Arc<dyn Provider> {
 
 /// The request body the adapter would send, as JSON.
 fn body(request: &Request, credential: &str) -> Value {
-    serde_json::to_value(request::body(request, credential).unwrap()).unwrap()
+    serde_json::to_value(MessagesRequest::new(request, credential).unwrap()).unwrap()
 }
 
 fn weather_tool() -> ToolDef {
@@ -110,7 +110,7 @@ fn block_types(body: &Value, message: usize) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn request_shape_and_headers() {
+async fn requests_carry_the_key_and_version_and_never_sampling_parameters() {
     let server = FakeServer::start(Reply::Sse {
         body: fixture("text"),
         chunk: 4096,
@@ -160,13 +160,13 @@ async fn request_shape_and_headers() {
 async fn unknown_reasoning_level_is_rejected_before_sending() {
     let mut req = request(vec![Message::user_text("hi")]);
     req.reasoning = Some("turbo".into());
-    let err = request::body(&req, CREDENTIAL).unwrap_err();
+    let err = MessagesRequest::new(&req, CREDENTIAL).unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidRequest);
     assert!(err.message.contains("low, medium, high, xhigh, max"));
 }
 
 #[tokio::test]
-async fn text_stream() {
+async fn a_text_reply_assembles_from_exactly_its_deltas() {
     let (events, err) = run("text", 4096).await;
     assert!(err.is_none(), "{err:?}");
     assert!(matches!(
@@ -210,7 +210,7 @@ async fn chunking_never_changes_the_result() {
 }
 
 #[tokio::test]
-async fn thinking_and_tool_use() {
+async fn a_thinking_reply_keeps_its_signature_and_its_tool_call_runnable() {
     let (events, err) = run("thinking_tool", 64).await;
     assert!(err.is_none(), "{err:?}");
     let done = completion(&events);
@@ -470,7 +470,7 @@ async fn citations_are_kept_and_replayed() {
 /// `thinking_tool` conversation with this crate and the real API accepted it (signatures
 /// included). Here we check the adapter still builds exactly that request.
 #[tokio::test]
-async fn the_real_api_accepted_our_replay() {
+async fn the_adapter_still_builds_the_replay_the_real_api_accepted() {
     let (events, err) = run("followup", 64).await;
     assert!(err.is_none(), "{err:?}");
     completion(&events);

@@ -2,7 +2,7 @@
 
 pub mod api;
 mod error;
-pub mod request;
+mod request;
 mod stream;
 
 use std::collections::VecDeque;
@@ -17,6 +17,7 @@ use reqwest::header::HeaderValue;
 
 use crate::provider::{ErrorKind, EventStream, LlmError, Provider};
 use crate::types::{Completion, Event, ProviderId, Request};
+use api::MessagesRequest;
 use stream::Assembler;
 
 pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
@@ -77,7 +78,7 @@ impl Anthropic {
     }
 
     async fn start(&self, request: &Request) -> Result<EventStream, LlmError> {
-        let body = serde_json::to_vec(&request::body(request, &self.credential)?)
+        let body = serde_json::to_vec(&MessagesRequest::new(request, &self.credential)?)
             .map_err(|e| LlmError::new(ErrorKind::InvalidRequest, e.to_string()))?;
         let response = self
             .http
@@ -89,7 +90,7 @@ impl Anthropic {
             .body(body)
             .send()
             .await
-            .map_err(network)?;
+            .map_err(LlmError::network)?;
 
         let status = response.status();
         if !status.is_success() {
@@ -113,7 +114,7 @@ impl Anthropic {
             .header("anthropic-version", API_VERSION)
             .send()
             .await
-            .map_err(network)?;
+            .map_err(LlmError::network)?;
 
         let status = response.status();
         if status.is_success() {
@@ -180,7 +181,7 @@ where
                     }
                     Err(e) => e,
                 },
-                Some(Err(e)) => network(e),
+                Some(Err(e)) => LlmError::network(e),
                 None => LlmError::new(
                     ErrorKind::Network,
                     "stream ended before the message finished",
@@ -192,8 +193,4 @@ where
         }
     })
     .boxed()
-}
-
-fn network(e: impl Display) -> LlmError {
-    LlmError::new(ErrorKind::Network, e.to_string())
 }

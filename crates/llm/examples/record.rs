@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-use hame_llm::anthropic::{self, API_VERSION, DEFAULT_BASE_URL, request};
+use hame_llm::anthropic::{self, API_VERSION, DEFAULT_BASE_URL, api::MessagesRequest};
 use hame_llm::{Block, Message, Request, Role, ToolDef};
 use serde_json::{Value, json};
 
@@ -178,7 +178,7 @@ fn scenarios() -> Vec<Scenario> {
 }
 
 fn body_for(scenario: &Scenario) -> Result<Value, Box<dyn std::error::Error>> {
-    let mut body = serde_json::to_value(request::body(&scenario.request, CREDENTIAL)?)?;
+    let mut body = serde_json::to_value(MessagesRequest::new(&scenario.request, CREDENTIAL)?)?;
     let object = body
         .as_object_mut()
         .ok_or("request body is not an object")?;
@@ -226,6 +226,7 @@ async fn followup_request(
             is_error: false,
         }],
     });
+
     Ok(followup)
 }
 
@@ -278,7 +279,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         if scenario.name == "thinking_tool" {
             let followup = followup_request(&scenario, &bytes).await?;
-            let body = serde_json::to_value(request::body(&followup, CREDENTIAL)?)?;
+            let body = serde_json::to_value(MessagesRequest::new(&followup, CREDENTIAL)?)?;
             let response = send(&client, &key, "followup", &body).await?;
             save(
                 &out,

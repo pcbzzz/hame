@@ -12,157 +12,158 @@ use crate::catalog;
 use crate::provider::{ErrorKind, LlmError};
 use crate::types::{Block, Message, ProviderId, Request, Role};
 
-/// The request body for a streaming Messages call. `credential` decides which stored
-/// reasoning blocks can be sent back: they only work in the account that produced them.
-pub fn body<'a>(request: &'a Request, credential: &str) -> Result<MessagesRequest<'a>, LlmError> {
-    let effort = reasoning_level(request)?;
-    let tools = request
-        .tools
-        .iter()
-        .map(|tool| Tool {
-            name: &tool.name,
-            description: &tool.description,
-            input_schema: &tool.input_schema,
-            eager_input_streaming: true,
-            defer_loading: tool.deferred,
+impl<'a> MessagesRequest<'a> {
+    /// The request body for a streaming Messages call. `credential` decides which stored
+    /// reasoning blocks can be sent back: they only work in the account that produced them.
+    pub fn new(request: &'a Request, credential: &str) -> Result<Self, LlmError> {
+        let tools = request
+            .tools
+            .iter()
+            .map(|tool| Tool {
+                name: &tool.name,
+                description: &tool.description,
+                input_schema: &tool.input_schema,
+                eager_input_streaming: true,
+                defer_loading: tool.deferred,
+            })
+            .collect();
+        let messages = request
+            .messages
+            .iter()
+            .filter_map(|m| MessageParam::new(m, request, credential).transpose())
+            .collect::<Result<_, _>>()?;
+
+        Ok(Self {
+            model: &request.model,
+            max_tokens: request.max_tokens,
+            stream: true,
+            cache_control: CacheControl::Ephemeral,
+            system: request.system.as_deref(),
+            tools,
+            thinking: Thinking::Adaptive {
+                display: ThinkingDisplay::Summarized,
+            },
+            output_config: OutputConfig::for_request(request)?,
+            messages,
         })
-        .collect();
-    let messages = request
-        .messages
-        .iter()
-        .map(|m| message(m, request, credential))
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .flatten()
-        .collect();
-
-    Ok(MessagesRequest {
-        model: &request.model,
-        max_tokens: request.max_tokens,
-        stream: true,
-        cache_control: CacheControl::Ephemeral,
-        system: request.system.as_deref(),
-        tools,
-        thinking: Thinking::Adaptive {
-            display: ThinkingDisplay::Summarized,
-        },
-        output_config: effort.map(|effort| OutputConfig { effort }),
-        messages,
-    })
+    }
 }
 
-/// The effort to send: the request's level if the model has it, else the model's default.
-/// Unknown models pass the level through unchecked.
-fn reasoning_level(request: &Request) -> Result<Option<String>, LlmError> {
-    match (catalog::find(&request.model), &request.reasoning) {
-        (Some(model), Some(level)) if !model.reasoning_levels.contains(&level.as_str()) => {
-            Err(LlmError::new(
+impl OutputConfig {
+    /// The effort to send: the request's level if the model has it, else the model's
+    /// default. Unknown models pass the level through unchecked.
+    fn for_request(request: &Request) -> Result<Option<Self>, LlmError> {
+        let effort = match (catalog::find(&request.model), &request.reasoning) {
+            (Some(model), Some(level)) if !model.reasoning_levels.contains(&level.as_str()) => {
+                return Err(LlmError::new(
+                    ErrorKind::InvalidRequest,
+                    format!(
+                        "{} has no reasoning level `{level}` (levels: {})",
+                        model.id,
+                        model.reasoning_levels.join(", ")
+                    ),
+                ));
+            }
+            (_, Some(level)) => Some(level.clone()),
+            (Some(model), None) => Some(model.default_reasoning.to_string()),
+            (None, None) => None,
+        };
+
+        Ok(effort.map(|effort| Self { effort }))
+    }
+}
+
+impl MessageParam {
+    /// A message, or `None` when nothing in it can be sent to Anthropic.
+    fn new(
+        message: &Message,
+        request: &Request,
+        credential: &str,
+    ) -> Result<Option<Self>, LlmError> {
+        let role = match message.role {
+            Role::User => ApiRole::User,
+            Role::Assistant => ApiRole::Assistant,
+            Role::System => ApiRole::System,
+        };
+        let content = ContentParam::all(&message.content, request, credential)?;
+
+        Ok((!content.is_empty()).then_some(Self { role, content }))
+    }
+}
+
+impl ContentParam {
+    /// The blocks that can be sent to Anthropic, in order.
+    fn all(blocks: &[Block], request: &Request, credential: &str) -> Result<Vec<Self>, LlmError> {
+        blocks
+            .iter()
+            .filter_map(|b| Self::new(b, request, credential).transpose())
+            .collect()
+    }
+
+    /// One block, or `None` when it means nothing to Anthropic. Blocks Anthropic produced
+    /// are sent back as their raw JSON, unchanged.
+    fn new(block: &Block, request: &Request, credential: &str) -> Result<Option<Self>, LlmError> {
+        if let Some(raw) = block.raw()
+            && raw.provider == ProviderId::Anthropic
+        {
+            // Thinking blocks only work in the account that produced them; elsewhere drop
+            // them.
+            if matches!(block, Block::Reasoning { .. }) && raw.credential != credential {
+                return Ok(None);
+            }
+            return Ok(Some(Self::Replayed(raw.json.clone())));
+        }
+
+        let param = match block {
+            Block::Text { text, .. } => BlockParam::Text { text: text.clone() },
+            Block::Image { attachment } => BlockParam::Image {
+                source: Base64Source::new(attachment, request)?,
+            },
+            Block::Document { attachment } => BlockParam::Document {
+                source: Base64Source::new(attachment, request)?,
+            },
+            Block::ToolUse {
+                id, name, input, ..
+            } => BlockParam::ToolUse {
+                id: id.clone(),
+                name: name.clone(),
+                input: input.clone(),
+            },
+            Block::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } => BlockParam::ToolResult {
+                tool_use_id: tool_use_id.clone(),
+                content: Self::all(content, request, credential)?,
+                is_error: *is_error,
+            },
+            Block::ToolReference { name } => BlockParam::ToolReference {
+                tool_name: name.clone(),
+            },
+            // Another provider's reasoning or unknown blocks mean nothing to Anthropic.
+            Block::Reasoning { .. } | Block::Other { .. } => return Ok(None),
+        };
+
+        Ok(Some(Self::Block(param)))
+    }
+}
+
+impl Base64Source {
+    /// An attachment's bytes, from the request.
+    fn new(attachment: &Attachment, request: &Request) -> Result<Self, LlmError> {
+        let bytes = request.attachments.get(&attachment.hash).ok_or_else(|| {
+            LlmError::new(
                 ErrorKind::InvalidRequest,
-                format!(
-                    "{} has no reasoning level `{level}` (levels: {})",
-                    model.id,
-                    model.reasoning_levels.join(", ")
-                ),
-            ))
-        }
-        (_, Some(level)) => Ok(Some(level.clone())),
-        (Some(model), None) => Ok(Some(model.default_reasoning.to_string())),
-        (None, None) => Ok(None),
+                format!("the request lacks attachment {}", attachment.hash),
+            )
+        })?;
+
+        Ok(Self {
+            media_type: attachment.media_type.clone(),
+            data: STANDARD.encode(bytes),
+        })
     }
-}
-
-/// A message, or `None` when nothing in it can be sent to Anthropic.
-fn message(
-    message: &Message,
-    request: &Request,
-    credential: &str,
-) -> Result<Option<MessageParam>, LlmError> {
-    let role = match message.role {
-        Role::User => ApiRole::User,
-        Role::Assistant => ApiRole::Assistant,
-        Role::System => ApiRole::System,
-    };
-    let content = blocks(&message.content, request, credential)?;
-
-    Ok((!content.is_empty()).then_some(MessageParam { role, content }))
-}
-
-fn blocks(
-    blocks: &[Block],
-    request: &Request,
-    credential: &str,
-) -> Result<Vec<ContentParam>, LlmError> {
-    let content = blocks
-        .iter()
-        .map(|b| block(b, request, credential))
-        .collect::<Result<Vec<_>, _>>()?;
-
-    Ok(content.into_iter().flatten().collect())
-}
-
-/// One content block. Blocks Anthropic produced are sent back as their raw JSON, unchanged.
-fn block(
-    block: &Block,
-    request: &Request,
-    credential: &str,
-) -> Result<Option<ContentParam>, LlmError> {
-    if let Some(raw) = block.raw()
-        && raw.provider == ProviderId::Anthropic
-    {
-        // Thinking blocks only work in the account that produced them; elsewhere drop them.
-        if matches!(block, Block::Reasoning { .. }) && raw.credential != credential {
-            return Ok(None);
-        }
-        return Ok(Some(ContentParam::Replayed(raw.json.clone())));
-    }
-
-    let param = match block {
-        Block::Text { text, .. } => BlockParam::Text { text: text.clone() },
-        Block::Image { attachment } => BlockParam::Image {
-            source: source(attachment, request)?,
-        },
-        Block::Document { attachment } => BlockParam::Document {
-            source: source(attachment, request)?,
-        },
-        Block::ToolUse {
-            id, name, input, ..
-        } => BlockParam::ToolUse {
-            id: id.clone(),
-            name: name.clone(),
-            input: input.clone(),
-        },
-        Block::ToolResult {
-            tool_use_id,
-            content,
-            is_error,
-        } => BlockParam::ToolResult {
-            tool_use_id: tool_use_id.clone(),
-            content: blocks(content, request, credential)?,
-            is_error: *is_error,
-        },
-        Block::ToolReference { name } => BlockParam::ToolReference {
-            tool_name: name.clone(),
-        },
-        // Another provider's reasoning or unknown blocks mean nothing to Anthropic.
-        Block::Reasoning { .. } | Block::Other { .. } => return Ok(None),
-    };
-
-    Ok(Some(ContentParam::Block(param)))
-}
-
-/// An attachment's bytes, from the request, as the base64 source Anthropic takes.
-fn source(attachment: &Attachment, request: &Request) -> Result<Base64Source, LlmError> {
-    let bytes = request.attachments.get(&attachment.hash).ok_or_else(|| {
-        LlmError::new(
-            ErrorKind::InvalidRequest,
-            format!("the request lacks attachment {}", attachment.hash),
-        )
-    })?;
-
-    Ok(Base64Source {
-        media_type: attachment.media_type.clone(),
-        data: STANDARD.encode(bytes),
-    })
 }
 
 #[cfg(test)]
@@ -173,7 +174,7 @@ mod tests {
     use crate::types::ToolDef;
 
     #[test]
-    fn deferred_tools_tool_references_and_attachments() {
+    fn deferred_tools_tool_references_and_attachments_are_sent_in_the_api_shape() {
         let tool = |name: &str, deferred| ToolDef {
             name: name.into(),
             description: "d".into(),
@@ -208,7 +209,7 @@ mod tests {
             attachments: [("ab12".to_string(), "%PDF-".into())].into(),
         };
 
-        let body = serde_json::to_value(body(&request, "cred").unwrap()).unwrap();
+        let body = serde_json::to_value(MessagesRequest::new(&request, "cred").unwrap()).unwrap();
 
         assert!(body["tools"][0].get("defer_loading").is_none());
         assert_eq!(body["tools"][1]["defer_loading"], json!(true));
@@ -244,7 +245,7 @@ mod tests {
             attachments: Default::default(),
         };
 
-        let error = body(&request, "cred").unwrap_err();
+        let error = MessagesRequest::new(&request, "cred").unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::InvalidRequest);
     }

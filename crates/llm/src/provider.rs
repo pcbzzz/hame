@@ -44,6 +44,16 @@ impl LlmError {
         }
     }
 
+    /// A connection that failed or dropped.
+    pub fn network(error: impl std::fmt::Display) -> Self {
+        Self::new(ErrorKind::Network, error.to_string())
+    }
+
+    /// Something from the provider that couldn't be understood.
+    pub fn protocol(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Protocol, message)
+    }
+
     pub fn retryable(&self) -> bool {
         self.kind.retryable()
     }
