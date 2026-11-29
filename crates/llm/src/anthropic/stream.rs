@@ -7,9 +7,9 @@
 
 use serde_json::{Map, Value};
 
-use crate::anthropic::error;
+use super::api::{Delta, MessageDelta, MessageStart, StreamEvent, UsageBody};
+use super::error;
 use crate::provider::{ErrorKind, LlmError};
-use crate::sse::SseEvent;
 use crate::types::{
     Block, BlockKind, Completion, Event, Message, ProviderId, Raw, Role, StopReason, Usage,
 };
@@ -68,61 +68,45 @@ impl Assembler {
         self.done
     }
 
-    /// Handles one SSE event, returning the canonical events it produces.
-    pub(crate) fn handle(&mut self, sse: &SseEvent) -> Result<Vec<Event>, LlmError> {
-        let data: Value = serde_json::from_str(&sse.data)
-            .map_err(|e| protocol(format!("invalid JSON in `{}` event: {e}", sse.event)))?;
-        let kind = data
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or(&sse.event);
-        match kind {
-            "message_start" => self.message_start(&data),
-            "content_block_start" => self.block_start(&data),
-            "content_block_delta" => self.block_delta(&data),
-            "content_block_stop" => self.block_stop(&data),
-            "message_delta" => self.message_delta(&data),
-            "message_stop" => self.message_stop(),
-            "ping" => Ok(Vec::new()),
-            "error" => Err(error::from_stream_event(&data)),
-            other => {
-                tracing::debug!(event = other, "ignoring unknown stream event");
+    /// Handles one server-sent event's data, returning the canonical events it produces.
+    pub(crate) fn handle(&mut self, data: &str) -> Result<Vec<Event>, LlmError> {
+        let event: StreamEvent = serde_json::from_str(data)
+            .map_err(|e| protocol(format!("invalid stream event: {e}")))?;
+        match event {
+            StreamEvent::MessageStart { message } => Ok(self.message_start(message)),
+            StreamEvent::ContentBlockStart {
+                index,
+                content_block,
+            } => Ok(self.block_start(index, content_block)),
+            StreamEvent::ContentBlockDelta { index, delta } => self.block_delta(index, delta),
+            StreamEvent::ContentBlockStop { index } => self.block_stop(index),
+            StreamEvent::MessageDelta { delta, usage } => Ok(self.message_delta(delta, usage)),
+            StreamEvent::MessageStop => self.message_stop(),
+            StreamEvent::Ping => Ok(Vec::new()),
+            StreamEvent::Error { error } => Err(error::from_body(&error)),
+            StreamEvent::Unknown => {
+                tracing::debug!("ignoring an unknown stream event");
                 Ok(Vec::new())
             }
         }
     }
 
-    fn message_start(&mut self, data: &Value) -> Result<Vec<Event>, LlmError> {
-        let message = data
-            .get("message")
-            .ok_or_else(|| protocol("message_start without message"))?;
-        if let Some(model) = message.get("model").and_then(Value::as_str) {
-            self.model = model.to_string();
+    fn message_start(&mut self, message: MessageStart) -> Vec<Event> {
+        if let Some(model) = message.model {
+            self.model = model;
         }
-        if let Some(usage) = message.get("usage") {
+        if let Some(usage) = &message.usage {
             merge_usage(&mut self.usage, usage);
         }
-        Ok(vec![Event::MessageStart {
-            id: message
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+
+        vec![Event::MessageStart {
+            id: message.id,
             model: self.model.clone(),
-        }])
+        }]
     }
 
-    fn block_start(&mut self, data: &Value) -> Result<Vec<Event>, LlmError> {
-        let index = index(data)?;
-        let start = data
-            .get("content_block")
-            .and_then(Value::as_object)
-            .cloned()
-            .ok_or_else(|| protocol("content_block_start without content_block"))?;
-        let block_type = start
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+    fn block_start(&mut self, index: usize, start: Map<String, Value>) -> Vec<Event> {
+        let block_type = str_field(&start, "type");
         let (partial, kind) = match block_type.as_str() {
             "text" => (
                 Partial::Text {
@@ -160,86 +144,73 @@ impl Assembler {
                     BlockKind::ToolUse { id, name },
                 )
             }
-            other => (
+            _ => (
                 Partial::Other {
                     start,
                     input: String::new(),
                 },
-                BlockKind::Other(other.to_string()),
+                BlockKind::Other(block_type),
             ),
         };
         if self.partials.len() <= index {
             self.partials.resize_with(index + 1, || None);
         }
         self.partials[index] = Some(partial);
-        Ok(vec![Event::BlockStart { index, kind }])
+
+        vec![Event::BlockStart { index, kind }]
     }
 
-    fn block_delta(&mut self, data: &Value) -> Result<Vec<Event>, LlmError> {
-        let index = index(data)?;
-        let delta = data
-            .get("delta")
-            .ok_or_else(|| protocol("content_block_delta without delta"))?;
-        let delta_type = delta.get("type").and_then(Value::as_str).unwrap_or("");
-        let text = |field: &str| {
-            delta
-                .get(field)
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string()
-        };
+    fn block_delta(&mut self, index: usize, delta: Delta) -> Result<Vec<Event>, LlmError> {
         let partial = self
             .partials
             .get_mut(index)
             .and_then(Option::as_mut)
             .ok_or_else(|| protocol(format!("delta for block {index}, which hasn't started")))?;
-        let event = match (partial, delta_type) {
-            (Partial::Text { text: buf, .. }, "text_delta") => {
-                let t = text("text");
-                buf.push_str(&t);
-                Some(Event::TextDelta { index, text: t })
+        let event = match (partial, delta) {
+            (Partial::Text { text: buf, .. }, Delta::TextDelta { text }) => {
+                buf.push_str(&text);
+                Some(Event::TextDelta { index, text })
             }
-            (Partial::Text { citations, .. }, "citations_delta") => {
-                if let Some(citation) = delta.get("citation") {
-                    citations.push(citation.clone());
-                }
+            (Partial::Text { citations, .. }, Delta::CitationsDelta { citation }) => {
+                citations.push(citation);
                 None
             }
-            (Partial::Thinking { thinking, .. }, "thinking_delta") => {
-                let t = text("thinking");
-                thinking.push_str(&t);
-                Some(Event::ReasoningDelta { index, text: t })
-            }
-            (Partial::Thinking { signature, .. }, "signature_delta") => {
-                signature.push_str(&text("signature"));
-                None
-            }
-            (Partial::ToolUse { input, .. }, "input_json_delta") => {
-                let fragment = text("partial_json");
-                input.push_str(&fragment);
-                Some(Event::ToolInputDelta {
+            (Partial::Thinking { thinking: buf, .. }, Delta::ThinkingDelta { thinking }) => {
+                buf.push_str(&thinking);
+                Some(Event::ReasoningDelta {
                     index,
-                    partial_json: fragment,
+                    text: thinking,
                 })
             }
-            (Partial::Other { input, .. }, "input_json_delta") => {
-                input.push_str(&text("partial_json"));
+            (Partial::Thinking { signature: buf, .. }, Delta::SignatureDelta { signature }) => {
+                buf.push_str(&signature);
                 None
             }
-            (_, other) => {
+            (Partial::ToolUse { input, .. }, Delta::InputJsonDelta { partial_json }) => {
+                input.push_str(&partial_json);
+                Some(Event::ToolInputDelta {
+                    index,
+                    partial_json,
+                })
+            }
+            (Partial::Other { input, .. }, Delta::InputJsonDelta { partial_json }) => {
+                input.push_str(&partial_json);
+                None
+            }
+            (_, delta) => {
                 tracing::debug!(
                     index,
-                    delta = other,
-                    "ignoring delta this crate doesn't assemble"
+                    ?delta,
+                    "ignoring a delta this crate doesn't assemble"
                 );
                 None
             }
         };
+
         Ok(event.into_iter().collect())
     }
 
-    fn block_stop(&mut self, data: &Value) -> Result<Vec<Event>, LlmError> {
-        let index = index(data)?;
+    fn block_stop(&mut self, index: usize) -> Result<Vec<Event>, LlmError> {
         let partial = self
             .partials
             .get_mut(index)
@@ -250,6 +221,7 @@ impl Assembler {
             self.blocks.resize_with(index + 1, || None);
         }
         self.blocks[index] = Some(block.clone());
+
         Ok(vec![Event::BlockStop { index, block }])
     }
 
@@ -324,23 +296,19 @@ impl Assembler {
         }
     }
 
-    fn message_delta(&mut self, data: &Value) -> Result<Vec<Event>, LlmError> {
-        let delta = data.get("delta");
-        if let Some(reason) = delta
-            .and_then(|d| d.get("stop_reason"))
-            .and_then(Value::as_str)
-        {
-            let details = delta
-                .and_then(|d| d.get("stop_details"))
-                .or_else(|| data.get("stop_details"));
-            self.stop = Some(stop_reason(reason, details));
+    fn message_delta(&mut self, delta: MessageDelta, usage: Option<UsageBody>) -> Vec<Event> {
+        if let Some(reason) = delta.stop_reason {
+            let category = delta.stop_details.and_then(|d| d.category);
+            self.stop = Some(stop_reason(&reason, category));
         }
-        let mut events = Vec::new();
-        if let Some(usage) = data.get("usage") {
-            merge_usage(&mut self.usage, usage);
-            events.push(Event::Usage(self.usage));
+
+        match usage {
+            Some(usage) => {
+                merge_usage(&mut self.usage, &usage);
+                vec![Event::Usage(self.usage)]
+            }
+            None => Vec::new(),
         }
-        Ok(events)
     }
 
     fn message_stop(&mut self) -> Result<Vec<Event>, LlmError> {
@@ -400,19 +368,14 @@ impl Assembler {
     }
 }
 
-fn stop_reason(reason: &str, details: Option<&Value>) -> StopReason {
+fn stop_reason(reason: &str, category: Option<String>) -> StopReason {
     match reason {
         "end_turn" => StopReason::EndTurn,
         "tool_use" => StopReason::ToolUse,
         "max_tokens" => StopReason::MaxTokens,
         "stop_sequence" => StopReason::StopSequence,
         "pause_turn" => StopReason::PauseTurn,
-        "refusal" => StopReason::Refusal {
-            category: details
-                .and_then(|d| d.get("category"))
-                .and_then(Value::as_str)
-                .map(str::to_string),
-        },
+        "refusal" => StopReason::Refusal { category },
         other => StopReason::Other {
             reason: other.to_string(),
         },
@@ -421,27 +384,21 @@ fn stop_reason(reason: &str, details: Option<&Value>) -> StopReason {
 
 /// Usage arrives in pieces: input and cache counts in `message_start`, the cumulative
 /// output count in `message_delta`. Later values replace earlier ones.
-fn merge_usage(usage: &mut Usage, value: &Value) {
-    let field = |name: &str| value.get(name).and_then(Value::as_u64);
-    if let Some(n) = field("input_tokens") {
-        usage.input_tokens = n;
+fn merge_usage(usage: &mut Usage, body: &UsageBody) {
+    let pairs = [
+        (&mut usage.input_tokens, body.input_tokens),
+        (&mut usage.output_tokens, body.output_tokens),
+        (&mut usage.cache_read_tokens, body.cache_read_input_tokens),
+        (
+            &mut usage.cache_write_tokens,
+            body.cache_creation_input_tokens,
+        ),
+    ];
+    for (field, value) in pairs {
+        if let Some(value) = value {
+            *field = value;
+        }
     }
-    if let Some(n) = field("output_tokens") {
-        usage.output_tokens = n;
-    }
-    if let Some(n) = field("cache_read_input_tokens") {
-        usage.cache_read_tokens = n;
-    }
-    if let Some(n) = field("cache_creation_input_tokens") {
-        usage.cache_write_tokens = n;
-    }
-}
-
-fn index(data: &Value) -> Result<usize, LlmError> {
-    data.get("index")
-        .and_then(Value::as_u64)
-        .map(|i| i as usize)
-        .ok_or_else(|| protocol("event without an index"))
 }
 
 fn str_field(map: &Map<String, Value>, field: &str) -> String {
@@ -468,11 +425,7 @@ mod tests {
         let mut assembler = Assembler::new("claude-opus-5-5", "cred");
         let mut out = Vec::new();
         for data in events {
-            let sse = SseEvent {
-                event: data["type"].as_str().unwrap().to_string(),
-                data: data.to_string(),
-            };
-            out.extend(assembler.handle(&sse)?);
+            out.extend(assembler.handle(&data.to_string())?);
         }
         Ok(out)
     }

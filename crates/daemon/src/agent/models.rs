@@ -6,9 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use hame_llm::Provider;
-use hame_llm::anthropic::{Anthropic, AnthropicConfig};
 use hame_llm::catalog;
-use hame_proto::conversation::ProviderId;
 
 use crate::config::ConfigService;
 use crate::credentials::Credentials;
@@ -49,22 +47,20 @@ impl ModelSource for ConfiguredModels {
                 .map_err(|e| e.message)?;
             let settings = resolution.settings;
             let model = settings.model.value;
-            let info = catalog::find(&model);
-            let provider = match info.map(|m| m.provider) {
-                Some(ProviderId::Anthropic) => "anthropic",
-                None if model.starts_with("claude-") => "anthropic",
-                None => return Err(format!("unknown model `{model}`")),
-            };
-            let chosen = settings.credentials.get(provider).map(|c| c.value.as_str());
-            let (credential, secret) = self.credentials.for_provider(provider, chosen).await?;
-            let mut config = AnthropicConfig::new(secret, credential.id);
-            config.base_url = self.credentials.anthropic_base_url().to_string();
-            let adapter = Anthropic::new(config).map_err(|e| e.message)?;
+            let provider =
+                catalog::provider(&model).ok_or_else(|| format!("unknown model `{model}`"))?;
+            let chosen = settings
+                .credentials
+                .get(provider.as_str())
+                .map(|c| c.value.as_str());
+            let adapter = self.credentials.connect(provider, chosen).await?;
+
             Ok(ModelChoice {
-                max_tokens: info.map_or(DEFAULT_MAX_TOKENS, |m| m.max_output_tokens),
+                max_tokens: catalog::find(&model)
+                    .map_or(DEFAULT_MAX_TOKENS, |m| m.max_output_tokens),
                 reasoning: settings.reasoning.map(|r| r.value),
                 model,
-                provider: Arc::new(adapter),
+                provider: adapter,
             })
         })
     }

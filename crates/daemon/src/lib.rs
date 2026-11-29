@@ -18,11 +18,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use hame_llm::{LlmError, Providers};
 use hame_platform::fs::PrivatePath;
 use hame_platform::lock::{LockError, SingletonLock};
 use hame_platform::paths::Paths;
 use hame_platform::socket;
-use hame_store::{Store, StoreError};
+use hame_store::{Blobs, Store, StoreError};
 use interprocess::local_socket::tokio::prelude::*;
 use tokio::sync::watch;
 use tracing::{info, warn};
@@ -37,6 +38,8 @@ pub enum RunError {
     Store(#[from] StoreError),
     #[error("opening the secret store: {0}")]
     Secrets(#[from] secrets::SecretError),
+    #[error("setting up HTTP: {0}")]
+    Http(LlmError),
     #[error("{context}: {source}")]
     Io {
         context: String,
@@ -84,6 +87,7 @@ pub(crate) struct Shared {
     pub credentials: Arc<credentials::Credentials>,
     pub config: Arc<config::ConfigService>,
     pub agents: Arc<agent::Agents>,
+    pub blobs: Blobs,
 }
 
 /// Runs the daemon until `stop` completes or a client calls `daemon.shutdown`.
@@ -105,10 +109,28 @@ pub async fn run(paths: Paths, stop: impl Future<Output = ()>) -> Result<(), Run
             .map_err(io_err(format!("creating {}", dir.display())))?;
     }
     let store = Store::open(&paths.database())?;
+    // Attachment files are written before the events that refer to them, so a crash can
+    // leave files nothing refers to; nothing is writing yet, so they can go.
+    let blobs = Blobs::new(paths.blobs());
+    let referenced = store.read(|tx| tx.sessions().attachments()).await?;
+    let swept = blobs
+        .sweep(&referenced)
+        .map_err(io_err(format!("sweeping {}", paths.blobs().display())))?;
+    if swept > 0 {
+        tracing::info!(swept, "removed attachment files nothing refers to");
+    }
     let secrets = secrets::open(&paths)?;
     let listener = socket_path.bind()?;
 
-    let credentials = Arc::new(credentials::Credentials::new(store.clone(), secrets));
+    // `HAME_ANTHROPIC_BASE_URL` points Anthropic requests elsewhere (for tests).
+    let anthropic_url = std::env::var("HAME_ANTHROPIC_BASE_URL")
+        .unwrap_or_else(|_| hame_llm::anthropic::DEFAULT_BASE_URL.to_string());
+    let providers = Providers::new(anthropic_url).map_err(RunError::Http)?;
+    let credentials = Arc::new(credentials::Credentials::new(
+        store.clone(),
+        secrets,
+        providers,
+    ));
     let config = config::ConfigService::start(&paths, store.clone());
     let agents = agent::Agents::new(
         store.clone(),
@@ -116,7 +138,7 @@ pub async fn run(paths: Paths, stop: impl Future<Output = ()>) -> Result<(), Run
             config: Arc::clone(&config),
             credentials: Arc::clone(&credentials),
         }),
-        tools::Tools::builtin(Arc::new(tools::FileStates::default())),
+        tools::Tools::builtin(Arc::new(tools::FileStates::default()), blobs.clone()),
         Arc::new(agent::gate::ConfiguredGate {
             config: Arc::clone(&config),
             store: store.clone(),
@@ -129,6 +151,7 @@ pub async fn run(paths: Paths, stop: impl Future<Output = ()>) -> Result<(), Run
         }),
         agent::LoopOptions::default(),
         paths.results(),
+        blobs.clone(),
     );
     // Turns the last daemon was in the middle of end as interrupted (D73).
     agents.recover().await?;
@@ -142,6 +165,7 @@ pub async fn run(paths: Paths, stop: impl Future<Output = ()>) -> Result<(), Run
         config,
         agents,
         store,
+        blobs,
     });
     info!(pid = std::process::id(), socket = %socket_path.as_path().display(), "daemon started");
 

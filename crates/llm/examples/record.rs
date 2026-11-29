@@ -77,6 +77,7 @@ fn req(
         tools,
         reasoning: Some(reasoning.into()),
         max_tokens,
+        attachments: Default::default(),
     }
 }
 
@@ -177,7 +178,7 @@ fn scenarios() -> Vec<Scenario> {
 }
 
 fn body_for(scenario: &Scenario) -> Result<Value, Box<dyn std::error::Error>> {
-    let mut body = request::body(&scenario.request, CREDENTIAL)?;
+    let mut body = serde_json::to_value(request::body(&scenario.request, CREDENTIAL)?)?;
     let object = body
         .as_object_mut()
         .ok_or("request body is not an object")?;
@@ -201,11 +202,11 @@ fn body_for(scenario: &Scenario) -> Result<Value, Box<dyn std::error::Error>> {
 
 /// The next turn of the `thinking_tool` conversation: the recorded reply sent back as this
 /// crate replays it, plus a tool result.
-fn followup_request(
+async fn followup_request(
     thinking_tool: &Scenario,
     recorded: &[u8],
 ) -> Result<Request, Box<dyn std::error::Error>> {
-    let reply = anthropic::assemble(recorded, &thinking_tool.request.model, CREDENTIAL)?;
+    let reply = anthropic::assemble(recorded, &thinking_tool.request.model, CREDENTIAL).await?;
     let tool_id = reply
         .message
         .content
@@ -276,8 +277,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         save(&out, &format!("{}.sse", scenario.name), &bytes)?;
 
         if scenario.name == "thinking_tool" {
-            let followup = followup_request(&scenario, &bytes)?;
-            let body = request::body(&followup, CREDENTIAL)?;
+            let followup = followup_request(&scenario, &bytes).await?;
+            let body = serde_json::to_value(request::body(&followup, CREDENTIAL)?)?;
             let response = send(&client, &key, "followup", &body).await?;
             save(
                 &out,

@@ -1,27 +1,26 @@
 //! The provider interface and error classification shared by every adapter.
 
-use std::future::Future;
-use std::pin::Pin;
 use std::time::Duration;
 
-use tokio::sync::mpsc;
+use futures_util::future::BoxFuture;
+use futures_util::stream::BoxStream;
 
 use crate::types::{Event, ProviderId, Request};
 
-/// Events from one model response, in order. The stream ends after `Event::Done` or an
-/// error. Dropping the receiver cancels the request.
-pub type EventStream = mpsc::Receiver<Result<Event, LlmError>>;
+/// Events from one model response, in order, read from the provider as they're polled.
+/// The stream ends after `Event::Done` or an error. Dropping it cancels the request.
+pub type EventStream = BoxStream<'static, Result<Event, LlmError>>;
 
-/// A model API. Object-safe, so the agent loop can hold `Box<dyn Provider>`.
-pub trait Provider: Send + Sync {
+/// A model API. Object-safe, so the agent loop can hold `Arc<dyn Provider>`.
+pub trait Provider: Send + Sync + std::fmt::Debug {
     fn id(&self) -> ProviderId;
 
     /// Starts a streaming request. Errors before any output (bad request, auth, rate
     /// limit) are returned here; errors mid-stream arrive on the stream.
-    fn stream<'a>(
-        &'a self,
-        request: &'a Request,
-    ) -> Pin<Box<dyn Future<Output = Result<EventStream, LlmError>> + Send + 'a>>;
+    fn stream<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<EventStream, LlmError>>;
+
+    /// Checks the credential with a call that costs nothing.
+    fn verify(&self) -> BoxFuture<'_, Result<(), LlmError>>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

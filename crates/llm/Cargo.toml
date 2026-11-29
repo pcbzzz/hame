@@ -7,7 +7,10 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
 bytes.workspace = true
+eventsource-stream.workspace = true
+futures-util = { workspace = true, features = ["std"] }
 hame-proto.workspace = true
 reqwest.workspace = true
 serde.workspace = true

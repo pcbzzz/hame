@@ -61,6 +61,16 @@ pub fn find(id: &str) -> Option<&'static ModelInfo> {
     MODELS.iter().find(|m| m.id == id)
 }
 
+/// The provider serving `model`: the catalog's entry, or Anthropic for a Claude model the
+/// catalog doesn't know yet.
+pub fn provider(model: &str) -> Option<ProviderId> {
+    find(model).map(|m| m.provider).or_else(|| {
+        model
+            .starts_with("claude-")
+            .then_some(ProviderId::Anthropic)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

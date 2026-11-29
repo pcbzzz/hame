@@ -14,7 +14,8 @@ const MIGRATIONS: &[M<'static>] = &[
     // 1: sessions with their event logs and inboxes; credential metadata (secrets live in
     // the keychain or a private file) and every credential id ever issued, so none is
     // reused; trusted projects, by canonical path; "don't ask again" grants for a session,
-    // project or workspace (keyed by the session id or the folder).
+    // project or workspace (keyed by the session id or the folder); and every attachment an
+    // event refers to, so attachment files nothing refers to can be swept.
     M::up(
         r"
     CREATE TABLE sessions (
@@ -74,6 +75,10 @@ const MIGRATIONS: &[M<'static>] = &[
         rule       TEXT    NOT NULL,
         created_at INTEGER NOT NULL,
         UNIQUE (scope, key, rule)
+    ) STRICT;
+
+    CREATE TABLE attachments (
+        hash TEXT PRIMARY KEY
     ) STRICT;
     ",
     ),

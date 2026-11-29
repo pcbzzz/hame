@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use hame_llm::anthropic::{Anthropic, AnthropicConfig};
+use hame_llm::{Provider, ProviderId, Providers};
 use hame_proto::control::credential::CredentialAdd;
 use hame_proto::control::credential::{CredentialId, CredentialInfo, Secret};
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
@@ -12,43 +12,39 @@ use tracing::{info, warn};
 
 use crate::secrets::{SecretError, SecretStore};
 
-/// Providers credentials can be added for.
-const PROVIDERS: &[&str] = &["anthropic"];
-
 #[derive(Debug)]
 pub struct Credentials {
     store: Arc<Store>,
     secrets: Arc<dyn SecretStore>,
-    /// Where keys are checked. `HAME_ANTHROPIC_BASE_URL` overrides it (for tests).
-    anthropic_base_url: String,
+    providers: Providers,
 }
 
 impl Credentials {
-    pub fn new(store: Arc<Store>, secrets: Box<dyn SecretStore>) -> Self {
+    pub fn new(store: Arc<Store>, secrets: Box<dyn SecretStore>, providers: Providers) -> Self {
         Self {
             store,
             secrets: Arc::from(secrets),
-            anthropic_base_url: std::env::var("HAME_ANTHROPIC_BASE_URL")
-                .unwrap_or_else(|_| hame_llm::anthropic::DEFAULT_BASE_URL.to_string()),
+            providers,
         }
     }
 
     pub async fn add(&self, params: CredentialAdd) -> Result<CredentialInfo, ErrorBody> {
-        if !PROVIDERS.contains(&params.provider.as_str()) {
+        let Some(provider) = ProviderId::parse(&params.provider) else {
+            let supported: Vec<_> = ProviderId::ALL.iter().map(|p| p.as_str()).collect();
             return Err(ErrorBody::new(
                 ErrorCode::InvalidParams,
                 format!(
                     "unknown provider `{}` (supported: {})",
                     params.provider,
-                    PROVIDERS.join(", ")
+                    supported.join(", ")
                 ),
             ));
-        }
+        };
         if params.secret.expose().trim().is_empty() {
             return Err(ErrorBody::new(ErrorCode::InvalidParams, "the key is empty"));
         }
         if params.verify {
-            self.verify(&params.provider, &params.secret).await?;
+            self.verify(provider, &params.secret).await?;
         }
 
         let hint = params.secret.hint();
@@ -107,10 +103,21 @@ impl Credentials {
             .map_err(ErrorBody::from)
     }
 
-    /// The credential to use for `provider`: `chosen` if given (from config), otherwise
-    /// the provider's default. Returns its metadata and secret; the secret stays in the
-    /// daemon.
-    pub async fn for_provider(
+    /// A provider using the credential for it: `chosen` if given (from config), otherwise
+    /// the provider's default. The secret stays in the daemon.
+    pub async fn connect(
+        &self,
+        provider: ProviderId,
+        chosen: Option<&str>,
+    ) -> Result<Arc<dyn Provider>, String> {
+        let (info, secret) = self.for_provider(provider.as_str(), chosen).await?;
+
+        self.providers
+            .connect(provider, &info.id, &secret)
+            .map_err(|e| e.message)
+    }
+
+    async fn for_provider(
         &self,
         provider: &str,
         chosen: Option<&str>,
@@ -144,11 +151,6 @@ impl Credentials {
         Ok((info, secret))
     }
 
-    /// Where Anthropic requests go.
-    pub fn anthropic_base_url(&self) -> &str {
-        &self.anthropic_base_url
-    }
-
     async fn blocking_set(&self, id: &str, secret: Secret) -> Result<(), SecretError> {
         let secrets = Arc::clone(&self.secrets);
         let id = id.to_string();
@@ -161,24 +163,25 @@ impl Credentials {
             })
     }
 
-    async fn verify(&self, provider: &str, secret: &Secret) -> Result<(), ErrorBody> {
-        debug_assert_eq!(provider, "anthropic");
-        let mut config = AnthropicConfig::new(secret.clone(), "verify");
-        config.base_url.clone_from(&self.anthropic_base_url);
-        let adapter =
-            Anthropic::new(config).map_err(|e| ErrorBody::new(ErrorCode::Internal, e.message))?;
-        match adapter.verify_key().await {
+    async fn verify(&self, provider: ProviderId, secret: &Secret) -> Result<(), ErrorBody> {
+        let adapter = self
+            .providers
+            .connect(provider, "verify", secret)
+            .map_err(|e| ErrorBody::new(ErrorCode::Internal, e.message))?;
+
+        match adapter.verify().await {
             Ok(()) => Ok(()),
             Err(e) if e.retryable() => Err(ErrorBody::new(
                 ErrorCode::Unavailable,
                 format!(
-                    "couldn't check the key with Anthropic ({}); try again, or add it without checking",
+                    "couldn't check the key with {} ({}); try again, or add it without checking",
+                    provider.name(),
                     e.message
                 ),
             )),
             Err(e) => Err(ErrorBody::new(
                 ErrorCode::CredentialRejected,
-                format!("Anthropic rejected the key: {}", e.message),
+                format!("{} rejected the key: {}", provider.name(), e.message),
             )),
         }
     }

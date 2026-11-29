@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::conversation::{Block, StopReason, Usage};
+use crate::conversation::{Attachment, Block, StopReason, Usage};
 
 use crate::control::Control;
 use crate::rpc::{Done, Method, Streaming};
@@ -222,6 +222,17 @@ pub enum EventDecodeError {
 }
 
 impl SessionEvent {
+    /// The attachments this event refers to.
+    pub fn attachments(&self) -> Vec<&Attachment> {
+        match self {
+            SessionEvent::BlockCompleted { block, .. } => block.attachments(),
+            SessionEvent::ToolResult { content, .. } => {
+                content.iter().flat_map(Block::attachments).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Splits an event into `(type, version, payload)` for storage. `None` for
     /// [`SessionEvent::Unknown`], which has no stored form.
     pub fn encode(&self) -> Option<(String, u32, Value)> {

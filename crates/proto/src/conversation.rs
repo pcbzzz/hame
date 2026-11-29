@@ -16,6 +16,28 @@ pub enum ProviderId {
     Anthropic,
 }
 
+impl ProviderId {
+    pub const ALL: &[ProviderId] = &[ProviderId::Anthropic];
+
+    /// The id as written in config and credentials (`anthropic`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProviderId::Anthropic => "anthropic",
+        }
+    }
+
+    /// The name shown to people (`Anthropic`).
+    pub fn name(self) -> &'static str {
+        match self {
+            ProviderId::Anthropic => "Anthropic",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|p| p.as_str() == id)
+    }
+}
+
 /// A provider's own JSON for a block, with where it came from. Some providers only accept
 /// a block back from the same model or account (e.g. Anthropic thinking blocks), so all
 /// three are recorded.
@@ -61,15 +83,11 @@ pub enum Block {
         raw: Option<Raw>,
     },
     Image {
-        media_type: String,
-        /// Base64-encoded image data.
-        data: String,
+        attachment: Attachment,
     },
     /// A document such as a PDF, given to the model whole.
     Document {
-        media_type: String,
-        /// Base64-encoded file data.
-        data: String,
+        attachment: Attachment,
     },
     ToolUse {
         id: String,
@@ -109,6 +127,21 @@ impl Block {
         }
     }
 
+    /// The attachments this block refers to, including inside tool results.
+    pub fn attachments(&self) -> Vec<&Attachment> {
+        match self {
+            Block::Image { attachment } | Block::Document { attachment } => vec![attachment],
+            Block::ToolResult { content, .. } => {
+                content.iter().flat_map(Block::attachments).collect()
+            }
+            Block::Text { .. }
+            | Block::ToolUse { .. }
+            | Block::Reasoning { .. }
+            | Block::ToolReference { .. }
+            | Block::Other { .. } => Vec::new(),
+        }
+    }
+
     pub fn raw(&self) -> Option<&Raw> {
         match self {
             Block::Text { raw, .. } | Block::ToolUse { raw, .. } => raw.as_ref(),
@@ -119,6 +152,19 @@ impl Block {
             | Block::ToolReference { .. } => None,
         }
     }
+}
+
+/// Content stored outside the event log, named by the BLAKE3 hash of its bytes. Clients
+/// fetch it when they show it; requests to a model carry its bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    /// Lowercase hex BLAKE3 hash of the content.
+    pub hash: String,
+    pub media_type: String,
+    /// Size in bytes.
+    pub size: u64,
+    /// Width and height in pixels, for images.
+    pub dimensions: Option<(u32, u32)>,
 }
 
 /// A tool the model may call.

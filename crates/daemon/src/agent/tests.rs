@@ -1,11 +1,11 @@
 //! The agent loop driven by a scripted model and fake tools: every flow is deterministic.
 
 use std::collections::VecDeque;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
+use futures_util::{FutureExt, StreamExt};
 use hame_llm::{BlockKind, Completion, ErrorKind, Event, EventStream, LlmError, Provider, Request};
 use hame_proto::control::session::SendMode;
 use hame_proto::control::session::{
@@ -13,7 +13,7 @@ use hame_proto::control::session::{
     TurnOutcome,
 };
 use hame_proto::conversation::{Block, Message, ProviderId, Role, StopReason, ToolDef, Usage};
-use hame_store::Store;
+use hame_store::{Blobs, Store};
 use serde_json::{Value, json};
 use tokio::sync::{Barrier, Notify};
 
@@ -43,6 +43,12 @@ enum Item {
     Error(LlmError),
 }
 
+impl std::fmt::Debug for Scripted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Scripted").finish_non_exhaustive()
+    }
+}
+
 #[derive(Default)]
 struct Scripted {
     steps: Mutex<VecDeque<Step>>,
@@ -64,13 +70,10 @@ impl Provider for Scripted {
         ProviderId::Anthropic
     }
 
-    fn stream<'a>(
-        &'a self,
-        request: &'a Request,
-    ) -> Pin<Box<dyn Future<Output = Result<EventStream, LlmError>> + Send + 'a>> {
+    fn stream<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<EventStream, LlmError>> {
         self.requests.lock().unwrap().push(request.clone());
         let step = self.steps.lock().unwrap().pop_front();
-        Box::pin(async move {
+        async move {
             let items = match step {
                 None => {
                     return Err(LlmError::new(
@@ -81,26 +84,23 @@ impl Provider for Scripted {
                 Some(Step::Fail(e)) => return Err(e),
                 Some(Step::Stream(items)) => items,
             };
-            let (tx, rx) = tokio::sync::mpsc::channel(64);
-            tokio::spawn(async move {
-                for item in items {
-                    let sent = match item {
-                        Item::Event(event) => tx.send(Ok(*event)).await,
-                        Item::Gate(gate) => {
-                            tokio::select! {
-                                () = gate.notified() => continue,
-                                () = tx.closed() => return,
-                            }
-                        }
-                        Item::Error(e) => tx.send(Err(e)).await,
-                    };
-                    if sent.is_err() {
-                        return;
+            // Gates hold the stream until the test releases them.
+            let events = futures_util::stream::unfold(items.into_iter(), |mut items| async move {
+                loop {
+                    match items.next()? {
+                        Item::Event(event) => return Some((Ok(*event), items)),
+                        Item::Gate(gate) => gate.notified().await,
+                        Item::Error(e) => return Some((Err(e), items)),
                     }
                 }
             });
-            Ok(rx)
-        })
+            Ok(events.boxed())
+        }
+        .boxed()
+    }
+
+    fn verify(&self) -> BoxFuture<'_, Result<(), LlmError>> {
+        async { Ok(()) }.boxed()
     }
 }
 
@@ -217,6 +217,24 @@ impl Tool for Echo {
     }
     fn run(&self, input: Value, _ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move { ToolOutput::text(format!("echo {}", input["id"].as_str().unwrap())) })
+    }
+}
+
+/// Answers with a stored image, as Read does.
+struct Picture(Blobs);
+
+impl Tool for Picture {
+    fn def(&self) -> ToolDef {
+        def("Picture")
+    }
+    fn run(&self, _input: Value, _ctx: ToolContext) -> ToolFuture<'_> {
+        Box::pin(async move {
+            let attachment = self.0.put(b"png bytes", "image/png", Some((1, 1))).unwrap();
+            ToolOutput {
+                content: vec![Block::Image { attachment }],
+                is_error: false,
+            }
+        })
     }
 }
 
@@ -455,8 +473,10 @@ async fn fixture_with(
     let model = Arc::new(Scripted::default());
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
+    let blobs = Blobs::new(dir.path().join("blobs"));
     let tools = Tools::with(vec![
         Arc::new(Echo),
+        Arc::new(Picture(blobs.clone())),
         Arc::new(Where),
         Arc::new(Shell_),
         Arc::new(Writer),
@@ -482,6 +502,7 @@ async fn fixture_with(
             max_continuations: 3,
         },
         dir.path().join("results"),
+        blobs,
     );
     let working_dir = dir.path().display().to_string();
     let session = store
@@ -627,7 +648,7 @@ async fn a_message_runs_one_turn() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].model, "test-model");
     assert_eq!(requests[0].messages, vec![Message::user_text("hi")]);
-    assert_eq!(requests[0].tools.len(), 8);
+    assert_eq!(requests[0].tools.len(), 9);
     assert_eq!(f.state().await, SessionState::Idle);
     assert!(
         f.store
@@ -662,6 +683,27 @@ async fn tool_calls_run_in_parallel_and_their_results_go_back_together() {
             "result c: echo c"
         ]
     );
+}
+
+/// The event stores only the attachment's reference; the model must still get its bytes.
+#[tokio::test]
+async fn an_attachment_a_tool_returned_reaches_the_next_request_with_its_bytes() {
+    let f = fixture().await;
+    f.model.push(calls(&[("p", "Picture")]));
+    f.model.push(answer("A picture."));
+
+    f.send("show me", SendMode::Queue).await;
+    f.turns_ended(1).await;
+
+    let request = &f.model.requests()[1];
+    let attachment = request
+        .messages
+        .iter()
+        .flat_map(|m| &m.content)
+        .flat_map(Block::attachments)
+        .next()
+        .expect("the tool result's image");
+    assert_eq!(request.attachments[&attachment.hash].as_ref(), b"png bytes");
 }
 
 #[tokio::test]

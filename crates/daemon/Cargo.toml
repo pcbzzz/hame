@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
+bytes.workspace = true
+futures-util = { workspace = true, features = ["std"] }
 grep-matcher.workspace = true
 grep-regex.workspace = true
 grep-searcher.workspace = true

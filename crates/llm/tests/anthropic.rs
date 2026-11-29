@@ -8,10 +8,13 @@ mod support;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use hame_llm::anthropic::{self, Anthropic, AnthropicConfig, request};
+use std::sync::Arc;
+
+use futures_util::StreamExt;
+use hame_llm::anthropic::{self, request};
 use hame_llm::{
-    Block, BlockKind, Completion, ErrorKind, Event, LlmError, Message, Provider, Request, Role,
-    StopReason, ToolDef,
+    Block, BlockKind, Completion, ErrorKind, Event, LlmError, Message, Provider, ProviderId,
+    Providers, Request, Role, StopReason, ToolDef,
 };
 use hame_proto::control::credential::Secret;
 use serde_json::{Value, json};
@@ -32,10 +35,16 @@ fn fixture(name: &str) -> Vec<u8> {
     })
 }
 
-fn adapter(server: &FakeServer) -> Anthropic {
-    let mut config = AnthropicConfig::new(Secret::new("sk-test"), CREDENTIAL);
-    config.base_url = server.base_url.clone();
-    Anthropic::new(config).unwrap()
+fn adapter(server: &FakeServer) -> Arc<dyn Provider> {
+    Providers::new(&server.base_url)
+        .unwrap()
+        .connect(ProviderId::Anthropic, CREDENTIAL, &Secret::new("sk-test"))
+        .unwrap()
+}
+
+/// The request body the adapter would send, as JSON.
+fn body(request: &Request, credential: &str) -> Value {
+    serde_json::to_value(request::body(request, credential).unwrap()).unwrap()
 }
 
 fn weather_tool() -> ToolDef {
@@ -55,6 +64,7 @@ fn request(messages: Vec<Message>) -> Request {
         tools: vec![weather_tool()],
         reasoning: None,
         max_tokens: 64_000,
+        attachments: Default::default(),
     }
 }
 
@@ -67,7 +77,7 @@ async fn run_bytes(body: Vec<u8>, chunk: usize) -> (Vec<Event>, Option<LlmError>
         .await
         .unwrap();
     let mut events = Vec::new();
-    while let Some(item) = tokio::time::timeout(Duration::from_secs(10), stream.recv())
+    while let Some(item) = tokio::time::timeout(Duration::from_secs(10), stream.next())
         .await
         .expect("stream stalled")
     {
@@ -111,7 +121,7 @@ async fn request_shape_and_headers() {
         .stream(&request(vec![Message::user_text("hi")]))
         .await
         .unwrap();
-    while stream.recv().await.is_some() {}
+    while stream.next().await.is_some() {}
 
     let captured = &server.requests()[0];
     assert_eq!(captured.path, "/v1/messages");
@@ -290,8 +300,8 @@ async fn replies_replay_exactly_and_deterministically() {
             }],
         },
     ];
-    let first = request::body(&request(history.clone()), CREDENTIAL).unwrap();
-    let second = request::body(&request(history), CREDENTIAL).unwrap();
+    let first = body(&request(history.clone()), CREDENTIAL);
+    let second = body(&request(history), CREDENTIAL);
     assert_eq!(
         first.to_string(),
         second.to_string(),
@@ -309,11 +319,10 @@ async fn replies_replay_exactly_and_deterministically() {
 async fn reasoning_from_another_credential_is_not_sent() {
     let (events, _) = run("thinking_tool", 64).await;
     let reply = completion(&events).message.clone();
-    let body = request::body(
+    let body = body(
         &request(vec![Message::user_text("hi"), reply]),
         "other-account",
-    )
-    .unwrap();
+    );
     let types = block_types(&body, 1);
     assert!(!types.iter().any(|t| t.contains("thinking")), "{types:?}");
     assert!(types.contains(&"tool_use".to_string()));
@@ -383,11 +392,10 @@ async fn web_search_blocks_are_kept_and_replayed() {
         .iter()
         .map(|b| b.raw().unwrap().json["type"].as_str().unwrap().to_string())
         .collect();
-    let body = request::body(
+    let body = body(
         &request(vec![Message::user_text("hi"), done.message.clone()]),
         CREDENTIAL,
-    )
-    .unwrap();
+    );
     assert_eq!(block_types(&body, 1), original);
 }
 
@@ -444,11 +452,10 @@ async fn citations_are_kept_and_replayed() {
         !cited.is_empty(),
         "the recording should contain citations; re-record citations"
     );
-    let body = request::body(
+    let body = body(
         &request(vec![Message::user_text("hi"), done.message.clone()]),
         CREDENTIAL,
-    )
-    .unwrap();
+    );
     let replayed: Vec<&Value> = body["messages"][1]["content"]
         .as_array()
         .unwrap()
@@ -483,13 +490,13 @@ async fn the_real_api_accepted_our_replay() {
     );
 
     // The recorder tags blocks with the "recording" credential.
-    let reply =
-        anthropic::assemble(&fixture("thinking_tool"), "claude-sonnet-5-5", "recording").unwrap();
-    let rebuilt = request::body(
+    let reply = anthropic::assemble(&fixture("thinking_tool"), "claude-sonnet-5-5", "recording")
+        .await
+        .unwrap();
+    let rebuilt = body(
         &request(vec![Message::user_text("hi"), reply.message]),
         "recording",
-    )
-    .unwrap();
+    );
     assert_eq!(
         rebuilt["messages"][1], *assistant,
         "the adapter no longer replays the reply the way the API accepted it \
@@ -542,10 +549,13 @@ async fn http_error(code: u16, headers: Vec<(&'static str, String)>, body: &str)
         body: body.to_string(),
     })
     .await;
-    adapter(&server)
+    match adapter(&server)
         .stream(&request(vec![Message::user_text("hi")]))
         .await
-        .expect_err("an HTTP error")
+    {
+        Ok(_) => panic!("expected an HTTP error"),
+        Err(error) => error,
+    }
 }
 
 /// HTTP errors can't be recorded on demand; bodies follow Anthropic's documented format.
@@ -590,7 +600,7 @@ async fn verifying_a_key_uses_the_free_models_call() {
         body: r#"{"data":[],"has_more":false}"#.into(),
     })
     .await;
-    adapter(&ok).verify_key().await.unwrap();
+    adapter(&ok).verify().await.unwrap();
     let captured = &ok.requests()[0];
     assert_eq!(captured.path, "/v1/models?limit=1");
     assert_eq!(captured.headers["x-api-key"], "sk-test");
@@ -602,14 +612,17 @@ async fn verifying_a_key_uses_the_free_models_call() {
         body: r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#.into(),
     })
     .await;
-    let err = adapter(&rejected).verify_key().await.unwrap_err();
+    let err = adapter(&rejected).verify().await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::Authentication);
 }
 
 #[tokio::test]
 async fn api_keys_never_appear_in_debug_output() {
-    let config = AnthropicConfig::new(Secret::new("sk-secret-value"), "c");
-    assert!(!format!("{config:?}").contains("sk-secret-value"));
+    let provider = Providers::new(anthropic::DEFAULT_BASE_URL)
+        .unwrap()
+        .connect(ProviderId::Anthropic, "c", &Secret::new("sk-secret-value"))
+        .unwrap();
+    assert!(!format!("{provider:?}").contains("sk-secret-value"));
 }
 
 /// Talks to the real API. Skipped unless explicitly requested with a key:
@@ -618,7 +631,10 @@ async fn api_keys_never_appear_in_debug_output() {
 #[ignore = "calls the real Anthropic API"]
 async fn live_anthropic_round_trip() {
     let key = std::env::var("ANTHROPIC_API_KEY").expect("ANTHROPIC_API_KEY");
-    let adapter = Anthropic::new(AnthropicConfig::new(Secret::new(key), "live")).unwrap();
+    let adapter = Providers::new(anthropic::DEFAULT_BASE_URL)
+        .unwrap()
+        .connect(ProviderId::Anthropic, "live", &Secret::new(key))
+        .unwrap();
     let req = Request {
         model: "claude-haiku-5-5".into(),
         system: None,
@@ -626,10 +642,11 @@ async fn live_anthropic_round_trip() {
         tools: vec![],
         reasoning: Some("low".into()),
         max_tokens: 1_000,
+        attachments: Default::default(),
     };
     let mut stream = adapter.stream(&req).await.unwrap();
     let mut done = None;
-    while let Some(item) = stream.recv().await {
+    while let Some(item) = stream.next().await {
         if let Event::Done(c) = item.unwrap() {
             done = Some(c);
         }

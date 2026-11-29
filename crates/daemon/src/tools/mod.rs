@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use hame_proto::control::session::SessionId;
 use hame_proto::conversation::{Block, ToolDef};
+use hame_store::Blobs;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -130,10 +131,11 @@ impl Tools {
     }
 
     /// The built-in tools. `files` remembers what each session has read.
-    pub(crate) fn builtin(files: Arc<FileStates>) -> Self {
+    pub(crate) fn builtin(files: Arc<FileStates>, blobs: Blobs) -> Self {
         Self::with(vec![
             Arc::new(read::Read {
                 files: Arc::clone(&files),
+                blobs,
             }),
             Arc::new(write::Write {
                 files: Arc::clone(&files),

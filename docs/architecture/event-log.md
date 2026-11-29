@@ -105,7 +105,7 @@ If a subscriber falls behind the broadcast buffer, it gets a fresh newest page a
 
 ## Attachments
 
-**Decided:** binary attachments are stored outside the event log and sent only when asked for. An image or PDF read by a tool, or attached by the user, is stored once as a **file named by its BLAKE3 hash** in a `blobs/` folder of the daemon's data directory (e.g. `blobs/3f/a2c1…`); the event holds a reference (hash, media type, size, and for images their dimensions) in place of the content.
+**Built** (the `Blobs` store, the `attachments` table the sweep keeps, `blob.get`, and Read storing images and PDFs): binary attachments are stored outside the event log and sent only when asked for. An image or PDF read by a tool, or attached by the user, is stored once as a **file named by its BLAKE3 hash** in a `blobs/` folder of the daemon's data directory (e.g. `blobs/3f/a2c1…`); the event holds a reference (hash, media type, size, and for images their dimensions) in place of the content.
 
 - **Files, not SQLite:** SQLite reads blobs faster than files only below about 100 KB; attachments are screenshots and PDFs of megabytes, which would also churn the WAL and swell the database for data written once and read rarely.
 - **BLAKE3** is the hash iroh-blobs uses, so the same files can later be served to remote nodes without renaming.

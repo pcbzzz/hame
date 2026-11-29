@@ -8,11 +8,12 @@
 pub mod anthropic;
 pub mod catalog;
 pub mod provider;
-pub mod sse;
+pub mod providers;
 pub mod types;
 
 pub use provider::{ErrorKind, EventStream, LlmError, Provider};
+pub use providers::Providers;
 pub use types::{
-    Block, BlockKind, Completion, Event, Message, ProviderId, Raw, Request, Role, StopReason,
-    ToolDef, Usage,
+    Attachment, Block, BlockKind, Completion, Event, Message, ProviderId, Raw, Request, Role,
+    StopReason, ToolDef, Usage,
 };

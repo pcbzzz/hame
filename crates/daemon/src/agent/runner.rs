@@ -5,21 +5,23 @@
 //! the response, run the tools it asks for, deliver steers) until the model ends its
 //! turn. The runner owns the conversation events; clients only change the inbox.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use bytes::Bytes;
+use futures_util::StreamExt;
 use hame_llm::{BlockKind, Event, EventStream, LlmError, Request};
 use hame_permissions::Decision;
 use hame_proto::control::session::{
     AbortReason, Answer, EventRecord, InputId, InputMode, LiveKind, LiveTool, PromptId,
     SessionEvent, SessionId, TurnOutcome,
 };
-use hame_proto::conversation::{Block, StopReason};
-use hame_store::{Store, StoreError};
+use hame_proto::conversation::{Block, Message, StopReason};
+use hame_store::{Blobs, Store, StoreError};
 use serde_json::Value;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
@@ -184,6 +186,8 @@ pub(crate) struct Runner {
     pub options: LoopOptions,
     /// Where this session's large tool results are saved.
     pub results_dir: std::path::PathBuf,
+    /// Attachments, read into each request that refers to them.
+    pub blobs: Blobs,
     /// The wake count when the runner last decided what to do.
     pub seen_wakes: u64,
 }
@@ -263,17 +267,23 @@ impl Runner {
         };
 
         let mut continuations = 0;
+        let mut attachments = HashMap::new();
         loop {
             if self.interrupted(since) {
                 return self.end(End::Interrupted, None).await;
             }
+            let messages = history::messages(self.events().await?.iter().map(|r| &r.event));
+            if let Err(message) = self.load_attachments(&messages, &mut attachments).await {
+                return self.end(End::Failed, Some(message)).await;
+            }
             let request = Request {
                 model: choice.model.clone(),
                 system: None,
-                messages: history::messages(self.events().await?.iter().map(|r| &r.event)),
+                messages,
                 tools: self.tools.defs(),
                 reasoning: choice.reasoning.clone(),
                 max_tokens: choice.max_tokens,
+                attachments: attachments.clone(),
             };
             match self.respond(&choice, &request, since).await? {
                 Responded::Interrupted { calls } => {
@@ -393,7 +403,7 @@ impl Runner {
         let mut blocks = Vec::new();
         loop {
             let event = tokio::select! {
-                event = stream.recv() => event,
+                event = stream.next() => event,
                 () = interrupted(interrupt, since) => return Ok(Streamed::Interrupted { blocks }),
             };
             match event {
@@ -788,6 +798,39 @@ The first                  2 KB:
 
     fn interrupted(&self, since: u64) -> bool {
         *self.control.interrupt.borrow() != since
+    }
+
+    /// Reads the attachments `messages` refer to that `loaded` doesn't hold yet. A turn keeps
+    /// what it loaded, so each round of tool calls reads only new attachments.
+    async fn load_attachments(
+        &self,
+        messages: &[Message],
+        loaded: &mut HashMap<String, Bytes>,
+    ) -> Result<(), String> {
+        let missing: HashSet<String> = messages
+            .iter()
+            .flat_map(|m| &m.content)
+            .flat_map(Block::attachments)
+            .map(|a| a.hash.clone())
+            .filter(|hash| !loaded.contains_key(hash))
+            .collect();
+        let blobs = self.blobs.clone();
+
+        let read = tokio::task::spawn_blocking(move || {
+            missing
+                .into_iter()
+                .map(|hash| match blobs.get(&hash) {
+                    Ok(Some(bytes)) => Ok((hash, Bytes::from(bytes))),
+                    Ok(None) => Err(format!("attachment {hash} is missing from the store")),
+                    Err(e) => Err(format!("reading attachment {hash}: {e}")),
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .await
+        .map_err(|e| format!("reading attachments: {e}"))??;
+        loaded.extend(read);
+
+        Ok(())
     }
 
     /// Appends an event and returns its `seq`.

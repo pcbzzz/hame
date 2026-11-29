@@ -5,8 +5,8 @@ use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
 
-use base64::Engine;
 use hame_proto::conversation::{Block, ToolDef};
+use hame_store::Blobs;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -32,6 +32,8 @@ const MAX_PDF_BASE64: usize = 24 * 1024 * 1024;
 
 pub(crate) struct Read {
     pub files: Arc<FileStates>,
+    /// Where images and PDFs read are stored, as attachments.
+    pub blobs: Blobs,
 }
 
 #[derive(Deserialize)]
@@ -73,13 +75,19 @@ impl Tool for Read {
 
     fn run(&self, input: Value, ctx: ToolContext) -> ToolFuture<'_> {
         let files = Arc::clone(&self.files);
-        Box::pin(blocking(move || match read(&files, input, &ctx) {
+        let blobs = self.blobs.clone();
+        Box::pin(blocking(move || match read(&files, &blobs, input, &ctx) {
             Ok(output) | Err(output) => output,
         }))
     }
 }
 
-fn read(files: &FileStates, input: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolOutput> {
+fn read(
+    files: &FileStates,
+    blobs: &Blobs,
+    input: Value,
+    ctx: &ToolContext,
+) -> Result<ToolOutput, ToolOutput> {
     let input: Input = parse(input)?;
     let path = absolute(&input.file_path)?;
     let meta = std::fs::metadata(&path).map_err(|_| {
@@ -100,8 +108,8 @@ fn read(files: &FileStates, input: Value, ctx: &ToolContext) -> Result<ToolOutpu
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     match extension.as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" => return image(&path, &extension),
-        "pdf" => return pdf(&path, input.pages.as_deref()),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" => return image(blobs, &path, &extension),
+        "pdf" => return pdf(blobs, &path, input.pages.as_deref()),
         _ => {}
     }
     if input.pages.is_some() {
@@ -175,7 +183,7 @@ fn read(files: &FileStates, input: Value, ctx: &ToolContext) -> Result<ToolOutpu
 }
 
 /// A PDF as a document block: the whole file, or just the requested pages.
-fn pdf(path: &Path, pages: Option<&str>) -> Result<ToolOutput, ToolOutput> {
+fn pdf(blobs: &Blobs, path: &Path, pages: Option<&str>) -> Result<ToolOutput, ToolOutput> {
     let bytes = std::fs::read(path)
         .map_err(|e| ToolOutput::error(format!("Couldn't read {}: {e}", path.display())))?;
     let mut doc = lopdf::Document::load_mem(&bytes)
@@ -202,18 +210,19 @@ fn pdf(path: &Path, pages: Option<&str>) -> Result<ToolOutput, ToolOutput> {
             .map_err(|e| ToolOutput::error(format!("Couldn't cut out the pages: {e}")))?;
         out
     };
-    let data = base64::engine::general_purpose::STANDARD.encode(&data);
-    if data.len() > MAX_PDF_BASE64 {
+    let encoded = encoded_len(&data);
+    if encoded > MAX_PDF_BASE64 {
         return Err(ToolOutput::error(format!(
             "Those pages are too large to send ({} MB encoded); read fewer pages at a time.",
-            data.len() / (1024 * 1024)
+            encoded / (1024 * 1024)
         )));
     }
+    let attachment = blobs
+        .put(&data, "application/pdf", None)
+        .map_err(|e| ToolOutput::error(format!("Couldn't store the PDF: {e}")))?;
+
     Ok(ToolOutput {
-        content: vec![Block::Document {
-            media_type: "application/pdf".to_string(),
-            data,
-        }],
+        content: vec![Block::Document { attachment }],
         is_error: false,
     })
 }
@@ -260,7 +269,7 @@ fn page_list(spec: &str, count: u32) -> Result<Vec<u32>, ToolOutput> {
 }
 
 /// An image block, scaled down to fit the model's limits.
-fn image(path: &Path, extension: &str) -> Result<ToolOutput, ToolOutput> {
+fn image(blobs: &Blobs, path: &Path, extension: &str) -> Result<ToolOutput, ToolOutput> {
     let bytes = std::fs::read(path)
         .map_err(|e| ToolOutput::error(format!("Couldn't read {}: {e}", path.display())))?;
     let media_type = match extension {
@@ -271,9 +280,9 @@ fn image(path: &Path, extension: &str) -> Result<ToolOutput, ToolOutput> {
     };
     let decoded = image::load_from_memory(&bytes)
         .map_err(|e| ToolOutput::error(format!("Couldn't decode the image: {e}")))?;
-    let (bytes, media_type) =
+    let (bytes, media_type, dimensions) =
         if decoded.width() <= MAX_IMAGE_SIDE && decoded.height() <= MAX_IMAGE_SIDE {
-            (bytes, media_type)
+            (bytes, media_type, (decoded.width(), decoded.height()))
         } else {
             let scaled = decoded.resize(
                 MAX_IMAGE_SIDE,
@@ -284,22 +293,32 @@ fn image(path: &Path, extension: &str) -> Result<ToolOutput, ToolOutput> {
             scaled
                 .write_to(&mut out, image::ImageFormat::Png)
                 .map_err(|e| ToolOutput::error(format!("Couldn't scale the image: {e}")))?;
-            (out.into_inner(), "image/png")
+            (
+                out.into_inner(),
+                "image/png",
+                (scaled.width(), scaled.height()),
+            )
         };
-    let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    if data.len() > MAX_IMAGE_BASE64 {
+    let encoded = encoded_len(&bytes);
+    if encoded > MAX_IMAGE_BASE64 {
         return Err(ToolOutput::error(format!(
             "The image is too large to send ({} MB encoded, the limit is 5 MB).",
-            data.len() / (1024 * 1024)
+            encoded / (1024 * 1024)
         )));
     }
+    let attachment = blobs
+        .put(&bytes, media_type, Some(dimensions))
+        .map_err(|e| ToolOutput::error(format!("Couldn't store the image: {e}")))?;
+
     Ok(ToolOutput {
-        content: vec![Block::Image {
-            media_type: media_type.to_string(),
-            data,
-        }],
+        content: vec![Block::Image { attachment }],
         is_error: false,
     })
+}
+
+/// The size of `bytes` once base64-encoded, which is what the API's limits count.
+fn encoded_len(bytes: &[u8]) -> usize {
+    bytes.len().div_ceil(3) * 4
 }
 
 /// A notebook's cells as text: each cell's type and source, then its text outputs.
@@ -355,9 +374,18 @@ pub(super) mod tests {
     }
 
     fn run(files: &FileStates, dir: &Path, input: Value) -> ToolOutput {
-        match read(files, input, &ctx(dir)) {
+        match read(files, &blobs(dir), input, &ctx(dir)) {
             Ok(o) | Err(o) => o,
         }
+    }
+
+    fn blobs(dir: &Path) -> Blobs {
+        Blobs::new(dir.join("blobs"))
+    }
+
+    /// The stored bytes of a block's attachment.
+    fn stored(dir: &Path, attachment: &hame_proto::conversation::Attachment) -> Vec<u8> {
+        blobs(dir).get(&attachment.hash).unwrap().unwrap()
     }
 
     #[test]
@@ -463,14 +491,12 @@ pub(super) mod tests {
             dir.path(),
             json!({"file_path": path.display().to_string()}),
         );
-        let Block::Image { media_type, data } = &out.content[0] else {
+        let Block::Image { attachment } = &out.content[0] else {
             panic!("{out:?}");
         };
-        assert_eq!(media_type, "image/png");
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .unwrap();
-        let scaled = image::load_from_memory(&bytes).unwrap();
+        assert_eq!(attachment.media_type, "image/png");
+        assert_eq!(attachment.dimensions, Some((2000, 500)));
+        let scaled = image::load_from_memory(&stored(dir.path(), attachment)).unwrap();
         assert_eq!((scaled.width(), scaled.height()), (2000, 500));
     }
 
@@ -499,15 +525,15 @@ pub(super) mod tests {
         doc.save(path).unwrap();
     }
 
-    fn pdf_pages(out: &ToolOutput) -> usize {
-        let Block::Document { media_type, data } = &out.content[0] else {
+    fn pdf_pages(dir: &Path, out: &ToolOutput) -> usize {
+        let Block::Document { attachment } = &out.content[0] else {
             panic!("{}", text(out));
         };
-        assert_eq!(media_type, "application/pdf");
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .unwrap();
-        lopdf::Document::load_mem(&bytes).unwrap().get_pages().len()
+        assert_eq!(attachment.media_type, "application/pdf");
+        lopdf::Document::load_mem(&stored(dir, attachment))
+            .unwrap()
+            .get_pages()
+            .len()
     }
 
     #[test]
@@ -518,7 +544,10 @@ pub(super) mod tests {
         make_pdf(&small, 3);
         let p = small.display().to_string();
         assert_eq!(
-            pdf_pages(&run(&files, dir.path(), json!({"file_path": p}))),
+            pdf_pages(
+                dir.path(),
+                &run(&files, dir.path(), json!({"file_path": p}))
+            ),
             3
         );
 
@@ -532,7 +561,7 @@ pub(super) mod tests {
             dir.path(),
             json!({"file_path": b, "pages": "2-4,9"}),
         );
-        assert_eq!(pdf_pages(&some), 4);
+        assert_eq!(pdf_pages(dir.path(), &some), 4);
         for (spec, says) in [
             ("1-25", "at most 20"),
             ("31", "doesn't exist"),

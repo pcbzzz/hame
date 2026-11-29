@@ -1,63 +1,54 @@
 //! Building the Messages API request body from a canonical [`Request`].
 
-use serde_json::{Map, Value, json};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use hame_proto::conversation::Attachment;
 
+use super::api::{
+    Base64Source, BlockParam, CacheControl, ContentParam, MessageParam, MessagesRequest,
+    OutputConfig, Role as ApiRole, Thinking, ThinkingDisplay, Tool,
+};
 use crate::catalog;
 use crate::provider::{ErrorKind, LlmError};
 use crate::types::{Block, Message, ProviderId, Request, Role};
 
-/// The request body for a streaming Messages call.
-///
-/// Deterministic: the same request always produces the same JSON (same key order), so a
-/// growing conversation keeps an identical prefix and the prompt cache stays warm.
-pub fn body(request: &Request, credential: &str) -> Result<Value, LlmError> {
+/// The request body for a streaming Messages call. `credential` decides which stored
+/// reasoning blocks can be sent back: they only work in the account that produced them.
+pub fn body<'a>(request: &'a Request, credential: &str) -> Result<MessagesRequest<'a>, LlmError> {
     let effort = reasoning_level(request)?;
-    let mut body = Map::new();
-    body.insert("model".into(), json!(request.model));
-    body.insert("max_tokens".into(), json!(request.max_tokens));
-    body.insert("stream".into(), json!(true));
-    // Automatic prompt caching of the stable prefix.
-    body.insert("cache_control".into(), json!({"type": "ephemeral"}));
-    if let Some(system) = &request.system {
-        body.insert("system".into(), json!(system));
-    }
-    if !request.tools.is_empty() {
-        let tools: Vec<Value> = request
-            .tools
-            .iter()
-            .map(|tool| {
-                let mut def = json!({
-                    "name": tool.name,
-                    "description": tool.description,
-                    "input_schema": tool.input_schema,
-                    // Stream large inputs (file contents, code) as they're generated instead
-                    // of in one burst at the end. The loop validates inputs before running.
-                    "eager_input_streaming": true,
-                });
-                if tool.deferred {
-                    // Kept out of the cached prefix until a tool_reference loads it.
-                    def["defer_loading"] = json!(true);
-                }
-                def
-            })
-            .collect();
-        body.insert("tools".into(), Value::Array(tools));
-    }
-    // Adaptive thinking with readable summaries, so clients can show reasoning.
-    body.insert(
-        "thinking".into(),
-        json!({"type": "adaptive", "display": "summarized"}),
-    );
-    if let Some(effort) = effort {
-        body.insert("output_config".into(), json!({"effort": effort}));
-    }
-    let messages: Vec<Value> = request
+    let tools = request
+        .tools
+        .iter()
+        .map(|tool| Tool {
+            name: &tool.name,
+            description: &tool.description,
+            input_schema: &tool.input_schema,
+            eager_input_streaming: true,
+            defer_loading: tool.deferred,
+        })
+        .collect();
+    let messages = request
         .messages
         .iter()
-        .filter_map(|m| message(m, credential))
+        .map(|m| message(m, request, credential))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
         .collect();
-    body.insert("messages".into(), Value::Array(messages));
-    Ok(Value::Object(body))
+
+    Ok(MessagesRequest {
+        model: &request.model,
+        max_tokens: request.max_tokens,
+        stream: true,
+        cache_control: CacheControl::Ephemeral,
+        system: request.system.as_deref(),
+        tools,
+        thinking: Thinking::Adaptive {
+            display: ThinkingDisplay::Summarized,
+        },
+        output_config: effort.map(|effort| OutputConfig { effort }),
+        messages,
+    })
 }
 
 /// The effort to send: the request's level if the model has it, else the model's default.
@@ -80,86 +71,120 @@ fn reasoning_level(request: &Request) -> Result<Option<String>, LlmError> {
     }
 }
 
-fn message(message: &Message, credential: &str) -> Option<Value> {
+/// A message, or `None` when nothing in it can be sent to Anthropic.
+fn message(
+    message: &Message,
+    request: &Request,
+    credential: &str,
+) -> Result<Option<MessageParam>, LlmError> {
     let role = match message.role {
-        Role::User => "user",
-        Role::Assistant => "assistant",
-        Role::System => "system",
+        Role::User => ApiRole::User,
+        Role::Assistant => ApiRole::Assistant,
+        Role::System => ApiRole::System,
     };
-    let content: Vec<Value> = message
-        .content
+    let content = blocks(&message.content, request, credential)?;
+
+    Ok((!content.is_empty()).then_some(MessageParam { role, content }))
+}
+
+fn blocks(
+    blocks: &[Block],
+    request: &Request,
+    credential: &str,
+) -> Result<Vec<ContentParam>, LlmError> {
+    let content = blocks
         .iter()
-        .filter_map(|b| block(b, credential))
-        .collect();
-    if content.is_empty() {
-        return None;
-    }
-    Some(json!({"role": role, "content": content}))
+        .map(|b| block(b, request, credential))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(content.into_iter().flatten().collect())
 }
 
 /// One content block. Blocks Anthropic produced are sent back as their raw JSON, unchanged.
-fn block(block: &Block, credential: &str) -> Option<Value> {
+fn block(
+    block: &Block,
+    request: &Request,
+    credential: &str,
+) -> Result<Option<ContentParam>, LlmError> {
     if let Some(raw) = block.raw()
         && raw.provider == ProviderId::Anthropic
     {
         // Thinking blocks only work in the account that produced them; elsewhere drop them.
         if matches!(block, Block::Reasoning { .. }) && raw.credential != credential {
-            return None;
+            return Ok(None);
         }
-        return Some(raw.json.clone());
+        return Ok(Some(ContentParam::Replayed(raw.json.clone())));
     }
-    match block {
-        Block::Text { text, .. } => Some(json!({"type": "text", "text": text})),
-        Block::Image { media_type, data } => Some(json!({
-            "type": "image",
-            "source": {"type": "base64", "media_type": media_type, "data": data},
-        })),
-        Block::Document { media_type, data } => Some(json!({
-            "type": "document",
-            "source": {"type": "base64", "media_type": media_type, "data": data},
-        })),
+
+    let param = match block {
+        Block::Text { text, .. } => BlockParam::Text { text: text.clone() },
+        Block::Image { attachment } => BlockParam::Image {
+            source: source(attachment, request)?,
+        },
+        Block::Document { attachment } => BlockParam::Document {
+            source: source(attachment, request)?,
+        },
         Block::ToolUse {
             id, name, input, ..
-        } => Some(json!({
-            "type": "tool_use",
-            "id": id,
-            "name": name,
-            "input": input,
-        })),
+        } => BlockParam::ToolUse {
+            id: id.clone(),
+            name: name.clone(),
+            input: input.clone(),
+        },
         Block::ToolResult {
             tool_use_id,
             content,
             is_error,
-        } => {
-            let content: Vec<Value> = content
-                .iter()
-                .filter_map(|b| self::block(b, credential))
-                .collect();
-            let mut result =
-                json!({"type": "tool_result", "tool_use_id": tool_use_id, "content": content});
-            if *is_error {
-                result["is_error"] = json!(true);
-            }
-            Some(result)
-        }
-        Block::ToolReference { name } => Some(json!({"type": "tool_reference", "tool_name": name})),
+        } => BlockParam::ToolResult {
+            tool_use_id: tool_use_id.clone(),
+            content: blocks(content, request, credential)?,
+            is_error: *is_error,
+        },
+        Block::ToolReference { name } => BlockParam::ToolReference {
+            tool_name: name.clone(),
+        },
         // Another provider's reasoning or unknown blocks mean nothing to Anthropic.
-        Block::Reasoning { .. } | Block::Other { .. } => None,
-    }
+        Block::Reasoning { .. } | Block::Other { .. } => return Ok(None),
+    };
+
+    Ok(Some(ContentParam::Block(param)))
+}
+
+/// An attachment's bytes, from the request, as the base64 source Anthropic takes.
+fn source(attachment: &Attachment, request: &Request) -> Result<Base64Source, LlmError> {
+    let bytes = request.attachments.get(&attachment.hash).ok_or_else(|| {
+        LlmError::new(
+            ErrorKind::InvalidRequest,
+            format!("the request lacks attachment {}", attachment.hash),
+        )
+    })?;
+
+    Ok(Base64Source {
+        media_type: attachment.media_type.clone(),
+        data: STANDARD.encode(bytes),
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::types::ToolDef;
 
     #[test]
-    fn deferred_tools_and_tool_references() {
+    fn deferred_tools_tool_references_and_attachments() {
         let tool = |name: &str, deferred| ToolDef {
             name: name.into(),
             description: "d".into(),
             input_schema: json!({"type": "object"}),
             deferred,
+        };
+        let pdf = Attachment {
+            hash: "ab12".into(),
+            media_type: "application/pdf".into(),
+            size: 5,
+            dimensions: None,
         };
         let request = Request {
             model: "claude-opus-5-5".into(),
@@ -172,10 +197,7 @@ mod tests {
                         Block::ToolReference {
                             name: "Later".into(),
                         },
-                        Block::Document {
-                            media_type: "application/pdf".into(),
-                            data: "JVBERi0=".into(),
-                        },
+                        Block::Document { attachment: pdf },
                     ],
                     is_error: false,
                 }],
@@ -183,8 +205,11 @@ mod tests {
             tools: vec![tool("Now", false), tool("Later", true)],
             reasoning: None,
             max_tokens: 1000,
+            attachments: [("ab12".to_string(), "%PDF-".into())].into(),
         };
-        let body = body(&request, "cred").unwrap();
+
+        let body = serde_json::to_value(body(&request, "cred").unwrap()).unwrap();
+
         assert!(body["tools"][0].get("defer_loading").is_none());
         assert_eq!(body["tools"][1]["defer_loading"], json!(true));
         assert_eq!(
@@ -195,5 +220,32 @@ mod tests {
             body["messages"][0]["content"][0]["content"][1],
             json!({"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBERi0="}})
         );
+    }
+
+    #[test]
+    fn an_attachment_missing_from_the_request_is_refused() {
+        let request = Request {
+            model: "claude-opus-5-5".into(),
+            system: None,
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![Block::Image {
+                    attachment: Attachment {
+                        hash: "ab12".into(),
+                        media_type: "image/png".into(),
+                        size: 5,
+                        dimensions: Some((1, 1)),
+                    },
+                }],
+            }],
+            tools: vec![],
+            reasoning: None,
+            max_tokens: 1000,
+            attachments: Default::default(),
+        };
+
+        let error = body(&request, "cred").unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::InvalidRequest);
     }
 }

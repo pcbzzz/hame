@@ -71,7 +71,7 @@ Stop{ EndTurn | ToolUse | MaxTokens | Refusal{category} | Paused | Other } · Er
 
 ### The trait
 
-**Decided:**
+**Built:**
 
 ```rust
 // Sketch.
@@ -89,7 +89,7 @@ trait Provider: Send + Sync {
 
 ### Choosing a provider
 
-**Decided:** `llm` owns which provider serves a model and how a provider is built.
+**Built:** `llm` owns which provider serves a model and how a provider is built.
 
 - The catalog records the provider for each known model.
 - One constructor builds a provider from its id, the credential id, the secret and the daemon's **shared HTTP client**. The daemon creates that client once, so connections to a provider's API are reused across turns and sessions instead of opened for every request.
@@ -110,7 +110,7 @@ More providers and login types can be added by plugins, which reuse these wire f
 
 ### The Anthropic adapter (built)
 
-**Decided, replacing the current internals:** `anthropic/api.rs` holds the Messages API's types; `request.rs` builds the typed request body (its fixed field order keeps requests byte-identical), `stream.rs` turns typed stream events into canonical events and blocks, and `error.rs` classifies error bodies. The server-sent events format is parsed by `eventsource-stream`.
+**Structure:** `anthropic/api.rs` holds the Messages API's types; `request.rs` builds the typed request body (its fixed field order keeps requests byte-identical), `stream.rs` turns typed stream events into canonical events and blocks, and `error.rs` classifies error bodies. The server-sent events format is parsed by `eventsource-stream`.
 
 - **Requests** always stream, with `anthropic-version: 2026-10-21`. That version rejects sampling parameters (`temperature`, `top_p`, `top_k`), so the adapter never sends them.
 - **Thinking** is adaptive with readable summaries (`display: "summarized"`), so clients can show reasoning. The reasoning level goes in `output_config.effort`; with no level chosen, the model's default from the catalog is sent.

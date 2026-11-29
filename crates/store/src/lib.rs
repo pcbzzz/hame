@@ -12,6 +12,7 @@
 //!
 //! See docs/architecture/event-log.md.
 
+mod blobs;
 mod credentials;
 mod db;
 mod error;
@@ -20,6 +21,7 @@ mod projects;
 mod sessions;
 mod store;
 
+pub use blobs::Blobs;
 pub use credentials::Credentials;
 pub use db::SCHEMA_VERSION;
 pub use error::StoreError;

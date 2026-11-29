@@ -2,8 +2,11 @@
 //! response. The conversation itself (messages, blocks, tools) is defined in
 //! `hame_proto::conversation` and re-exported here.
 
+use std::collections::HashMap;
+
+use bytes::Bytes;
 pub use hame_proto::conversation::{
-    Block, Message, ProviderId, Raw, Role, StopReason, ToolDef, Usage,
+    Attachment, Block, Message, ProviderId, Raw, Role, StopReason, ToolDef, Usage,
 };
 
 /// One model request.
@@ -16,6 +19,8 @@ pub struct Request {
     /// One of the model's own reasoning levels; `None` uses the model's default.
     pub reasoning: Option<String>,
     pub max_tokens: u32,
+    /// The bytes of every attachment the messages refer to, by hash.
+    pub attachments: HashMap<String, Bytes>,
 }
 
 /// The kind of a block that has started streaming.

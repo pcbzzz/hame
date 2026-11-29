@@ -4,6 +4,7 @@
 pub(crate) mod inbox;
 pub(crate) mod subscription;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use hame_proto::control::session::{
@@ -85,6 +86,14 @@ impl Sessions<'_> {
         Ok(records)
     }
 
+    /// Every attachment an event refers to, by hash.
+    pub fn attachments(&self) -> Result<HashSet<String>, StoreError> {
+        let mut stmt = self.0.conn.prepare_cached("SELECT hash FROM attachments")?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+
+        rows.collect::<Result<_, _>>().map_err(Into::into)
+    }
+
     /// Creates a session; its first event (`seq` 1) is `session.created`.
     pub fn create(
         &self,
@@ -145,6 +154,12 @@ impl Sessions<'_> {
         let (id, seq) = (session.id, session.last_seq + 1);
         self.project(id, &event)?;
         self.0.inbox().project(id, seq, &event)?;
+        for attachment in event.attachments() {
+            self.0.conn.execute(
+                "INSERT OR IGNORE INTO attachments (hash) VALUES (?1)",
+                [&attachment.hash],
+            )?;
+        }
 
         let (kind, version, payload) = event
             .encode()

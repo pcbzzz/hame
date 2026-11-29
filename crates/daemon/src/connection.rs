@@ -3,7 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine;
 use hame_platform::socket::PeerCheck;
+use hame_proto::control::blob::{Blob, BlobGet};
 use hame_proto::control::config::{
     ConfigResolve, ConfigSubscribe, ProjectAdd, ProjectList, ProjectRemove, Projects, Resolution,
     WorkspaceAdd, WorkspaceList, WorkspaceRemove, Workspaces,
@@ -81,6 +83,7 @@ impl Handler for ControlHandler {
                 let _ = shared.shutdown.send(true);
             }
             SessionCreate::NAME => call.run(async |p| self.create_session(p).await).await,
+            BlobGet::NAME => call.run(async |p| self.blob(p).await).await,
             SessionList::NAME => {
                 call.run(async |p: SessionList| {
                     let sessions = store
@@ -321,6 +324,28 @@ impl ControlHandler {
                 return Ok(Done {});
             }
         }
+    }
+
+    /// An attachment's content, for a client showing it.
+    async fn blob(&self, params: BlobGet) -> Result<Blob, ErrorBody> {
+        let blobs = self.shared.blobs.clone();
+        let hash = params.hash.clone();
+        let bytes = tokio::task::spawn_blocking(move || blobs.get(&hash))
+            .await
+            .map_err(|e| ErrorBody::new(ErrorCode::Internal, e.to_string()))?
+            .map_err(|e| {
+                ErrorBody::new(ErrorCode::Internal, format!("reading the attachment: {e}"))
+            })?
+            .ok_or_else(|| {
+                ErrorBody::new(
+                    ErrorCode::NotFound,
+                    format!("no attachment {}", params.hash),
+                )
+            })?;
+
+        Ok(Blob {
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+        })
     }
 
     /// Streams a session: stored history, `CaughtUp`, a snapshot of any response still

@@ -1,6 +1,7 @@
 //! The control service: what clients ask of the daemon. Each area holds its data next to the
 //! methods on it; the daemon's own methods are here.
 
+pub mod blob;
 pub mod config;
 pub mod credential;
 pub mod session;
@@ -52,6 +53,7 @@ mod tests {
     use serde_json::json;
     use uuid::Uuid;
 
+    use super::blob::*;
     use super::config::*;
     use super::credential::*;
     use super::session::*;
@@ -139,6 +141,9 @@ mod tests {
         });
         survives_the_wire(CredentialSetDefault {
             id: "anthropic-1a2b3c".into(),
+        });
+        survives_the_wire(BlobGet {
+            hash: "3fa2".into(),
         });
     }
 

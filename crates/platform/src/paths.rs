@@ -147,6 +147,11 @@ impl Paths {
         self.runtime.join("daemon.lock")
     }
 
+    /// Attachments, as files named by their hash (docs/architecture/event-log.md).
+    pub fn blobs(&self) -> PathBuf {
+        self.data.join("blobs")
+    }
+
     /// The daemon's SQLite database: session event logs and derived tables.
     pub fn database(&self) -> PathBuf {
         self.data.join("hame.db")

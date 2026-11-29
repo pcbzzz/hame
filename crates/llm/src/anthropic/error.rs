@@ -3,12 +3,12 @@
 use std::time::Duration;
 
 use reqwest::header::HeaderMap;
-use serde_json::Value;
 
+use super::api::{ErrorBody, ErrorResponse};
 use crate::provider::{ErrorKind, LlmError};
 
 /// The kind for an API error `type`, as sent in error bodies and mid-stream `error` events.
-pub(crate) fn kind_for_type(error_type: &str) -> ErrorKind {
+fn kind_for_type(error_type: &str) -> ErrorKind {
     match error_type {
         "invalid_request_error" => ErrorKind::InvalidRequest,
         "authentication_error" => ErrorKind::Authentication,
@@ -39,26 +39,23 @@ fn kind_for_status(status: u16) -> ErrorKind {
 
 /// Builds the error for a non-success HTTP response.
 pub(crate) fn from_response(status: u16, headers: &HeaderMap, body: &str) -> LlmError {
-    let parsed: Option<Value> = serde_json::from_str(body).ok();
-    let error = parsed.as_ref().and_then(|v| v.get("error"));
-    let error_type = error.and_then(|e| e.get("type")).and_then(Value::as_str);
-    let message = error
-        .and_then(|e| e.get("message"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("HTTP {status}: {}", truncate(body, 300)));
-    let mut kind = error_type.map_or_else(|| kind_for_status(status), kind_for_type);
-
+    let parsed = serde_json::from_str::<ErrorResponse>(body).ok();
     let retry_after = retry_after(headers);
-    // A spend cap is a 429 too, but waiting won't fix it. It's marked by an error code and
-    // comes without a retry-after.
-    let spend_cap = error
-        .and_then(|e| e.get("error_code"))
-        .and_then(Value::as_str)
-        .is_some_and(|code| code == "enforced_spend_limit_reached");
-    if spend_cap {
-        kind = ErrorKind::SpendCap;
-    }
+
+    let (kind, message) = match parsed {
+        // A spend cap is a 429 too, but waiting won't fix it. It's marked by an error code
+        // and comes without a retry-after.
+        Some(ErrorResponse { error })
+            if error.error_code.as_deref() == Some("enforced_spend_limit_reached") =>
+        {
+            (ErrorKind::SpendCap, error.message)
+        }
+        Some(ErrorResponse { error }) => (kind_for_type(&error.kind), error.message),
+        None => (
+            kind_for_status(status),
+            format!("HTTP {status}: {}", truncate(body, 300)),
+        ),
+    };
 
     LlmError {
         kind,
@@ -69,17 +66,8 @@ pub(crate) fn from_response(status: u16, headers: &HeaderMap, body: &str) -> Llm
 }
 
 /// Builds the error for a mid-stream `error` event.
-pub(crate) fn from_stream_event(data: &Value) -> LlmError {
-    let error = data.get("error");
-    let error_type = error
-        .and_then(|e| e.get("type"))
-        .and_then(Value::as_str)
-        .unwrap_or("api_error");
-    let message = error
-        .and_then(|e| e.get("message"))
-        .and_then(Value::as_str)
-        .unwrap_or("error event without a message");
-    LlmError::new(kind_for_type(error_type), message)
+pub(crate) fn from_body(error: &ErrorBody) -> LlmError {
+    LlmError::new(kind_for_type(&error.kind), error.message.clone())
 }
 
 /// `retry-after` in seconds. (Anthropic sends whole seconds; HTTP dates aren't used.)

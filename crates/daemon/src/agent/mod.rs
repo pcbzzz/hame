@@ -18,7 +18,7 @@ use hame_proto::control::session::{
     SessionId, SessionState, TurnOutcome,
 };
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
-use hame_store::{Store, StoreError};
+use hame_store::{Blobs, Store, StoreError};
 use tracing::info;
 use uuid::Uuid;
 
@@ -38,6 +38,8 @@ pub(crate) struct Agents {
     options: LoopOptions,
     /// Large tool results are saved under here, one folder per session.
     results_root: std::path::PathBuf,
+    /// Attachments, read into each model request that refers to them.
+    blobs: Blobs,
     sessions: Mutex<HashMap<SessionId, Slot>>,
 }
 
@@ -74,6 +76,7 @@ impl Agents {
         gate: Arc<dyn Gate>,
         options: LoopOptions,
         results_root: std::path::PathBuf,
+        blobs: Blobs,
     ) -> Arc<Self> {
         Arc::new(Self {
             store,
@@ -82,6 +85,7 @@ impl Agents {
             gate,
             options,
             results_root,
+            blobs,
             sessions: Mutex::new(HashMap::new()),
         })
     }
@@ -187,6 +191,7 @@ impl Agents {
             gate: Arc::clone(&self.gate),
             options: self.options,
             results_dir: self.results_root.join(session.to_string()),
+            blobs: self.blobs.clone(),
             seen_wakes: 0,
         };
         let agents = Arc::clone(self);
