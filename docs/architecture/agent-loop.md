@@ -64,8 +64,8 @@ The loop that runs a session's turns: call the model, run the tools it asks for,
 
 **Decided:** what's still streaming isn't stored. Text, reasoning and tool input deltas go out on the session subscription as **live items** without a sequence number; a block becomes an event only once it's complete ([event-log.md](event-log.md)).
 
-- A client that subscribes in the middle of a response gets the stored history, then a **snapshot** of the partial response so far, then the remaining deltas.
-- A client that reconnects after a gap re-reads events from its cursor and gets a fresh snapshot; deltas are never replayed.
+- A client that subscribes in the middle of a response gets the newest page of stored events, then a **snapshot** of the partial response so far, then the remaining deltas.
+- A client that reconnects after a gap gets the newest page again, with a fresh snapshot; deltas are never replayed.
 
 ## Restarts
 

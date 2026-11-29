@@ -260,3 +260,11 @@ Each method is a type whose fields are its params, declaring its name and output
 ### D78. A project is moved through hame, not detected after the fact
 Moving a project goes through the daemon, which moves the folder and rewrites every path-keyed record in one transaction; a session whose folder disappeared asks where it went. See [projects.md](architecture/projects.md).
 **Why:** following a folder automatically needs per-platform identity lookups (file IDs, inodes, volume UUIDs) and still has to ask for moves across disks or on filesystems without stable IDs. Asking covers every case the same way on every platform.
+
+### D79. Subscriptions start at the latest content; history is paged backward
+Subscribing sends only the newest page of events after the client's cursor, then live events; older events are fetched backward a page at a time as the client scrolls or idles. Pages are sized by bytes, with at least one event each. Clients never derive current state by replaying events: it comes from the session's derived tables. See [event-log.md](architecture/event-log.md).
+**Why:** replaying everything since the cursor makes a long-unvisited session slow to open, especially over the network; chat protocols (e.g. Matrix) solved the same problem this way.
+
+### D80. Attachments live outside the event log
+Images and documents are stored once in a content-addressed blob table; events refer to them by hash, clients fetch them when shown, and requests to the model resolve them when built. See [event-log.md](architecture/event-log.md).
+**Why:** attachments are what make events large (screenshots and PDFs run to megabytes); keeping them out of events keeps subscriptions and history pages small, and nothing large is sent until someone looks at it.

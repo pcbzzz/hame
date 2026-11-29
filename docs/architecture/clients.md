@@ -11,7 +11,7 @@ The shared client library:
 - connect to the local daemon (Unix socket / named pipe) or to any of the user's nodes over iroh, through the same API
 - authenticate with the device key
 - race entry points and pick the fastest ([networking.md](networking.md))
-- subscribe to sessions with cursors and reconnect without gaps ([daemon.md](daemon.md))
+- subscribe to sessions from a cursor (latest content first, older history paged in on demand) and fetch attachments when shown ([event-log.md](event-log.md))
 - send input, answer permission prompts
 
 ## Apple app (Swift)

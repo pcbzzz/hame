@@ -28,7 +28,7 @@ events(
 
 **Built** (in the `store` crate), together with a derived `sessions` table (title, working directory, created and archived times, last `seq`) updated in the same transaction as each event. Migrations are tracked with SQLite's `user_version` (by `rusqlite_migration`); a database written by a newer version of hame is refused rather than misread. Until the first release, schema changes edit the initial migration and development databases are deleted; after it, migrations are append-only.
 
-- **Clients use `seq` as their cursor:** "everything in this session after seq N". `pos` serves global feeds (e.g. "anything new in any session").
+- **Clients use `seq` as their cursor:** where their copy of a session ends, for subscribing, and where to page back from, for history. `pos` serves global feeds (e.g. "anything new in any session").
 - **One writing connection** in the daemon: each write runs as a closure in one transaction under its lock, so `seq` has no gaps or races, and a failed write keeps and broadcasts nothing. Reads use separate read-only connections and never wait on it.
 - **Event IDs aren't the order.** UUIDv7 IDs exist for deduplication (e.g. a client retrying a command); ordering always comes from `seq`.
 - **Projections** (session list, current state) are derived tables updated in the same transaction, and can be rebuilt by replaying.
@@ -67,18 +67,29 @@ events(
 - The `sessions` table gains the session's **state** (idle, running, waiting for approval, error), and an `inbox` table holds the items waiting, both updated in the same transaction as their events. The store refuses edits, mode changes, cancellations and deliveries of items no longer in the inbox.
 - What the model sees is rendered from these events when each request is built (steers wrapped as messages sent while the agent was working, interrupted tool calls answered, the continue note after a cut-off; [agent-loop.md](agent-loop.md)), so events hold facts, not prompt text.
 
+## Current state comes from queries
+
+**Decided:** a client never builds what it shows about a session *now* by replaying events. Current state (title, archived, state, the inbox, a pending permission prompt) comes from the session's derived tables, read when the client opens the session; the subscription only applies changes on top. A client that has seen only the latest page of history still shows the session correctly.
+
 ## Live subscriptions and reconnecting
+
+**Decided:** latest content first. A subscription sends at most one page of history, the newest; older events are a gap the client fills backward on demand, the way chat clients load history as you scroll up (Matrix's limited sync timeline works this way). A session left alone for a week opens at its latest turn instead of replaying the week.
 
 SQLite can't notify other processes of changes, but the daemon is the only writer, so it just broadcasts each commit in-process.
 
-Catching up without gaps:
+Subscribing from a cursor, without gaps or duplicates:
 
 1. Subscribe to the in-process broadcast first.
-2. Query stored events with `seq > cursor` and send them.
-3. Drain the broadcast, skipping anything already sent.
-4. Send `CaughtUp{seq}`, then live events.
+2. Read the newest page of stored events with `seq > cursor` and send it, oldest to newest, with `Head{from_seq, to_seq, gap}`: `gap` says whether older events between the cursor and `from_seq` weren't sent. A short absence fits in one page, so nothing is missing.
+3. Drain the broadcast, skipping anything already sent, then send live events.
 
-If a subscriber falls behind the broadcast buffer, re-query from its cursor. The database is the source of truth; the broadcast is only a wake-up signal.
+If a subscriber falls behind the broadcast buffer, it gets a fresh newest page and `Head` the same way, rather than a replay. The database is the source of truth; the broadcast is only a wake-up signal.
+
+**History pages:** `session.history {session, before_seq, until_seq}` returns the page of events just before `before_seq`, newest first, stopping at `until_seq` (the newest event the client already has, or 0). Scrolling up asks for the next page; the gap is closed when a page reaches `until_seq`.
+
+**Pages are sized by bytes:** a page holds events until the next would exceed its byte budget, and always at least one, so an event larger than the budget is a page of its own. The budget is set from measurements of real sessions. Attachments are outside events (below), so events stay small and pages predictable.
+
+**A client's copy is a window, not a mirror.** The daemon keeps the whole history, and any page can be fetched again, so a client keeps what it's showing plus a budget of its own choosing: it may fill backward while idle up to that budget and drop the pages farthest from view. A phone keeps less than a desktop.
 
 **Reconnecting mid-stream:** the daemon keeps an in-memory accumulator for each block that's still streaming. After `CaughtUp`, it sends a `snapshot` (the response's `seq` and, per streaming block, its index, kind, text so far and `delta_seq`), then live `delta` items. A client ignores a delta whose `delta_seq` the snapshot already covers, and any delta for a block that's already completed. A phone that reconnects halfway through a long answer sees everything so far, with no delta rows ever stored.
 
@@ -92,9 +103,16 @@ If a subscriber falls behind the broadcast buffer, re-query from its cursor. The
 - **A fork is a new session** whose first event is `Forked{parent_session, at_seq}`. No parent-pointer chains.
 - **Compaction is an event** holding the summary (or the provider's compaction block) and `replaces_through_seq`. It refers back to history; it never copies it. The context for the next request is built from the last compaction onward.
 
-## Large content
+## Attachments
 
-Large tool output, images and files go into a **content-addressed blob table** (or the iroh-blobs store), referenced by hash from events. Identical content is stored once, and it can be compressed (Zed uses zstd).
+**Decided:** binary attachments are stored outside the event log and sent only when asked for. An image or PDF read by a tool, or attached by the user, is stored once in a **content-addressed blob table** keyed by its hash; the event holds a reference (hash, media type, size, and for images their dimensions) in place of the content.
+
+- **Clients fetch on demand:** `blob.get {hash}` returns the content. A client shows a placeholder from the reference and fetches the attachment when it comes into view, so subscribing and paging never carry attachments.
+- **Requests to the model resolve references** when they're built, placing the attachment's bytes where the provider expects them. The same hash always yields the same bytes, so requests stay byte-identical for prompt caching.
+- **Identical content is stored once,** however many events refer to it.
+- Text stays inline: tool output is capped by the tools' own limits ([tools.md](tools.md)), and model text by its output budget.
+
+**Proposed:** compressing blobs (Zed uses zstd), and serving them to remote nodes through iroh-blobs.
 
 ## Schema evolution
 
@@ -118,4 +136,5 @@ WAL mode, `synchronous=NORMAL`, a busy timeout, one writing connection behind a 
 - Zed moving threads to SQLite with zstd: zed-industries/zed#31741
 - Goose moving to SQLite: https://goose-docs.ai/docs/guides/sessions/session-management
 - Catch-up subscriptions (KurrentDB): https://docs.kurrent.io/clients/rust/v1.2/subscriptions
+- Limited sync timelines and backward pagination (Matrix client-server API): https://spec.matrix.org/latest/client-server-api/#syncing
 - Preserving thinking blocks: https://platform.claude.com/docs/en/build-with-claude/thinking

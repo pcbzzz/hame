@@ -116,7 +116,8 @@ Who's connecting:
 
 | Area | Calls |
 |---|---|
-| Sessions | create (in a trusted project), list, rename, archive, subscribe (from a cursor), set model, reasoning level and mode |
+| Sessions | create (in a trusted project), list, rename, archive, subscribe (the newest page after a cursor, then live), page back through history, set model, reasoning level and mode |
+| Attachments | fetch an attachment by hash (`blob.get`) |
 | Config | resolve or subscribe to a folder's effective settings; add, remove or list projects (trust) and workspaces |
 | Input | send (queue, steer or send now), edit, cancel or switch an inbox item, interrupt |
 | Live output | deltas and a partial-response snapshot on the session subscription, without sequence numbers ([agent-loop.md](agent-loop.md)) |

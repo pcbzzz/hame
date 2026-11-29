@@ -84,7 +84,7 @@ Example event kinds: user message, model output (streamed in chunks), tool call 
 
 Why:
 
-- **Reconnecting is trivial.** A client subscribes with a cursor ("everything after event 4182") and gets exactly what it missed. A phone waking from sleep catches up with no gaps.
+- **Reconnecting is cheap.** A client subscribes with its cursor ("my copy ends at event 4182") and gets the latest content at once; anything older it missed is paged in as it scrolls back. A phone waking from sleep shows the current turn immediately.
 - **Many viewers.** The desktop app and the phone can watch the same session live.
 - **Crash recovery and history** come from the same log.
 - **Permission prompts go to every connected client** of the owner. The first answer wins and is itself an event, so the other clients' prompts disappear.
