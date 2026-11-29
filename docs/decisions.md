@@ -268,3 +268,11 @@ Subscribing sends only the newest page of events after the client's cursor, then
 ### D80. Attachments live outside the event log
 Images and documents are stored once as files named by their BLAKE3 hash in the data directory, written before the event that refers to them; events refer to them by hash, clients fetch them when shown, and requests to the model resolve them when built. See [event-log.md](architecture/event-log.md).
 **Why:** attachments are what make events large (screenshots and PDFs run to megabytes); keeping them out of events keeps subscriptions and history pages small, and nothing large is sent until someone looks at it. Files rather than SQLite because SQLite is faster only for blobs under about 100 KB, and BLAKE3 because iroh-blobs uses it.
+
+### D81. Conversation types are wire types; each provider defines its own API types
+The canonical conversation types stay in `proto`, since session events store them and clients receive them. `llm` adds only the request, streaming events and the `Provider` trait. Each adapter's module defines its API's wire types as typed serde structs and enums, keeping raw JSON only for blocks it must replay exactly. See [models.md](architecture/models.md).
+**Why:** what crosses the wire belongs in the wire crate; typed provider types replace hand-built JSON and `Value` walking, so malformed input is a serde error and request bytes are fixed by the type.
+
+### D82. `llm` builds providers from a shared HTTP client, and callers drive the stream
+The catalog says which provider serves a model, and `llm` builds a provider from a credential and the daemon's one HTTP client. A provider's stream is read when the agent loop asks for the next event, with no background task or channel; the server-sent events format is parsed by `eventsource-stream`. See [models.md](architecture/models.md).
+**Why:** a client per turn opened a new connection to the API every turn; provider choice in the daemon meant editing it for every new provider; and a caller-driven stream has fewer moving parts and stops reading when the caller stops.

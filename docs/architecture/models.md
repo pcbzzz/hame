@@ -19,14 +19,14 @@ A lowest-common-denominator library that flattens everything into "role + text" 
 
 ### Canonical types
 
-The conversation types (blocks, messages, tools, stop reasons, usage) live in `proto` (`hame_proto::conversation`), because session events store them; `llm` re-exports them and adds the request and streaming types.
+**Decided:** the conversation types (blocks, messages, tools, stop reasons, usage) live in `proto` (`hame_proto::conversation`): session events store them and clients receive them, so they're wire types. `llm` uses them directly and adds only what never crosses the wire: the request, streaming events, the finished response and the `Provider` trait. Each provider's own API types live in that provider's module ([Adapters](#adapters)).
 
 ```rust
 // Sketch, not final.
 enum Block {
     Text(String),
-    Image(ImageSource),
-    Document(DocumentSource),
+    Image(AttachmentRef),      // hash, media type, size, dimensions
+    Document(AttachmentRef),
     ToolUse   { id: String, name: String, input: serde_json::Value },
     ToolResult{ id: String, content: Vec<Block>, is_error: bool },
     ToolReference { name: String },  // inside a ToolResult: loads a deferred tool
@@ -43,11 +43,13 @@ struct ProviderRaw {
 ```
 
 - Every block can carry its **raw provider payload**, tagged with the provider, model and credential that produced it. The credential matters because some reasoning blocks only work in the account that created them ([credentials.md](credentials.md)). When replaying to the same provider and model, the adapter sends the raw payload unchanged. When replaying to a different one, the adapter decides: send it anyway (Anthropic drops blocks a model can't read, without charging) or strip it.
+- **Images and documents are references** to attachments stored outside the event log ([event-log.md](event-log.md#attachments)), never inline bytes. A request carries the bytes for the attachments it refers to, read by the daemon before the call, so `llm` never touches storage; the same hash always gives the same bytes, so requests stay byte-identical.
 - **Mid-conversation system messages** are first-class. Anthropic's newer models accept system messages inside the message list, which lets us add instructions without touching the cached prefix. Adapters for providers without this fall back to the closest equivalent.
 
 ### Request
 
 - model, messages, top-level system prompt
+- the bytes of the attachments the messages refer to, by hash
 - tools: name, description, JSON Schema, strict flag, deferred flag ([tools.md](tools.md))
 - **reasoning level:** one of the levels the chosen model supports (see below).
 - max output tokens
@@ -69,17 +71,33 @@ Stop{ EndTurn | ToolUse | MaxTokens | Refusal{category} | Paused | Other } · Er
 
 ### The trait
 
+**Decided:**
+
 ```rust
 // Sketch.
-trait Provider {
+trait Provider: Send + Sync {
     fn id(&self) -> ProviderId;
-    async fn stream(&self, req: Request) -> Result<impl Stream<Item = Result<Event>>>;
-    async fn list_models(&self) -> Result<Vec<ModelInfo>>;  // where the API offers it
-    async fn count_tokens(&self, req: &Request) -> Result<u32>; // optional
+    /// Starts a request; errors before any output (auth, rate limit, bad request) come back here.
+    fn stream(&self, req: &Request) -> BoxFuture<'_, Result<BoxStream<'static, Result<Event, LlmError>>, LlmError>>;
+    /// Checks a credential with a call that costs nothing.
+    fn verify(&self) -> BoxFuture<'_, Result<(), LlmError>>;
 }
 ```
 
+- **The caller drives the stream.** Each event is read and parsed from the HTTP response when the agent loop asks for it: no background task or channel between them. When the loop stops asking, reading stops; dropping the stream closes the connection and cancels the request.
+- The trait is object-safe, so the loop holds `Arc<dyn Provider>`.
+
+### Choosing a provider
+
+**Decided:** `llm` owns which provider serves a model and how a provider is built.
+
+- The catalog records the provider for each known model.
+- One constructor builds a provider from its id, the credential id, the secret and the daemon's **shared HTTP client**. The daemon creates that client once, so connections to a provider's API are reused across turns and sessions instead of opened for every request.
+- The daemon asks for the provider for a model with a credential; it never names a specific provider.
+
 ### Adapters
+
+Each adapter's module holds its API's own wire types (request body, stream events, error bodies) as typed serde structs and enums, and translates between them and the canonical types. Blocks the provider produced keep their raw JSON as received, since replay must send back exactly that, including block types the adapter doesn't model.
 
 | Adapter | Covers |
 |---|---|
@@ -91,6 +109,8 @@ trait Provider {
 More providers and login types can be added by plugins, which reuse these wire formats or implement their own ([plugins.md](plugins.md)).
 
 ### The Anthropic adapter (built)
+
+**Decided, replacing the current internals:** `anthropic/api.rs` holds the Messages API's types; `request.rs` builds the typed request body (its fixed field order keeps requests byte-identical), `stream.rs` turns typed stream events into canonical events and blocks, and `error.rs` classifies error bodies. The server-sent events format is parsed by `eventsource-stream`.
 
 - **Requests** always stream, with `anthropic-version: 2026-10-21`. That version rejects sampling parameters (`temperature`, `top_p`, `top_k`), so the adapter never sends them.
 - **Thinking** is adaptive with readable summaries (`display: "summarized"`), so clients can show reasoning. The reasoning level goes in `output_config.effort`; with no level chosen, the model's default from the catalog is sent.
