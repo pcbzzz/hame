@@ -105,14 +105,18 @@ If a subscriber falls behind the broadcast buffer, it gets a fresh newest page a
 
 ## Attachments
 
-**Decided:** binary attachments are stored outside the event log and sent only when asked for. An image or PDF read by a tool, or attached by the user, is stored once in a **content-addressed blob table** keyed by its hash; the event holds a reference (hash, media type, size, and for images their dimensions) in place of the content.
+**Decided:** binary attachments are stored outside the event log and sent only when asked for. An image or PDF read by a tool, or attached by the user, is stored once as a **file named by its BLAKE3 hash** in a `blobs/` folder of the daemon's data directory (e.g. `blobs/3f/a2c1…`); the event holds a reference (hash, media type, size, and for images their dimensions) in place of the content.
+
+- **Files, not SQLite:** SQLite reads blobs faster than files only below about 100 KB; attachments are screenshots and PDFs of megabytes, which would also churn the WAL and swell the database for data written once and read rarely.
+- **BLAKE3** is the hash iroh-blobs uses, so the same files can later be served to remote nodes without renaming.
+- **The file is in place before its event:** an attachment is written to a temporary file, synced and renamed into place, and only then is the event referring to it committed. A crash leaves at worst a file nothing refers to, never an event pointing at a missing file; a sweep deletes unreferenced files.
 
 - **Clients fetch on demand:** `blob.get {hash}` returns the content. A client shows a placeholder from the reference and fetches the attachment when it comes into view, so subscribing and paging never carry attachments.
 - **Requests to the model resolve references** when they're built, placing the attachment's bytes where the provider expects them. The same hash always yields the same bytes, so requests stay byte-identical for prompt caching.
 - **Identical content is stored once,** however many events refer to it.
 - Text stays inline: tool output is capped by the tools' own limits ([tools.md](tools.md)), and model text by its output budget.
 
-**Proposed:** compressing blobs (Zed uses zstd), and serving them to remote nodes through iroh-blobs.
+**Proposed:** compressing attachments (Zed uses zstd), and serving them to remote nodes through iroh-blobs.
 
 ## Schema evolution
 
@@ -137,4 +141,5 @@ WAL mode, `synchronous=NORMAL`, a busy timeout, one writing connection behind a 
 - Goose moving to SQLite: https://goose-docs.ai/docs/guides/sessions/session-management
 - Catch-up subscriptions (KurrentDB): https://docs.kurrent.io/clients/rust/v1.2/subscriptions
 - Limited sync timelines and backward pagination (Matrix client-server API): https://spec.matrix.org/latest/client-server-api/#syncing
+- Internal versus external BLOBs in SQLite: https://www.sqlite.org/intern-v-extern-blob.html
 - Preserving thinking blocks: https://platform.claude.com/docs/en/build-with-claude/thinking

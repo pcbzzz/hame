@@ -266,5 +266,5 @@ Subscribing sends only the newest page of events after the client's cursor, then
 **Why:** replaying everything since the cursor makes a long-unvisited session slow to open, especially over the network; chat protocols (e.g. Matrix) solved the same problem this way.
 
 ### D80. Attachments live outside the event log
-Images and documents are stored once in a content-addressed blob table; events refer to them by hash, clients fetch them when shown, and requests to the model resolve them when built. See [event-log.md](architecture/event-log.md).
-**Why:** attachments are what make events large (screenshots and PDFs run to megabytes); keeping them out of events keeps subscriptions and history pages small, and nothing large is sent until someone looks at it.
+Images and documents are stored once as files named by their BLAKE3 hash in the data directory, written before the event that refers to them; events refer to them by hash, clients fetch them when shown, and requests to the model resolve them when built. See [event-log.md](architecture/event-log.md).
+**Why:** attachments are what make events large (screenshots and PDFs run to megabytes); keeping them out of events keeps subscriptions and history pages small, and nothing large is sent until someone looks at it. Files rather than SQLite because SQLite is faster only for blobs under about 100 KB, and BLAKE3 because iroh-blobs uses it.
