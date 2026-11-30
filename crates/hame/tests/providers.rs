@@ -201,9 +201,6 @@ fn unreachable_provider_is_not_a_rejection() {
 #[test]
 fn bad_input_is_rejected() {
     let home = Home::new();
-    let empty = add(&home, "   ", &["--no-verify"]);
-    assert!(!empty.status.success());
-    assert!(stderr(&empty).contains("no key"));
 
     // A `/` in a name would make `name/model` ambiguous.
     let slashed = add(&home, KEY_A, &["--name", "a/b", "--no-verify"]);

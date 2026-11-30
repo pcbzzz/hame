@@ -30,29 +30,19 @@ impl Connector {
         Ok(Self { http })
     }
 
-    /// The adapter for `provider`'s API format, at its endpoint, using `secret`. Every block
-    /// it produces is tagged with the provider's name.
+    /// The adapter for `provider`'s API format, at its endpoint, with its secret if it has
+    /// one. Every block it produces is tagged with the provider's name.
     pub fn connect(
         &self,
         provider: &ProviderInfo,
         secret: Option<&Secret>,
     ) -> Result<Arc<dyn Provider>, LlmError> {
         match provider.provider_type.api() {
-            ApiFormat::AnthropicMessages => {
-                let key = secret.ok_or_else(|| {
-                    LlmError::new(
-                        ErrorKind::Authentication,
-                        format!("provider `{}` has no API key", provider.name),
-                    )
-                })?;
-
-                Ok(Arc::new(Anthropic::new(
-                    self.http.clone(),
-                    provider.url.as_deref(),
-                    &provider.name,
-                    key,
-                )?))
-            }
+            ApiFormat::AnthropicMessages => Ok(Arc::new(Anthropic::new(
+                self.http.clone(),
+                provider,
+                secret,
+            )?)),
         }
     }
 }

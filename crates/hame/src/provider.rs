@@ -6,7 +6,7 @@
 use std::io::{BufRead, IsTerminal};
 use std::process::ExitCode;
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 use clap::Subcommand;
 use hame_client::Client;
 use hame_proto::control::provider::{
@@ -16,7 +16,8 @@ use zeroize::Zeroizing;
 
 #[derive(Debug, Subcommand)]
 pub enum ProviderAction {
-    /// Add a provider. Prompts for its key, or reads it from stdin when piped.
+    /// Add a provider. Prompts for its key, or reads it from stdin when piped; an empty key
+    /// means it has none.
     Add {
         /// What it connects to, e.g. `anthropic`.
         #[arg(value_parser = provider_type)]
@@ -59,7 +60,7 @@ pub async fn run(client: &Client, action: ProviderAction) -> anyhow::Result<Exit
                     provider_type,
                     name,
                     url,
-                    secret: Some(secret),
+                    secret,
                     verify: !no_verify,
                 })
                 .await?;
@@ -89,7 +90,8 @@ fn provider_type(name: &str) -> Result<ProviderType, String> {
     })
 }
 
-fn read_secret(provider_type: ProviderType, force_stdin: bool) -> anyhow::Result<Secret> {
+/// The key typed or piped in, or `None` if it's empty.
+fn read_secret(provider_type: ProviderType, force_stdin: bool) -> anyhow::Result<Option<Secret>> {
     // Wiped once read: only the trimmed copy inside the `Secret` is kept.
     let value = if force_stdin || !std::io::stdin().is_terminal() {
         let mut line = Zeroizing::new(String::new());
@@ -99,16 +101,16 @@ fn read_secret(provider_type: ProviderType, force_stdin: bool) -> anyhow::Result
             .context("reading the key from stdin")?;
         line
     } else {
-        let key = rpassword::prompt_password(format!("{} API key: ", provider_type.display_name()))
-            .context("reading the key")?;
+        let key = rpassword::prompt_password(format!(
+            "{} API key (empty for none): ",
+            provider_type.display_name()
+        ))
+        .context("reading the key")?;
         Zeroizing::new(key)
     };
     let value = value.trim();
-    if value.is_empty() {
-        bail!("no key given");
-    }
 
-    Ok(Secret::new(value))
+    Ok((!value.is_empty()).then(|| Secret::new(value)))
 }
 
 fn print_table(providers: &[ProviderInfo]) {

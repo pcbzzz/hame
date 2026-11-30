@@ -12,8 +12,8 @@ use bytes::Bytes;
 use eventsource_stream::Eventsource;
 use futures_util::future::BoxFuture;
 use futures_util::{FutureExt, Stream, StreamExt};
-use hame_proto::control::provider::Secret;
-use reqwest::header::HeaderValue;
+use hame_proto::control::provider::{ProviderInfo, Secret};
+use reqwest::header::{HeaderMap, HeaderValue};
 
 use crate::provider::{ErrorKind, EventStream, LlmError, Provider};
 use crate::types::{Completion, Event, Request};
@@ -50,35 +50,54 @@ pub struct Anthropic {
     /// The provider's name, recorded on every block it produces.
     provider: String,
     /// The key as a header marked sensitive: left out of debug output and of HTTP/2's
-    /// header compression tables.
-    api_key: HeaderValue,
+    /// header compression tables. Sent only when the provider has one.
+    api_key: Option<HeaderValue>,
 }
 
 impl Anthropic {
-    /// `base_url` replaces the official endpoint when given.
+    /// Talks to `provider`'s endpoint (its URL, or the official one) with its key, if it
+    /// has one. Whether the endpoint needs a key is its call: without one it answers with an
+    /// authentication error.
     pub(crate) fn new(
         http: reqwest::Client,
-        base_url: Option<&str>,
-        provider: &str,
-        api_key: &Secret,
+        provider: &ProviderInfo,
+        api_key: Option<&Secret>,
     ) -> Result<Self, LlmError> {
-        let mut header = HeaderValue::from_str(api_key.expose()).map_err(|_| {
-            LlmError::new(
-                ErrorKind::Authentication,
-                "the API key has characters a header can't carry",
-            )
-        })?;
-        header.set_sensitive(true);
+        let api_key = api_key
+            .map(|key| {
+                let mut header = HeaderValue::from_str(key.expose()).map_err(|_| {
+                    LlmError::new(
+                        ErrorKind::Authentication,
+                        "the API key has characters a header can't carry",
+                    )
+                })?;
+                header.set_sensitive(true);
+
+                Ok::<_, LlmError>(header)
+            })
+            .transpose()?;
 
         Ok(Self {
             http,
-            base_url: base_url
+            base_url: provider
+                .url
+                .as_deref()
                 .unwrap_or(DEFAULT_BASE_URL)
                 .trim_end_matches('/')
                 .to_string(),
-            provider: provider.to_string(),
-            api_key: header,
+            provider: provider.name.clone(),
+            api_key,
         })
+    }
+
+    /// The key header, when the provider has a key.
+    fn auth(&self) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        if let Some(key) = &self.api_key {
+            headers.insert("x-api-key", key.clone());
+        }
+
+        headers
     }
 
     async fn start(&self, request: &Request) -> Result<EventStream, LlmError> {
@@ -87,7 +106,7 @@ impl Anthropic {
         let response = self
             .http
             .post(format!("{}/v1/messages", self.base_url))
-            .header("x-api-key", self.api_key.clone())
+            .headers(self.auth())
             .header("anthropic-version", API_VERSION)
             .header("content-type", "application/json")
             .header("accept", "text/event-stream")
@@ -114,7 +133,7 @@ impl Anthropic {
         let response = self
             .http
             .get(format!("{}/v1/models?limit=1", self.base_url))
-            .header("x-api-key", self.api_key.clone())
+            .headers(self.auth())
             .header("anthropic-version", API_VERSION)
             .send()
             .await

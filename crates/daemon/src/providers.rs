@@ -38,21 +38,17 @@ impl ProviderService {
                 "`{name}` can't be a provider name: use lowercase letters, digits, `-` and `_`"
             )));
         }
-        let Some(secret) = params.secret.filter(|s| !s.expose().trim().is_empty()) else {
-            return Err(invalid(format!(
-                "a {} provider needs an API key",
-                params.provider_type.as_str()
-            )));
-        };
+        // Whether an endpoint needs a key is its call: verifying asks it.
+        let secret = params.secret.filter(|s| !s.expose().trim().is_empty());
         let provider = ProviderInfo {
             name: name.clone(),
             provider_type: params.provider_type,
             url: params.url,
-            hint: Some(secret.hint()),
+            hint: secret.as_ref().map(Secret::hint),
             added_at: 0,
         };
         if params.verify {
-            self.verify(&provider, &secret).await?;
+            self.verify(&provider, secret.as_ref()).await?;
         }
 
         let added = self
@@ -66,7 +62,9 @@ impl ProviderService {
                 )
             })
             .await?;
-        if let Err(e) = self.blocking_set(&name, secret).await {
+        if let Some(secret) = secret
+            && let Err(e) = self.blocking_set(&name, secret).await
+        {
             // Don't leave a provider whose secret was never stored.
             let _ = self
                 .store
@@ -139,11 +137,15 @@ impl ProviderService {
             })
     }
 
-    async fn verify(&self, provider: &ProviderInfo, secret: &Secret) -> Result<(), ErrorBody> {
+    async fn verify(
+        &self,
+        provider: &ProviderInfo,
+        secret: Option<&Secret>,
+    ) -> Result<(), ErrorBody> {
         let kind = provider.provider_type.display_name();
         let adapter = self
             .connector
-            .connect(provider, Some(secret))
+            .connect(provider, secret)
             .map_err(|e| ErrorBody::new(ErrorCode::Internal, e.message))?;
 
         match adapter.verify().await {
