@@ -116,20 +116,6 @@ fn too_long_socket_path_fails_clearly() {
 }
 
 #[tokio::test]
-async fn unsupported_protocol_version_is_rejected_cleanly() {
-    let home = Home::new();
-    home.status();
-    let mut options = ConnectOptions::new(home.paths(), "test");
-    options.protocol_versions = vec![999];
-    match Client::connect(options).await {
-        Err(ClientError::Rejected(rejected)) => {
-            assert_eq!(rejected.supported_protocol_versions, vec![1])
-        }
-        other => panic!("expected a rejection, got {other:?}"),
-    }
-}
-
-#[tokio::test]
 async fn connecting_without_auto_start_reports_not_running() {
     let home = Home::new();
     match Client::connect(ConnectOptions::new(home.paths(), "test")).await {

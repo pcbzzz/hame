@@ -5,13 +5,14 @@ mod common;
 use std::time::Duration;
 
 use common::Home;
-use hame_client::{Client, ClientError, ConnectOptions, Subscription};
+use hame_client::{Client, ConnectOptions, Subscription};
 use hame_proto::control::DaemonStatus;
 use hame_proto::control::config::ProjectAdd;
 use hame_proto::control::session::{
     SessionArchive, SessionCreate, SessionList, SessionRename, SessionSubscribe, SessionUnarchive,
 };
 use hame_proto::control::session::{SessionEvent, SessionInfo, SubscriptionItem};
+use hame_proto::rpc::client;
 use hame_proto::rpc::message::ErrorCode;
 
 async fn client(home: &Home) -> Client {
@@ -116,7 +117,7 @@ async fn sessions_are_created_renamed_and_archived() {
             session: uuid::Uuid::now_v7(),
         })
         .await;
-    assert!(matches!(missing, Err(ClientError::Daemon(e)) if e.code == ErrorCode::NotFound));
+    assert!(matches!(missing, Err(client::Error::Remote(e)) if e.code == ErrorCode::NotFound));
 }
 
 #[tokio::test]

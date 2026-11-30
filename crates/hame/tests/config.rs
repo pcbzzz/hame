@@ -6,13 +6,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::Home;
-use hame_client::{Client, ClientError, ConnectOptions, Subscription};
+use hame_client::{Client, ConnectOptions, Subscription};
 use hame_proto::control::config::{
     ConfigResolve, ConfigSubscribe, ProjectAdd, ProjectList, ProjectRemove, WorkspaceAdd,
     WorkspaceList, WorkspaceRemove,
 };
 use hame_proto::control::config::{Level, PermissionMode, ProblemKind, Resolution};
 use hame_proto::control::session::SessionCreate;
+use hame_proto::rpc::client;
 use hame_proto::rpc::message::ErrorCode;
 
 async fn client(home: &Home) -> Client {
@@ -53,7 +54,7 @@ async fn sessions_run_only_in_projects_you_have_added() {
         })
         .await
     {
-        Err(ClientError::Daemon(e)) => {
+        Err(client::Error::Remote(e)) => {
             assert_eq!(e.code, ErrorCode::NotTrusted);
             assert!(e.message.contains(&s(&src)), "{}", e.message);
         }
@@ -87,7 +88,7 @@ async fn sessions_run_only_in_projects_you_have_added() {
     );
     assert!(matches!(
         client.call(SessionCreate { title: None, working_dir: s(&app) }).await,
-        Err(ClientError::Daemon(e)) if e.code == ErrorCode::NotTrusted
+        Err(client::Error::Remote(e)) if e.code == ErrorCode::NotTrusted
     ));
 }
 
