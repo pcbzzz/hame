@@ -1,0 +1,61 @@
+{
+  "model": "gpt-6.2-astra",
+  "stream": true,
+  "store": false,
+  "instructions": "Be brief.",
+  "input": [
+    {
+      "type": "message",
+      "role": "user",
+      "content": [
+        {
+          "type": "input_text",
+          "text": "I'm choosing between Paris and Oslo for a trip this week and want the warmer one. Think about which is likely warmer, then check that city with the tool."
+        }
+      ]
+    },
+    {
+      "type": "function_call",
+      "id": "fc_0c383ffc14bfb79c016b0d27c3f03487d2a627816f9805c155",
+      "call_id": "call_fe414f1f41a64ab2a9f423813a9a83d0",
+      "name": "get_weather",
+      "arguments": "{\"city\":\"Paris\"}",
+      "status": "completed"
+    },
+    {
+      "type": "function_call_output",
+      "call_id": "call_fe414f1f41a64ab2a9f423813a9a83d0",
+      "output": [
+        {
+          "type": "input_text",
+          "text": "18°C and sunny"
+        }
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "type": "function",
+      "name": "get_weather",
+      "description": "Current weather for a city.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "city"
+        ],
+        "additionalProperties": false
+      },
+      "strict": false
+    }
+  ],
+  "reasoning": {
+    "effort": "medium",
+    "summary": "auto"
+  },
+  "max_output_tokens": 8000
+}

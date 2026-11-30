@@ -1,14 +1,17 @@
-//! The OpenAI adapter over HTTP, against a local fake server. Stream bodies are built from
-//! the event shapes in OpenAI's API reference; no recording exists yet.
+//! The OpenAI adapter over HTTP, against a local fake server: real streams recorded with
+//! `examples/record_openai.rs` (in `tests/fixtures/openai/`), and bodies built from the
+//! documented event shapes for what can't be recorded on demand.
 
 mod support;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures_util::StreamExt;
-use hame_llm::{Connector, ErrorKind, Event, LlmError, Provider, Request};
+use hame_llm::openai::{self, api::ResponsesRequest};
+use hame_llm::{Completion, Connector, ErrorKind, Event, LlmError, Provider, Request};
 use hame_proto::control::provider::{ProviderInfo, ProviderType, Secret};
-use hame_proto::conversation::{Block, Message, StopReason};
+use hame_proto::conversation::{Block, Message, Role, StopReason};
 use serde_json::{Value, json};
 use support::{FakeServer, Reply};
 
@@ -157,5 +160,158 @@ async fn the_model_list_gives_ids_without_limits() {
     assert_eq!(
         server.requests()[0].headers["authorization"],
         "Bearer sk-test"
+    );
+}
+
+/// The provider name the recorder tags blocks with.
+const RECORDED_PROVIDER: &str = "recording";
+
+fn fixture(name: &str, extension: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/openai")
+        .join(format!("{name}.{extension}"));
+    std::fs::read(&path).unwrap_or_else(|_| {
+        panic!(
+            "missing recording {}; record it with \
+             `OPENAI_API_KEY=... cargo run -p hame-llm --example record_openai {name}`",
+            path.display()
+        )
+    })
+}
+
+/// Streams a recording through the adapter, `chunk` bytes at a time.
+async fn replay(name: &str, chunk: usize) -> Vec<Event> {
+    let server = FakeServer::start(Reply::Sse {
+        body: fixture(name, "sse"),
+        chunk,
+    })
+    .await;
+    let mut stream = connect(&server).stream(&request()).await.unwrap();
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        events.push(event.unwrap());
+    }
+
+    events
+}
+
+fn completion(events: &[Event]) -> &Completion {
+    match events.last() {
+        Some(Event::Done(done)) => done,
+        other => panic!("expected Done last, got {other:?}"),
+    }
+}
+
+/// Every real stream assembles into one finished response, however it's split up.
+#[tokio::test]
+async fn every_recording_assembles_whatever_its_chunking() {
+    for name in [
+        "text",
+        "reasoning_tool",
+        "followup",
+        "document",
+        "max_tokens",
+    ] {
+        let whole = replay(name, 64 * 1024).await;
+        let dribbled = replay(name, 7).await;
+
+        assert_eq!(completion(&whole), completion(&dribbled), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_recorded_text_reply_is_exactly_its_deltas() {
+    let events = replay("text", 64).await;
+
+    let deltas: String = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::TextDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let done = completion(&events);
+    assert_eq!(done.stop, StopReason::EndTurn);
+    assert!(matches!(&done.message.content[..], [Block::Text { text, .. }] if *text == deltas));
+}
+
+#[tokio::test]
+async fn a_recorded_tool_call_is_runnable() {
+    let events = replay("reasoning_tool", 64).await;
+
+    let done = completion(&events);
+    assert_eq!(done.stop, StopReason::ToolUse);
+    let call = done
+        .message
+        .content
+        .iter()
+        .find_map(|b| match b {
+            Block::ToolUse {
+                name,
+                input,
+                complete,
+                ..
+            } => Some((name, input, complete)),
+            _ => None,
+        })
+        .expect("a tool call");
+    assert_eq!(call.0, "get_weather");
+    assert!(call.1["city"].is_string(), "{}", call.1);
+    assert!(call.2);
+}
+
+#[tokio::test]
+async fn a_recorded_reply_cut_off_by_the_output_limit_says_so() {
+    let events = replay("max_tokens", 64).await;
+
+    assert_eq!(completion(&events).stop, StopReason::MaxTokens);
+}
+
+/// The recorder built the next turn of `reasoning_tool` with this crate, and the real API
+/// accepted it. The adapter must still send the recorded reply back exactly that way.
+#[tokio::test]
+async fn the_adapter_still_replays_the_reply_the_real_api_accepted() {
+    let accepted: Value = serde_json::from_slice(&fixture("followup.request", "json")).unwrap();
+    let reply = openai::assemble(
+        &fixture("reasoning_tool", "sse"),
+        "gpt-6.2-astra",
+        RECORDED_PROVIDER,
+    )
+    .await
+    .unwrap();
+    // The recorder answers every call with the same result.
+    let result = accepted["input"].as_array().unwrap().last().unwrap()["output"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let results = reply
+        .message
+        .content
+        .iter()
+        .filter_map(|b| match b {
+            Block::ToolUse { id, .. } => Some(Block::ToolResult {
+                tool_use_id: id.clone(),
+                content: vec![Block::text(result.clone())],
+                is_error: false,
+            }),
+            _ => None,
+        })
+        .collect();
+    let mut history = request();
+    history.messages.push(reply.message);
+    history.messages.push(Message {
+        role: Role::User,
+        content: results,
+    });
+
+    let rebuilt =
+        serde_json::to_value(ResponsesRequest::new(&history, RECORDED_PROVIDER).unwrap()).unwrap();
+
+    let tail = |body: &Value| body["input"].as_array().unwrap()[1..].to_vec();
+    assert_eq!(
+        tail(&rebuilt),
+        tail(&accepted),
+        "the adapter no longer replays the reply the way the API accepted it \
+         (if reasoning_tool was re-recorded alone, record it again: followup is recorded with it)"
     );
 }

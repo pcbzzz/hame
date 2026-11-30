@@ -131,12 +131,13 @@ fn scenarios() -> Vec<(&'static str, Request)> {
             "reasoning_tool",
             request(
                 vec![Block::text(
-                    "I'm choosing between Paris and Oslo for a trip this week and want the \
-                     warmer one. Think about which is likely warmer, then check that city \
-                     with the tool.",
+                    "I'm planning a trip this week and want somewhere warm but not hot. \
+                     The candidates are Reykjavik, Lisbon, Cairo and Oslo. Reason about \
+                     which one best fits, given typical late-November weather, then check \
+                     only that city with the tool.",
                 )],
                 vec![weather_tool()],
-                "medium",
+                "high",
                 8_000,
             ),
         ),
@@ -160,24 +161,28 @@ async fn followup_request(
     recorded: &[u8],
 ) -> Result<Request, Box<dyn std::error::Error>> {
     let reply = openai::assemble(recorded, MODEL, PROVIDER).await?;
-    let call_id = reply
+    // Every call needs its result.
+    let results: Vec<Block> = reply
         .message
         .content
         .iter()
-        .find_map(|b| match b {
-            Block::ToolUse { id, .. } => Some(id.clone()),
+        .filter_map(|b| match b {
+            Block::ToolUse { id, .. } => Some(Block::ToolResult {
+                tool_use_id: id.clone(),
+                content: vec![Block::text(FOLLOWUP_TOOL_RESULT)],
+                is_error: false,
+            }),
             _ => None,
         })
-        .ok_or("the reasoning_tool recording has no tool call; record it again")?;
+        .collect();
+    if results.is_empty() {
+        return Err("the reasoning_tool recording has no tool call; record it again".into());
+    }
     let mut followup = first.clone();
     followup.messages.push(reply.message);
     followup.messages.push(Message {
         role: Role::User,
-        content: vec![Block::ToolResult {
-            tool_use_id: call_id,
-            content: vec![Block::text(FOLLOWUP_TOOL_RESULT)],
-            is_error: false,
-        }],
+        content: results,
     });
 
     Ok(followup)
