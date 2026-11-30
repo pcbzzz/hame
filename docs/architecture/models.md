@@ -113,7 +113,7 @@ More providers and login types can be added by plugins, which reuse these wire f
 **Structure:** `anthropic/api.rs` holds the Messages API's types; `request.rs` builds the typed request body (its fixed field order keeps requests byte-identical), `stream.rs` turns typed stream events into canonical events and blocks, and `error.rs` classifies error bodies. The server-sent events format is parsed by `eventsource-stream`.
 
 - **Requests** always stream, with `anthropic-version: 2026-10-21`. That version rejects sampling parameters (`temperature`, `top_p`, `top_k`), so the adapter never sends them.
-- **Thinking** is adaptive with readable summaries (`display: "summarized"`), so clients can show reasoning. The reasoning level goes in `output_config.effort`; with no level chosen, the model's default from the catalog is sent.
+- **Thinking** is adaptive with readable summaries (`display: "summarized"`), so clients can show reasoning. The reasoning level goes in `output_config.effort`; with no level chosen, it's left out and the model's own default applies.
 - **Tools** get `eager_input_streaming`, so large inputs (file contents, code) stream as they're generated.
 - **Caching:** automatic prompt caching on every request. The request body is deterministic (key order preserved), so a growing conversation keeps a byte-identical prefix.
 - **Replay:** blocks Anthropic produced are sent back as their stored raw JSON. Thinking blocks produced under a different credential are left out, since they only work in the account that created them.
@@ -148,8 +148,8 @@ The session event log ([event-log.md](event-log.md)) and provider requirements l
 
 **Decided:** each model defines its own reasoning levels. There's no single abstract scale that every provider is forced into.
 
-- The model catalog lists each model's levels and its default. For example, a current Claude model offers `low`, `medium`, `high`, `xhigh` and `max` (with different defaults per model, and some that can't turn reasoning off), while other providers have their own sets, and some models have none.
-- Clients show the levels of the selected model. A request carries one of those levels, and the adapter rejects one the model doesn't have.
+- Each model's levels come from its provider's model list ([below](#model-catalog)). For example, a current Claude model offers `low`, `medium`, `high`, `xhigh` and `max` (with different defaults per model), while other providers have their own sets, and some models have none.
+- Clients show the levels of the selected model. A request carries the chosen level; with none chosen it carries none, and the model's own default applies. A level the model doesn't have is refused by the provider's API, like any other bad request.
 - **When the model changes** (a fallback switch, or a worker configured before its model was picked), the level maps to the nearest one the new model has, by its position in each model's ordered list. The session log records the mapping.
 
 ## Compaction
@@ -162,9 +162,13 @@ The session event log ([event-log.md](event-log.md)) and provider requirements l
 
 ## Model catalog
 
-- A built-in catalog of known models, by provider type and the provider's own model id: context window, max output, capabilities (tools, images, reasoning, caching, compaction), reasoning levels and default, and pricing for cost accounting.
-- User overrides and additions in config, for local models and new releases.
-- Live discovery where the provider offers it. Anthropic's Models API, for example, reports context window and capabilities per model.
+**Built:** what hame knows about models comes from the providers' own APIs, not a list in the code.
+
+- **Each provider lists its models** (`Provider::models`): id, display name, context window, max output and reasoning levels, lowest first. Anthropic's Models API reports all of these; a format whose list says less leaves the rest unknown.
+- **The daemon caches each provider's list** in its database, so a turn doesn't ask every time and works offline. A list is fetched when its provider is added, when it's more than a day old, and when a session names a model it lacks (a new release); if the provider can't be reached, the cached list is used.
+- **Requests use it:** max output tokens come from the model's entry, or a conservative default when the provider doesn't say.
+- **One model id stays in code:** each provider type's default model (`claude-opus-5-5` for `anthropic`), used when config chooses none. That's a product choice no API reports.
+- **Proposed:** what no provider's list reports (pricing for cost accounting, image limits, which prompt profile a model uses) from models.dev or our own table, and config additions for local models whose server reports nothing.
 
 ## Providers
 

@@ -6,7 +6,6 @@
 //! docs/architecture/models.md.
 
 pub mod anthropic;
-pub mod catalog;
 
 mod connector;
 mod provider;

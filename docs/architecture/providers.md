@@ -28,7 +28,7 @@ A **provider** is one account hame sends model requests to: your Anthropic API k
 **Decided:** a model is `provider/model`, split on the first `/`: the provider's name, then that provider's own model id, unchanged. `anthropic/claude-opus-5-5`, `claude-max/claude-opus-5-5`, `ollama/qwen3:32b`, `openrouter/deepseek/deepseek-r1`.
 
 - The model says where its requests go, so sessions never have providers assigned to them.
-- The model catalog supplies limits, reasoning levels and pricing for models it knows; an unknown model gets conservative defaults or limits declared in config ([models.md](models.md#model-catalog)).
+- What each model can do (limits, reasoning levels) comes from its provider's own model list, cached by the daemon ([models.md](models.md#model-catalog)).
 
 ## Zero configuration
 

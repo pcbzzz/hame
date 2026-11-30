@@ -2,14 +2,12 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use hame_proto::control::provider::ProviderType;
 use hame_proto::conversation::{ApiFormat, Attachment, Block, Message, Role};
 
 use super::api::{
     Base64Source, BlockParam, CacheControl, ContentParam, MessageParam, MessagesRequest,
     OutputConfig, Role as ApiRole, Thinking, ThinkingDisplay, Tool,
 };
-use crate::catalog;
 use crate::provider::{ErrorKind, LlmError};
 use crate::types::Request;
 
@@ -45,34 +43,13 @@ impl<'a> MessagesRequest<'a> {
             thinking: Thinking::Adaptive {
                 display: ThinkingDisplay::Summarized,
             },
-            output_config: OutputConfig::for_request(request)?,
+            // No level chosen: the model's own default applies.
+            output_config: request
+                .reasoning
+                .clone()
+                .map(|effort| OutputConfig { effort }),
             messages,
         })
-    }
-}
-
-impl OutputConfig {
-    /// The effort to send: the request's level if the model has it, else the model's
-    /// default. Unknown models pass the level through unchecked.
-    fn for_request(request: &Request) -> Result<Option<Self>, LlmError> {
-        let model = catalog::find(ProviderType::Anthropic, &request.model);
-        let effort = match (model, &request.reasoning) {
-            (Some(model), Some(level)) if !model.reasoning_levels.contains(&level.as_str()) => {
-                return Err(LlmError::new(
-                    ErrorKind::InvalidRequest,
-                    format!(
-                        "{} has no reasoning level `{level}` (levels: {})",
-                        model.id,
-                        model.reasoning_levels.join(", ")
-                    ),
-                ));
-            }
-            (_, Some(level)) => Some(level.clone()),
-            (Some(model), None) => Some(model.default_reasoning.to_string()),
-            (None, None) => None,
-        };
-
-        Ok(effort.map(|effort| Self { effort }))
     }
 }
 

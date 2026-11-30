@@ -157,16 +157,16 @@ async fn a_message_streams_a_reply_from_the_provider() {
         outcome: TurnOutcome::Done
     }));
 
-    // The request went to the Messages API with the stored key.
+    // One request went to the Messages API, with the stored key. (The others fetch the
+    // model list.)
     let requests = api.requests.lock().unwrap().clone();
-    assert_eq!(requests.len(), 1);
+    let messages: Vec<_> = requests
+        .iter()
+        .filter(|r| r.starts_with("POST /v1/messages "))
+        .collect();
+    assert_eq!(messages.len(), 1, "{requests:?}");
     assert!(
-        requests[0].starts_with("POST /v1/messages "),
-        "{}",
-        requests[0]
-    );
-    assert!(
-        requests[0]
+        messages[0]
             .to_ascii_lowercase()
             .contains("x-api-key: sk-ant-test-key")
     );

@@ -98,6 +98,12 @@ impl Provider for Scripted {
     fn verify(&self) -> BoxFuture<'_, Result<(), LlmError>> {
         async { Ok(()) }.boxed()
     }
+
+    fn models(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<hame_proto::control::provider::ModelInfo>, LlmError>> {
+        async { Ok(Vec::new()) }.boxed()
+    }
 }
 
 struct Models {

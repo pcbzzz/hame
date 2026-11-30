@@ -2,14 +2,19 @@
 //! secret in the secret store, under the provider's name. Secrets never leave the daemon.
 
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hame_llm::{Connector, Provider};
-use hame_proto::control::provider::{ProviderAdd, ProviderInfo, Secret};
+use hame_proto::control::provider::{ModelInfo, ProviderAdd, ProviderInfo, Secret};
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
 use hame_store::Store;
 use tracing::{info, warn};
 
 use crate::secrets::{SecretError, SecretStore};
+
+/// How long a provider's model list is trusted before it's fetched again. New releases are
+/// also picked up sooner, when a session names a model the list lacks.
+const MODEL_LIST_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug)]
 pub struct ProviderService {
@@ -73,6 +78,9 @@ impl ProviderService {
             return Err(secret_error(e));
         }
         info!(name = %added.name, provider_type = added.provider_type.as_str(), "provider added");
+        if let Ok((_, adapter)) = self.connect(&added.name).await {
+            let _ = self.refresh_models(&added.name, &*adapter).await;
+        }
 
         Ok(added)
     }
@@ -122,6 +130,57 @@ impl ProviderService {
             .map_err(|e| e.message)?;
 
         Ok((provider, adapter))
+    }
+
+    /// What `provider`'s API reports about `model`. The cached list is used while it's fresh
+    /// and has the model; otherwise it's fetched again, falling back to the cache if the
+    /// provider can't be reached.
+    pub async fn model(
+        &self,
+        provider: &str,
+        adapter: &dyn Provider,
+        model: &str,
+    ) -> Result<Option<ModelInfo>, String> {
+        let (cached, fetched_at) = {
+            let (provider, model) = (provider.to_string(), model.to_string());
+            self.store
+                .read(move |tx| {
+                    Ok((
+                        tx.models().get(&provider, &model)?,
+                        tx.models().fetched_at(&provider)?,
+                    ))
+                })
+                .await
+                .map_err(|e| e.to_string())?
+        };
+        let fresh = fetched_at.is_some_and(|t| now_ms() - t < MODEL_LIST_TTL.as_millis() as i64);
+        if fresh && cached.is_some() {
+            return Ok(cached);
+        }
+
+        match self.refresh_models(provider, adapter).await {
+            Ok(models) => Ok(models.into_iter().find(|m| m.id == model)),
+            Err(e) => {
+                warn!(provider, error = %e, "couldn't refresh the model list; using the cached one");
+                Ok(cached)
+            }
+        }
+    }
+
+    /// Fetches `provider`'s model list and caches it.
+    async fn refresh_models(
+        &self,
+        provider: &str,
+        adapter: &dyn Provider,
+    ) -> Result<Vec<ModelInfo>, String> {
+        let models = adapter.models().await.map_err(|e| e.message)?;
+        let (name, cached) = (provider.to_string(), models.clone());
+        self.store
+            .write(move |tx| tx.models().replace(&name, &cached))
+            .await
+            .map_err(|e| e.to_string())?;
+
+        Ok(models)
     }
 
     async fn blocking_set(&self, name: &str, secret: Secret) -> Result<(), SecretError> {
@@ -175,4 +234,10 @@ fn secret_error(e: SecretError) -> ErrorBody {
         ErrorCode::Internal,
         format!("storing the secret failed: {e}"),
     )
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
 }

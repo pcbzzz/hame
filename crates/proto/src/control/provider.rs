@@ -67,12 +67,34 @@ impl ProviderType {
         }
     }
 
+    /// The model a provider of this type uses when config chooses none. A product choice no
+    /// API reports, so it's the one model id hame keeps itself.
+    pub fn default_model(self) -> &'static str {
+        match self {
+            ProviderType::Anthropic => "claude-opus-5-5",
+        }
+    }
+
     /// The API format its endpoint speaks.
     pub fn api(self) -> ApiFormat {
         match self {
             ProviderType::Anthropic => ApiFormat::AnthropicMessages,
         }
     }
+}
+
+/// A model as its provider's API reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    /// The provider's own model id.
+    pub id: String,
+    pub display_name: String,
+    /// Tokens of input it accepts, if the provider says.
+    pub context_window: Option<u32>,
+    /// Tokens it can write in one response, if the provider says.
+    pub max_output_tokens: Option<u32>,
+    /// Its reasoning levels, lowest first; empty if it has none or the provider doesn't say.
+    pub reasoning_levels: Vec<String>,
 }
 
 /// What the daemon knows about a provider, without its secret.

@@ -12,12 +12,12 @@ use bytes::Bytes;
 use eventsource_stream::Eventsource;
 use futures_util::future::BoxFuture;
 use futures_util::{FutureExt, Stream, StreamExt};
-use hame_proto::control::provider::{ProviderInfo, Secret};
+use hame_proto::control::provider::{ModelInfo, ProviderInfo, Secret};
 use reqwest::header::{HeaderMap, HeaderValue};
 
 use crate::provider::{ErrorKind, EventStream, LlmError, Provider};
 use crate::types::{Completion, Event, Request};
-use api::MessagesRequest;
+use api::{MessagesRequest, Model, ModelsPage};
 use stream::Assembler;
 
 pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
@@ -128,6 +128,43 @@ impl Anthropic {
         ))
     }
 
+    /// Every model the account can use, following the list's pages.
+    async fn list_models(&self) -> Result<Vec<ModelInfo>, LlmError> {
+        let mut models = Vec::new();
+        let mut after: Option<String> = None;
+
+        loop {
+            let mut url = format!("{}/v1/models?limit=1000", self.base_url);
+            if let Some(id) = &after {
+                url.push_str(&format!("&after_id={id}"));
+            }
+            let response = self
+                .http
+                .get(url)
+                .headers(self.auth())
+                .header("anthropic-version", API_VERSION)
+                .send()
+                .await
+                .map_err(LlmError::network)?;
+            let status = response.status();
+            let headers = response.headers().clone();
+            let text = response.text().await.map_err(LlmError::network)?;
+            if !status.is_success() {
+                return Err(error::from_response(status.as_u16(), &headers, &text));
+            }
+            let page: ModelsPage = serde_json::from_str(&text)
+                .map_err(|e| LlmError::protocol(format!("invalid model list: {e}")))?;
+
+            models.extend(page.data.into_iter().map(Model::into_info));
+            match page.last_id {
+                Some(last) if page.has_more => after = Some(last),
+                _ => break,
+            }
+        }
+
+        Ok(models)
+    }
+
     /// Lists one model: a call that costs nothing but needs a valid key.
     async fn verify_key(&self) -> Result<(), LlmError> {
         let response = self
@@ -157,6 +194,10 @@ impl Provider for Anthropic {
 
     fn verify(&self) -> BoxFuture<'_, Result<(), LlmError>> {
         self.verify_key().boxed()
+    }
+
+    fn models(&self) -> BoxFuture<'_, Result<Vec<ModelInfo>, LlmError>> {
+        self.list_models().boxed()
     }
 }
 
@@ -212,4 +253,28 @@ where
         }
     })
     .boxed()
+}
+
+impl Model {
+    fn into_info(self) -> ModelInfo {
+        let reasoning_levels = self
+            .capabilities
+            .and_then(|c| c.effort)
+            .map(|effort| {
+                effort
+                    .into_iter()
+                    .filter(|(_, level)| level["supported"] == true)
+                    .map(|(name, _)| name)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        ModelInfo {
+            id: self.id,
+            display_name: self.display_name,
+            context_window: self.max_input_tokens,
+            max_output_tokens: self.max_tokens,
+            reasoning_levels,
+        }
+    }
 }

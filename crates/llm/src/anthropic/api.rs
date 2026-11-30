@@ -200,6 +200,29 @@ pub struct UsageBody {
     pub cache_creation_input_tokens: Option<u64>,
 }
 
+/// One page of `GET /v1/models`.
+#[derive(Debug, Deserialize)]
+pub struct ModelsPage {
+    pub data: Vec<Model>,
+    pub has_more: bool,
+    pub last_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Model {
+    pub id: String,
+    pub display_name: String,
+    pub max_input_tokens: Option<u32>,
+    pub max_tokens: Option<u32>,
+    pub capabilities: Option<Capabilities>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Capabilities {
+    /// `{"supported": true, "low": {"supported": true}, …}`, levels lowest first.
+    pub effort: Option<Map<String, Value>>,
+}
+
 /// The body of a failed response.
 #[derive(Debug, Deserialize)]
 pub struct ErrorResponse {

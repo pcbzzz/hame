@@ -12,7 +12,7 @@ use crate::StoreError;
 /// and every change is a new migration.
 const MIGRATIONS: &[M<'static>] = &[
     // 1: sessions with their event logs and inboxes; providers (secrets live in the keychain
-    // or a private file); trusted projects, by canonical path; "don't ask again" grants for a session,
+    // or a private file) and the model lists their APIs last reported; trusted projects, by canonical path; "don't ask again" grants for a session,
     // project or workspace (keyed by the session id or the folder); and every attachment an
     // event refers to, so attachment files nothing refers to can be swept.
     M::up(
@@ -50,11 +50,22 @@ const MIGRATIONS: &[M<'static>] = &[
     CREATE INDEX inbox_by_session ON inbox (session, position);
 
     CREATE TABLE providers (
-        name     TEXT PRIMARY KEY,
-        type     TEXT    NOT NULL,
-        url      TEXT,
-        hint     TEXT,
-        added_at INTEGER NOT NULL
+        name              TEXT PRIMARY KEY,
+        type              TEXT    NOT NULL,
+        url               TEXT,
+        hint              TEXT,
+        added_at          INTEGER NOT NULL,
+        models_fetched_at INTEGER
+    ) STRICT;
+
+    CREATE TABLE models (
+        provider          TEXT    NOT NULL REFERENCES providers(name) ON DELETE CASCADE,
+        id                TEXT    NOT NULL,
+        display_name      TEXT    NOT NULL,
+        context_window    INTEGER,
+        max_output_tokens INTEGER,
+        reasoning_levels  TEXT    NOT NULL,
+        PRIMARY KEY (provider, id)
     ) STRICT;
 
     CREATE TABLE projects (

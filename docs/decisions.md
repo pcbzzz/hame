@@ -72,7 +72,7 @@ One canonical conversation model, one trait, one adapter per API. See [models.md
 **Why:** generic multi-provider crates flatten raw reasoning blocks, cache-stable requests and provider-specific controls, which this project depends on.
 
 ### D22. Each model defines its own reasoning levels
-The catalog lists each model's levels and default; clients show those. On a model change, the level maps to the nearest one by position.
+Each model's levels come from its provider's model list; clients show those, and with none chosen the model's own default applies. On a model change, the level maps to the nearest one by position.
 
 ### D23. Use provider compaction where it exists
 Our own summarization only for providers without it.
@@ -277,3 +277,7 @@ The canonical conversation types stay in `proto`, since session events store the
 ### D82. `llm` builds providers from a shared HTTP client, and callers drive the stream
 `llm`'s `Connector` builds an adapter from a provider's definition and secret over the daemon's one HTTP client. A provider's stream is read when the agent loop asks for the next event, with no background task or channel; the server-sent events format is parsed by `eventsource-stream`. See [models.md](architecture/models.md).
 **Why:** a client per turn opened a new connection to the API every turn; provider choice in the daemon meant editing it for every new provider; and a caller-driven stream has fewer moving parts and stops reading when the caller stops.
+
+### D83. Models come from the providers' APIs, cached by the daemon
+Each provider lists its models (limits and reasoning levels included); the daemon caches the list per provider and refreshes it when the provider is added, daily, and when a session names a model it lacks. The only model id in code is each provider type's default. See [models.md](architecture/models.md#model-catalog).
+**Why:** a hardcoded list goes stale with every release and can't cover providers like OpenRouter or a local server; the providers already report what their models can do.

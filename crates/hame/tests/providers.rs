@@ -146,12 +146,18 @@ fn keys_are_checked_with_the_free_models_call() {
 
     let out = add(&home, KEY_A, &["--url", &api.base_url]);
     assert!(out.status.success(), "{}", stderr(&out));
+    // The check, then fetching the model list now that it's added.
     let requests = api.requests.lock().unwrap().clone();
-    assert_eq!(requests.len(), 1);
+    assert_eq!(requests.len(), 2, "{requests:?}");
     assert!(
         requests[0].starts_with("GET /v1/models?limit=1 "),
         "{}",
         requests[0]
+    );
+    assert!(
+        requests[1].starts_with("GET /v1/models?limit=1000 "),
+        "{}",
+        requests[1]
     );
     assert!(
         requests[0]

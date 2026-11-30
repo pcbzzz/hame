@@ -154,9 +154,8 @@ async fn requests_carry_the_key_and_version_and_never_sampling_parameters() {
                 "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}},
                 "eager_input_streaming": true,
             }],
+            // No level chosen, so no effort: the model's own default applies.
             "thinking": {"type": "adaptive", "display": "summarized"},
-            // No level requested: the model's default from the catalog.
-            "output_config": {"effort": "medium"},
             "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
         })
     );
@@ -166,15 +165,6 @@ async fn requests_carry_the_key_and_version_and_never_sampling_parameters() {
             "{banned} is rejected by this API version"
         );
     }
-}
-
-#[tokio::test]
-async fn unknown_reasoning_level_is_rejected_before_sending() {
-    let mut req = request(vec![Message::user_text("hi")]);
-    req.reasoning = Some("turbo".into());
-    let err = MessagesRequest::new(&req, PROVIDER).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::InvalidRequest);
-    assert!(err.message.contains("low, medium, high, xhigh, max"));
 }
 
 #[tokio::test]
@@ -626,6 +616,50 @@ async fn verifying_a_key_uses_the_free_models_call() {
     .await;
     let err = adapter(&rejected).verify().await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::Authentication);
+}
+
+/// A model list read wrong would size requests and offer reasoning levels wrongly. The body
+/// follows the documented shape of `GET /v1/models`.
+#[tokio::test]
+async fn the_model_list_gives_each_models_limits_and_levels_in_order() {
+    let server = FakeServer::start(Reply::Status {
+        code: 200,
+        headers: vec![],
+        body: json!({
+            "data": [{
+                "type": "model",
+                "id": "claude-opus-5-5",
+                "display_name": "Claude Opus 5.5",
+                "created_at": "2026-10-01T00:00:00Z",
+                "max_input_tokens": 1000000,
+                "max_tokens": 128000,
+                "capabilities": {
+                    "effort": {
+                        "supported": true,
+                        "low": {"supported": true},
+                        "medium": {"supported": true},
+                        "high": {"supported": true},
+                        "xhigh": {"supported": false},
+                        "max": {"supported": true}
+                    }
+                }
+            }],
+            "has_more": false,
+            "first_id": "claude-opus-5-5",
+            "last_id": "claude-opus-5-5"
+        })
+        .to_string(),
+    })
+    .await;
+
+    let models = adapter(&server).models().await.unwrap();
+
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].id, "claude-opus-5-5");
+    assert_eq!(models[0].context_window, Some(1_000_000));
+    assert_eq!(models[0].max_output_tokens, Some(128_000));
+    assert_eq!(models[0].reasoning_levels, ["low", "medium", "high", "max"]);
+    assert_eq!(server.requests()[0].path, "/v1/models?limit=1000");
 }
 
 #[tokio::test]

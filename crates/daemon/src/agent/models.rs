@@ -5,12 +5,12 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use hame_llm::{Provider, catalog};
+use hame_llm::Provider;
 
 use crate::config::ConfigService;
 use crate::providers::ProviderService;
 
-/// Used when the model isn't in the catalog.
+/// Used when the provider doesn't report a model's output limit.
 const DEFAULT_MAX_TOKENS: u32 = 32_000;
 
 /// Everything a turn needs to call a model.
@@ -56,11 +56,16 @@ impl ModelSource for ConfiguredModels {
                 .split_once('/')
                 .ok_or_else(|| format!("model `{name}` should be written as provider/model"))?;
 
-            let (provider, adapter) = self.providers.connect(provider_name).await?;
+            let (_, adapter) = self.providers.connect(provider_name).await?;
+            let info = self
+                .providers
+                .model(provider_name, &*adapter, model)
+                .await?;
 
             Ok(ModelChoice {
-                max_tokens: catalog::find(provider.provider_type, model)
-                    .map_or(DEFAULT_MAX_TOKENS, |m| m.max_output_tokens),
+                max_tokens: info
+                    .and_then(|m| m.max_output_tokens)
+                    .unwrap_or(DEFAULT_MAX_TOKENS),
                 model: model.to_string(),
                 reasoning: settings.reasoning.map(|r| r.value),
                 provider: adapter,
@@ -81,7 +86,7 @@ impl ConfiguredModels {
         Ok(format!(
             "{}/{}",
             first.name,
-            catalog::default_model(first.provider_type)
+            first.provider_type.default_model()
         ))
     }
 }

@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
+use hame_proto::control::provider::ModelInfo;
 
 use crate::types::{Event, Request};
 
@@ -19,6 +20,9 @@ pub trait Provider: Send + Sync + std::fmt::Debug {
 
     /// Checks the provider accepts its secret, with a call that costs nothing.
     fn verify(&self) -> BoxFuture<'_, Result<(), LlmError>>;
+
+    /// The models the provider offers, as its API reports them.
+    fn models(&self) -> BoxFuture<'_, Result<Vec<ModelInfo>, LlmError>>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
