@@ -10,7 +10,7 @@
 mod agent;
 mod config;
 mod connection;
-mod credentials;
+mod providers;
 pub mod secrets;
 mod tools;
 
@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use hame_llm::{LlmError, Providers};
+use hame_llm::{Connector, LlmError};
 use hame_platform::fs::PrivatePath;
 use hame_platform::lock::{LockError, SingletonLock};
 use hame_platform::paths::Paths;
@@ -84,7 +84,7 @@ pub(crate) struct Shared {
     /// The OS user allowed to connect. `None` where peer credentials aren't checked.
     pub owner_uid: Option<u32>,
     pub store: Arc<Store>,
-    pub credentials: Arc<credentials::Credentials>,
+    pub providers: Arc<providers::ProviderService>,
     pub config: Arc<config::ConfigService>,
     pub agents: Arc<agent::Agents>,
     pub blobs: Blobs,
@@ -122,21 +122,18 @@ pub async fn run(paths: Paths, stop: impl Future<Output = ()>) -> Result<(), Run
     let secrets = secrets::open(&paths)?;
     let listener = socket_path.bind()?;
 
-    // `HAME_ANTHROPIC_BASE_URL` points Anthropic requests elsewhere (for tests).
-    let anthropic_url = std::env::var("HAME_ANTHROPIC_BASE_URL")
-        .unwrap_or_else(|_| hame_llm::anthropic::DEFAULT_BASE_URL.to_string());
-    let providers = Providers::new(anthropic_url).map_err(RunError::Http)?;
-    let credentials = Arc::new(credentials::Credentials::new(
+    let connector = Connector::new().map_err(RunError::Http)?;
+    let providers = Arc::new(providers::ProviderService::new(
         store.clone(),
         secrets,
-        providers,
+        connector,
     ));
     let config = config::ConfigService::start(&paths, store.clone());
     let agents = agent::Agents::new(
         store.clone(),
         Arc::new(agent::models::ConfiguredModels {
             config: Arc::clone(&config),
-            credentials: Arc::clone(&credentials),
+            providers: Arc::clone(&providers),
         }),
         tools::Tools::builtin(Arc::new(tools::FileStates::default()), blobs.clone()),
         Arc::new(agent::gate::ConfiguredGate {
@@ -161,7 +158,7 @@ pub async fn run(paths: Paths, stop: impl Future<Output = ()>) -> Result<(), Run
         started: Instant::now(),
         shutdown: shutdown_tx,
         owner_uid: paths.runtime.owner_uid(),
-        credentials,
+        providers,
         config,
         agents,
         store,

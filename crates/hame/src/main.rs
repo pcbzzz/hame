@@ -1,7 +1,7 @@
 //! The `hame` command: subcommands are the CLI, and `hame daemon` runs the daemon
 //! itself.
 
-mod credential;
+mod provider;
 
 use std::process::ExitCode;
 
@@ -26,10 +26,10 @@ enum Command {
         #[command(subcommand)]
         action: Option<DaemonAction>,
     },
-    /// Add, list and remove provider credentials (API keys).
-    Credential {
+    /// Add, list and remove providers (the accounts models are used through).
+    Provider {
         #[command(subcommand)]
-        action: credential::CredentialAction,
+        action: provider::ProviderAction,
     },
     /// Run the process supervisor (started by the daemon; not meant to be run by hand).
     #[command(hide = true)]
@@ -81,10 +81,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }) => stop_daemon(paths).await,
         Some(Command::Status { json }) => status(paths, json).await,
         Some(Command::Supervisor) => run_supervisor(paths).await,
-        Some(Command::Credential { action }) => {
+        Some(Command::Provider { action }) => {
             init_logging("warn");
             let client = connect(paths).await?;
-            credential::run(&client, action).await
+            provider::run(&client, action).await
         }
     }
 }

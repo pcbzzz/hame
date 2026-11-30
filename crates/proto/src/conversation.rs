@@ -9,44 +9,22 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Which API produced a block.
+/// An API format: what a provider's endpoint speaks, and what one `llm` adapter implements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ProviderId {
-    Anthropic,
+pub enum ApiFormat {
+    AnthropicMessages,
 }
 
-impl ProviderId {
-    pub const ALL: &[ProviderId] = &[ProviderId::Anthropic];
-
-    /// The id as written in config and credentials (`anthropic`).
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ProviderId::Anthropic => "anthropic",
-        }
-    }
-
-    /// The name shown to people (`Anthropic`).
-    pub fn name(self) -> &'static str {
-        match self {
-            ProviderId::Anthropic => "Anthropic",
-        }
-    }
-
-    pub fn parse(id: &str) -> Option<Self> {
-        Self::ALL.iter().copied().find(|p| p.as_str() == id)
-    }
-}
-
-/// A provider's own JSON for a block, with where it came from. Some providers only accept
-/// a block back from the same model or account (e.g. Anthropic thinking blocks), so all
-/// three are recorded.
+/// A provider's own JSON for a block, with where it came from. It's only ever sent back in
+/// the same API format, and some blocks only to the same account (Anthropic thinking
+/// blocks), so all three are recorded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Raw {
-    pub provider: ProviderId,
+    pub api: ApiFormat,
+    /// The provider (one account) that produced it.
+    pub provider: String,
     pub model: String,
-    /// The credential the block was produced with.
-    pub credential: String,
     pub json: Value,
 }
 

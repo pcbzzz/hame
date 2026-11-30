@@ -3,7 +3,7 @@
 
 pub mod blob;
 pub mod config;
-pub mod credential;
+pub mod provider;
 pub mod session;
 
 use serde::{Deserialize, Serialize};
@@ -55,7 +55,7 @@ mod tests {
 
     use super::blob::*;
     use super::config::*;
-    use super::credential::*;
+    use super::provider::*;
     use super::session::*;
     use super::*;
     use crate::rpc::message::Request;
@@ -129,18 +129,16 @@ mod tests {
         survives_the_wire(WorkspaceAdd { path: path() });
         survives_the_wire(WorkspaceRemove { path: path() });
         survives_the_wire(WorkspaceList {});
-        survives_the_wire(CredentialAdd {
-            provider: "anthropic".into(),
-            label: Some("personal".into()),
-            secret: Secret::new("sk-x"),
+        survives_the_wire(ProviderAdd {
+            provider_type: ProviderType::Anthropic,
+            name: Some("claude-max".into()),
+            url: Some("http://localhost:1".into()),
+            secret: Some(Secret::new("sk-x")),
             verify: false,
         });
-        survives_the_wire(CredentialList {});
-        survives_the_wire(CredentialRemove {
-            id: "anthropic-1a2b3c".into(),
-        });
-        survives_the_wire(CredentialSetDefault {
-            id: "anthropic-1a2b3c".into(),
+        survives_the_wire(ProviderList {});
+        survives_the_wire(ProviderRemove {
+            name: "claude-max".into(),
         });
         survives_the_wire(BlobGet {
             hash: "3fa2".into(),
@@ -149,13 +147,13 @@ mod tests {
 
     /// A client that leaves out `verify` must not skip checking the key.
     #[test]
-    fn credential_add_verifies_unless_asked_not_to() {
+    fn provider_add_verifies_unless_asked_not_to() {
         let request = Request {
             id: 1,
-            method: CredentialAdd::NAME.into(),
-            params: json!({"provider": "anthropic", "secret": "sk-x"}),
+            method: ProviderAdd::NAME.into(),
+            params: json!({"type": "anthropic", "secret": "sk-x"}),
         };
 
-        assert!(request.params::<CredentialAdd>().unwrap().verify);
+        assert!(request.params::<ProviderAdd>().unwrap().verify);
     }
 }

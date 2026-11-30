@@ -11,9 +11,8 @@ use crate::StoreError;
 /// deleted. From then on migrations are append-only: one that has shipped is never edited,
 /// and every change is a new migration.
 const MIGRATIONS: &[M<'static>] = &[
-    // 1: sessions with their event logs and inboxes; credential metadata (secrets live in
-    // the keychain or a private file) and every credential id ever issued, so none is
-    // reused; trusted projects, by canonical path; "don't ask again" grants for a session,
+    // 1: sessions with their event logs and inboxes; providers (secrets live in the keychain
+    // or a private file); trusted projects, by canonical path; "don't ask again" grants for a session,
     // project or workspace (keyed by the session id or the folder); and every attachment an
     // event refers to, so attachment files nothing refers to can be swept.
     M::up(
@@ -50,17 +49,12 @@ const MIGRATIONS: &[M<'static>] = &[
 
     CREATE INDEX inbox_by_session ON inbox (session, position);
 
-    CREATE TABLE credentials (
-        id         TEXT PRIMARY KEY,
-        provider   TEXT    NOT NULL,
-        label      TEXT,
-        hint       TEXT    NOT NULL,
-        created_at INTEGER NOT NULL,
-        is_default INTEGER NOT NULL
-    ) STRICT;
-
-    CREATE TABLE credential_ids (
-        id TEXT PRIMARY KEY
+    CREATE TABLE providers (
+        name     TEXT PRIMARY KEY,
+        type     TEXT    NOT NULL,
+        url      TEXT,
+        hint     TEXT,
+        added_at INTEGER NOT NULL
     ) STRICT;
 
     CREATE TABLE projects (

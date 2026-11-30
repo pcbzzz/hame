@@ -7,13 +7,13 @@
 
 pub mod anthropic;
 pub mod catalog;
+pub mod connector;
 pub mod provider;
-pub mod providers;
 pub mod types;
 
+pub use connector::Connector;
 pub use provider::{ErrorKind, EventStream, LlmError, Provider};
-pub use providers::Providers;
 pub use types::{
-    Attachment, Block, BlockKind, Completion, Event, Message, ProviderId, Raw, Request, Role,
+    ApiFormat, Attachment, Block, BlockKind, Completion, Event, Message, Raw, Request, Role,
     StopReason, ToolDef, Usage,
 };

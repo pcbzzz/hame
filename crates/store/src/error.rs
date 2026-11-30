@@ -10,8 +10,10 @@ use crate::SCHEMA_VERSION;
 pub enum StoreError {
     #[error("session {0} not found")]
     NotFound(SessionId),
-    #[error("credential {0} not found")]
-    CredentialNotFound(String),
+    #[error("no provider named `{0}`")]
+    ProviderNotFound(String),
+    #[error("a provider named `{0}` already exists")]
+    ProviderExists(String),
     #[error("project {0} isn't added")]
     ProjectNotFound(String),
     /// The inbox item was already delivered or cancelled (or never existed).
@@ -47,11 +49,11 @@ impl From<StoreError> for ErrorBody {
     fn from(error: StoreError) -> ErrorBody {
         let code = match &error {
             StoreError::NotFound(_)
-            | StoreError::CredentialNotFound(_)
+            | StoreError::ProviderNotFound(_)
             | StoreError::ProjectNotFound(_) => ErrorCode::NotFound,
-            StoreError::InputNotWaiting(_) | StoreError::InvalidEvent(_) => {
-                ErrorCode::InvalidParams
-            }
+            StoreError::InputNotWaiting(_)
+            | StoreError::InvalidEvent(_)
+            | StoreError::ProviderExists(_) => ErrorCode::InvalidParams,
             StoreError::Closed => ErrorCode::ShuttingDown,
             StoreError::NewerSchema
             | StoreError::Migration(_)

@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use hame_platform::fs::PrivatePath;
 use hame_platform::paths::Paths;
-use hame_proto::control::credential::Secret;
+use hame_proto::control::provider::Secret;
 use tracing::warn;
 use zeroize::Zeroizing;
 

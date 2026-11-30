@@ -385,7 +385,7 @@ fn internal(message: String) -> ErrorBody {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hame_proto::control::config::{Level, PermissionMode};
+    use hame_proto::control::config::PermissionMode;
     use std::time::Duration;
 
     struct Env {
@@ -456,17 +456,13 @@ mod tests {
         assert_eq!(r.project, None);
         assert_eq!(r.untrusted.as_deref(), Some(s(&app).as_str()));
         assert_eq!(r.workspace.as_deref(), Some(s(&ws).as_str()));
-        assert_eq!(
-            r.settings.model.source.level,
-            Level::Builtin,
-            "the project file wasn't read"
-        );
+        assert!(r.settings.model.is_none(), "the project file wasn't read");
 
         e.service.add_project(&s(&app)).await.unwrap();
         let (r, _) = e.service.resolve(&s(&app)).await.unwrap();
         assert_eq!(r.project.as_deref(), Some(s(&app).as_str()));
         assert_eq!(r.untrusted, None);
-        assert_eq!(r.settings.model.value, "evil");
+        assert_eq!(r.settings.model.as_ref().unwrap().value, "evil");
     }
 
     #[tokio::test]
@@ -504,7 +500,7 @@ mod tests {
         let project_file = app.join(".hame/config.toml");
         write(&project_file, "[model\n");
         let (r, _) = e.service.resolve(&s(&app)).await.unwrap();
-        assert_eq!(r.settings.model.value, "good");
+        assert_eq!(r.settings.model.as_ref().unwrap().value, "good");
         let error = r
             .problems
             .iter()
@@ -551,7 +547,7 @@ mod tests {
         );
 
         let mut sub = e.service.subscribe(&s(&app)).await.unwrap();
-        assert_eq!(sub.initial.settings.model.source.level, Level::Builtin);
+        assert!(sub.initial.settings.model.is_none());
         assert!(
             e.service.watched().contains(&app),
             "the active project's folder is watched"
@@ -566,7 +562,7 @@ mod tests {
             .await
             .expect("no live update")
             .unwrap();
-        assert_eq!(update.settings.model.value, "live");
+        assert_eq!(update.settings.model.as_ref().unwrap().value, "live");
         assert!(e.service.watched().contains(&app.join(".hame")));
 
         drop(sub);

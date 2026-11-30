@@ -1,11 +1,12 @@
 //! Known models and their limits.
 
-use crate::types::ProviderId;
+use hame_proto::control::provider::ProviderType;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelInfo {
     pub id: &'static str,
-    pub provider: ProviderId,
+    /// The provider type serving it; `id` is that provider's own model id.
+    pub provider_type: ProviderType,
     pub display_name: &'static str,
     pub context_window: u32,
     pub max_output_tokens: u32,
@@ -20,7 +21,7 @@ const CLAUDE_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 pub const MODELS: &[ModelInfo] = &[
     ModelInfo {
         id: "claude-opus-5-5",
-        provider: ProviderId::Anthropic,
+        provider_type: ProviderType::Anthropic,
         display_name: "Claude Opus 5.5",
         context_window: 1_000_000,
         max_output_tokens: 128_000,
@@ -29,7 +30,7 @@ pub const MODELS: &[ModelInfo] = &[
     },
     ModelInfo {
         id: "claude-sonnet-5-5",
-        provider: ProviderId::Anthropic,
+        provider_type: ProviderType::Anthropic,
         display_name: "Claude Sonnet 5.5",
         context_window: 1_000_000,
         max_output_tokens: 128_000,
@@ -38,7 +39,7 @@ pub const MODELS: &[ModelInfo] = &[
     },
     ModelInfo {
         id: "claude-haiku-5-5",
-        provider: ProviderId::Anthropic,
+        provider_type: ProviderType::Anthropic,
         display_name: "Claude Haiku 5.5",
         context_window: 1_000_000,
         max_output_tokens: 128_000,
@@ -47,7 +48,7 @@ pub const MODELS: &[ModelInfo] = &[
     },
     ModelInfo {
         id: "claude-fable-5-2",
-        provider: ProviderId::Anthropic,
+        provider_type: ProviderType::Anthropic,
         display_name: "Claude Fable 5.2",
         context_window: 1_000_000,
         max_output_tokens: 128_000,
@@ -57,18 +58,18 @@ pub const MODELS: &[ModelInfo] = &[
     },
 ];
 
-pub fn find(id: &str) -> Option<&'static ModelInfo> {
-    MODELS.iter().find(|m| m.id == id)
+/// A model by its provider type and that provider's own model id.
+pub fn find(provider_type: ProviderType, id: &str) -> Option<&'static ModelInfo> {
+    MODELS
+        .iter()
+        .find(|m| m.provider_type == provider_type && m.id == id)
 }
 
-/// The provider serving `model`: the catalog's entry, or Anthropic for a Claude model the
-/// catalog doesn't know yet.
-pub fn provider(model: &str) -> Option<ProviderId> {
-    find(model).map(|m| m.provider).or_else(|| {
-        model
-            .starts_with("claude-")
-            .then_some(ProviderId::Anthropic)
-    })
+/// The model a provider of this type uses when nothing chooses one.
+pub fn default_model(provider_type: ProviderType) -> &'static str {
+    match provider_type {
+        ProviderType::Anthropic => "claude-opus-5-5",
+    }
 }
 
 #[cfg(test)]

@@ -13,14 +13,15 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 use hame_llm::anthropic::{self, api::MessagesRequest};
 use hame_llm::{
-    Block, BlockKind, Completion, ErrorKind, Event, LlmError, Message, Provider, ProviderId,
-    Providers, Request, Role, StopReason, ToolDef,
+    Block, BlockKind, Completion, Connector, ErrorKind, Event, LlmError, Message, Provider,
+    Request, Role, StopReason, ToolDef,
 };
-use hame_proto::control::credential::Secret;
+use hame_proto::control::provider::{ProviderInfo, ProviderType, Secret};
 use serde_json::{Value, json};
 use support::{FakeServer, Reply};
 
-const CREDENTIAL: &str = "test-key";
+/// The provider name blocks are tagged with.
+const PROVIDER: &str = "test-provider";
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -36,15 +37,28 @@ fn fixture(name: &str) -> Vec<u8> {
 }
 
 fn adapter(server: &FakeServer) -> Arc<dyn Provider> {
-    Providers::new(&server.base_url)
+    connect(PROVIDER, Some(&server.base_url), "sk-test")
+}
+
+/// An Anthropic provider named `name`, at `url` if given.
+fn connect(name: &str, url: Option<&str>, key: &str) -> Arc<dyn Provider> {
+    let provider = ProviderInfo {
+        name: name.into(),
+        provider_type: ProviderType::Anthropic,
+        url: url.map(Into::into),
+        hint: None,
+        added_at: 0,
+    };
+
+    Connector::new()
         .unwrap()
-        .connect(ProviderId::Anthropic, CREDENTIAL, &Secret::new("sk-test"))
+        .connect(&provider, Some(&Secret::new(key)))
         .unwrap()
 }
 
 /// The request body the adapter would send, as JSON.
-fn body(request: &Request, credential: &str) -> Value {
-    serde_json::to_value(MessagesRequest::new(request, credential).unwrap()).unwrap()
+fn body(request: &Request, provider: &str) -> Value {
+    serde_json::to_value(MessagesRequest::new(request, provider).unwrap()).unwrap()
 }
 
 fn weather_tool() -> ToolDef {
@@ -160,7 +174,7 @@ async fn requests_carry_the_key_and_version_and_never_sampling_parameters() {
 async fn unknown_reasoning_level_is_rejected_before_sending() {
     let mut req = request(vec![Message::user_text("hi")]);
     req.reasoning = Some("turbo".into());
-    let err = MessagesRequest::new(&req, CREDENTIAL).unwrap_err();
+    let err = MessagesRequest::new(&req, PROVIDER).unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidRequest);
     assert!(err.message.contains("low, medium, high, xhigh, max"));
 }
@@ -238,7 +252,7 @@ async fn a_thinking_reply_keeps_its_signature_and_its_tool_call_runnable() {
                 "thinking blocks must keep their signature"
             );
         }
-        assert_eq!(raw.credential, CREDENTIAL);
+        assert_eq!(raw.provider, PROVIDER);
     }
 
     let index = done
@@ -300,8 +314,8 @@ async fn replies_replay_exactly_and_deterministically() {
             }],
         },
     ];
-    let first = body(&request(history.clone()), CREDENTIAL);
-    let second = body(&request(history), CREDENTIAL);
+    let first = body(&request(history.clone()), PROVIDER);
+    let second = body(&request(history), PROVIDER);
     assert_eq!(
         first.to_string(),
         second.to_string(),
@@ -316,7 +330,7 @@ async fn replies_replay_exactly_and_deterministically() {
 }
 
 #[tokio::test]
-async fn reasoning_from_another_credential_is_not_sent() {
+async fn reasoning_from_another_provider_is_not_sent() {
     let (events, _) = run("thinking_tool", 64).await;
     let reply = completion(&events).message.clone();
     let body = body(
@@ -394,7 +408,7 @@ async fn web_search_blocks_are_kept_and_replayed() {
         .collect();
     let body = body(
         &request(vec![Message::user_text("hi"), done.message.clone()]),
-        CREDENTIAL,
+        PROVIDER,
     );
     assert_eq!(block_types(&body, 1), original);
 }
@@ -454,7 +468,7 @@ async fn citations_are_kept_and_replayed() {
     );
     let body = body(
         &request(vec![Message::user_text("hi"), done.message.clone()]),
-        CREDENTIAL,
+        PROVIDER,
     );
     let replayed: Vec<&Value> = body["messages"][1]["content"]
         .as_array()
@@ -489,7 +503,7 @@ async fn the_adapter_still_builds_the_replay_the_real_api_accepted() {
         "the accepted request replayed a signed thinking block"
     );
 
-    // The recorder tags blocks with the "recording" credential.
+    // The recorder tags blocks with the "recording" provider.
     let reply = anthropic::assemble(&fixture("thinking_tool"), "claude-sonnet-5-5", "recording")
         .await
         .unwrap();
@@ -618,10 +632,7 @@ async fn verifying_a_key_uses_the_free_models_call() {
 
 #[tokio::test]
 async fn api_keys_never_appear_in_debug_output() {
-    let provider = Providers::new(anthropic::DEFAULT_BASE_URL)
-        .unwrap()
-        .connect(ProviderId::Anthropic, "c", &Secret::new("sk-secret-value"))
-        .unwrap();
+    let provider = connect("c", None, "sk-secret-value");
     assert!(!format!("{provider:?}").contains("sk-secret-value"));
 }
 
@@ -631,10 +642,7 @@ async fn api_keys_never_appear_in_debug_output() {
 #[ignore = "calls the real Anthropic API"]
 async fn live_anthropic_round_trip() {
     let key = std::env::var("ANTHROPIC_API_KEY").expect("ANTHROPIC_API_KEY");
-    let adapter = Providers::new(anthropic::DEFAULT_BASE_URL)
-        .unwrap()
-        .connect(ProviderId::Anthropic, "live", &Secret::new(key))
-        .unwrap();
+    let adapter = connect("live", None, &key);
     let req = Request {
         model: "claude-haiku-5-5".into(),
         system: None,

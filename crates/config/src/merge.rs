@@ -14,8 +14,6 @@ use hame_proto::control::config::{
 
 use crate::file::ConfigFile;
 
-/// The model used when no level chooses one.
-const DEFAULT_MODEL: &str = "claude-opus-5-5";
 /// The permission mode used when no level chooses one.
 const DEFAULT_MODE: PermissionMode = PermissionMode::Ask;
 
@@ -77,12 +75,9 @@ impl Default for Merged {
 
         Self {
             settings: Settings {
-                model: Sourced {
-                    value: DEFAULT_MODEL.to_string(),
-                    source: builtin.clone(),
-                },
+                model: None,
                 reasoning: None,
-                credentials: Default::default(),
+                fallback: None,
                 mode: Sourced {
                     value: DEFAULT_MODE,
                     source: builtin,
@@ -100,7 +95,6 @@ impl Default for Merged {
 impl Merged {
     fn apply(&mut self, layer: &Layer<'_>) {
         self.model(layer);
-        self.credentials(layer);
         self.permissions(layer);
         self.instructions(layer);
         self.workspaces(layer);
@@ -109,18 +103,13 @@ impl Merged {
     fn model(&mut self, layer: &Layer<'_>) {
         let model = &layer.config.model;
         if let Some(default) = &model.default {
-            self.settings.model = layer.sourced(default.clone());
+            self.settings.model = Some(layer.sourced(default.clone()));
         }
         if let Some(reasoning) = &model.reasoning {
             self.settings.reasoning = Some(layer.sourced(reasoning.clone()));
         }
-    }
-
-    fn credentials(&mut self, layer: &Layer<'_>) {
-        for (provider, id) in &layer.config.credentials {
-            self.settings
-                .credentials
-                .insert(provider.clone(), layer.sourced(id.clone()));
+        if let Some(fallback) = &model.fallback {
+            self.settings.fallback = Some(layer.sourced(fallback.clone()));
         }
     }
 
@@ -209,23 +198,26 @@ mod tests {
 
     #[test]
     fn the_most_specific_single_value_wins_with_its_source() {
-        let g = file(
-            "[model]\ndefault = \"g\"\nreasoning = \"low\"\n[credentials]\nanthropic = \"a-1\"\n",
-        );
-        let p = file("[model]\ndefault = \"p\"\n[credentials]\nanthropic = \"a-2\"\n");
+        let g = file("[model]\ndefault = \"g\"\nreasoning = \"low\"\nfallback = [\"g/1\"]\n");
+        let p = file("[model]\ndefault = \"p\"\nfallback = [\"p/1\", \"p/2\"]\n");
         let (gp, pp) = (PathBuf::from("/g.toml"), PathBuf::from("/p.toml"));
         let (s, _) = Layer::merge(&[
             layer(Level::Global, &gp, &g),
             layer(Level::Project, &pp, &p),
         ]);
-        assert_eq!(s.model.value, "p");
-        assert_eq!(s.model.source.file.as_deref(), Some("/p.toml"));
+        let model = s.model.unwrap();
+        assert_eq!(model.value, "p");
+        assert_eq!(model.source.file.as_deref(), Some("/p.toml"));
         assert_eq!(
             s.reasoning.unwrap().value,
             "low",
             "unset at project level, so global's"
         );
-        assert_eq!(s.credentials["anthropic"].value, "a-2");
+        assert_eq!(
+            s.fallback.unwrap().value,
+            ["p/1", "p/2"],
+            "a list is one value"
+        );
     }
 
     #[test]

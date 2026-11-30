@@ -239,7 +239,7 @@ impl Runner {
             .unwrap_or_default();
         let choice = self.models.choose(&working_dir).await;
         let (model, reasoning) = match &choice {
-            Ok(c) => (c.model.clone(), c.reasoning.clone()),
+            Ok(c) => (c.name.clone(), c.reasoning.clone()),
             Err(_) => (String::new(), None),
         };
         match self
@@ -364,7 +364,7 @@ impl Runner {
 
             let started = self
                 .append(SessionEvent::ResponseStarted {
-                    model: choice.model.clone(),
+                    model: choice.name.clone(),
                 })
                 .await?;
             self.live.response_started(started);

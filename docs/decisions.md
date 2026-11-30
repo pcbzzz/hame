@@ -275,5 +275,5 @@ The canonical conversation types stay in `proto`, since session events store the
 **Why:** what crosses the wire belongs in the wire crate; typed provider types replace hand-built JSON and `Value` walking, so malformed input is a serde error and request bytes are fixed by the type.
 
 ### D82. `llm` builds providers from a shared HTTP client, and callers drive the stream
-`llm` builds a provider from its definition and secret over the daemon's one HTTP client. A provider's stream is read when the agent loop asks for the next event, with no background task or channel; the server-sent events format is parsed by `eventsource-stream`. See [models.md](architecture/models.md).
+`llm`'s `Connector` builds an adapter from a provider's definition and secret over the daemon's one HTTP client. A provider's stream is read when the agent loop asks for the next event, with no background task or channel; the server-sent events format is parsed by `eventsource-stream`. See [models.md](architecture/models.md).
 **Why:** a client per turn opened a new connection to the API every turn; provider choice in the daemon meant editing it for every new provider; and a caller-driven stream has fewer moving parts and stops reading when the caller stops.

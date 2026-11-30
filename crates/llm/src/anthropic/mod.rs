@@ -12,11 +12,11 @@ use bytes::Bytes;
 use eventsource_stream::Eventsource;
 use futures_util::future::BoxFuture;
 use futures_util::{FutureExt, Stream, StreamExt};
-use hame_proto::control::credential::Secret;
+use hame_proto::control::provider::Secret;
 use reqwest::header::HeaderValue;
 
 use crate::provider::{ErrorKind, EventStream, LlmError, Provider};
-use crate::types::{Completion, Event, ProviderId, Request};
+use crate::types::{Completion, Event, Request};
 use api::MessagesRequest;
 use stream::Assembler;
 
@@ -26,12 +26,12 @@ pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 pub const API_VERSION: &str = "2026-10-21";
 
 /// Assembles a complete stream body (e.g. a recording) into its finished response, the
-/// same way the live adapter does. Blocks are tagged with `model` and `credential`.
-pub async fn assemble(body: &[u8], model: &str, credential: &str) -> Result<Completion, LlmError> {
+/// same way the live adapter does. Blocks are tagged with `model` and `provider`.
+pub async fn assemble(body: &[u8], model: &str, provider: &str) -> Result<Completion, LlmError> {
     let chunk = Bytes::copy_from_slice(body);
     let mut events = events(
         futures_util::stream::iter([Ok::<_, std::io::Error>(chunk)]),
-        Assembler::new(model, credential),
+        Assembler::new(model, provider),
     );
 
     while let Some(event) = events.next().await {
@@ -42,23 +42,24 @@ pub async fn assemble(body: &[u8], model: &str, credential: &str) -> Result<Comp
     unreachable!("the event stream ends with Done or an error")
 }
 
-/// One credential's access to the Messages API, over the daemon's shared HTTP client.
+/// One provider's access to the Messages API, over the daemon's shared HTTP client.
 #[derive(Debug)]
 pub struct Anthropic {
     http: reqwest::Client,
     base_url: String,
-    /// Which credential this is, recorded on every block it produces.
-    credential: String,
+    /// The provider's name, recorded on every block it produces.
+    provider: String,
     /// The key as a header marked sensitive: left out of debug output and of HTTP/2's
     /// header compression tables.
     api_key: HeaderValue,
 }
 
 impl Anthropic {
+    /// `base_url` replaces the official endpoint when given.
     pub(crate) fn new(
         http: reqwest::Client,
-        base_url: &str,
-        credential: &str,
+        base_url: Option<&str>,
+        provider: &str,
         api_key: &Secret,
     ) -> Result<Self, LlmError> {
         let mut header = HeaderValue::from_str(api_key.expose()).map_err(|_| {
@@ -71,14 +72,17 @@ impl Anthropic {
 
         Ok(Self {
             http,
-            base_url: base_url.trim_end_matches('/').to_string(),
-            credential: credential.to_string(),
+            base_url: base_url
+                .unwrap_or(DEFAULT_BASE_URL)
+                .trim_end_matches('/')
+                .to_string(),
+            provider: provider.to_string(),
             api_key: header,
         })
     }
 
     async fn start(&self, request: &Request) -> Result<EventStream, LlmError> {
-        let body = serde_json::to_vec(&MessagesRequest::new(request, &self.credential)?)
+        let body = serde_json::to_vec(&MessagesRequest::new(request, &self.provider)?)
             .map_err(|e| LlmError::new(ErrorKind::InvalidRequest, e.to_string()))?;
         let response = self
             .http
@@ -101,7 +105,7 @@ impl Anthropic {
 
         Ok(events(
             response.bytes_stream(),
-            Assembler::new(request.model.clone(), self.credential.clone()),
+            Assembler::new(request.model.clone(), self.provider.clone()),
         ))
     }
 
@@ -128,10 +132,6 @@ impl Anthropic {
 }
 
 impl Provider for Anthropic {
-    fn id(&self) -> ProviderId {
-        ProviderId::Anthropic
-    }
-
     fn stream<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<EventStream, LlmError>> {
         self.start(request).boxed()
     }

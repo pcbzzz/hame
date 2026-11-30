@@ -1,7 +1,6 @@
 //! One config file: its typed contents, with unknown keys collected as warnings rather
 //! than errors, so a newer config doesn't break an older daemon.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use hame_proto::control::config::PermissionMode;
@@ -12,9 +11,6 @@ use serde::Deserialize;
 pub struct ConfigFile {
     #[serde(default)]
     pub model: ModelSection,
-    /// Credential id per provider, e.g. `anthropic = "anthropic-3fa2c1"`.
-    #[serde(default)]
-    pub credentials: BTreeMap<String, String>,
     #[serde(default)]
     pub permissions: PermissionsSection,
     #[serde(default)]
@@ -26,8 +22,11 @@ pub struct ConfigFile {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct ModelSection {
+    /// `provider/model`.
     pub default: Option<String>,
     pub reasoning: Option<String>,
+    /// `provider/model` entries to move to, in order, when the current one hits a limit.
+    pub fallback: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -95,11 +94,9 @@ mod tests {
         let parsed = ConfigFile::parse(
             r#"
             [model]
-            default = "claude-sonnet-5-5"
+            default = "anthropic/claude-sonnet-5-5"
             reasoning = "high"
-
-            [credentials]
-            anthropic = "anthropic-3fa2c1"
+            fallback = ["claude-max/claude-sonnet-5-5"]
 
             [permissions]
             mode = "accept_edits"
@@ -115,8 +112,14 @@ mod tests {
         )
         .unwrap();
         let c = parsed.config;
-        assert_eq!(c.model.default.as_deref(), Some("claude-sonnet-5-5"));
-        assert_eq!(c.credentials["anthropic"], "anthropic-3fa2c1");
+        assert_eq!(
+            c.model.default.as_deref(),
+            Some("anthropic/claude-sonnet-5-5")
+        );
+        assert_eq!(
+            c.model.fallback.as_deref(),
+            Some(&["claude-max/claude-sonnet-5-5".to_string()][..])
+        );
         assert_eq!(c.permissions.mode, Some(PermissionMode::AcceptEdits));
         assert_eq!(c.permissions.allow, vec!["Bash(cargo test *)"]);
         assert_eq!(c.workspace[0].path, "~/Projects");

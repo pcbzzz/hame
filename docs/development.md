@@ -49,7 +49,6 @@ Other environment variables:
 | Variable | Effect |
 |---|---|
 | `HAME_SECRET_STORE` | `keychain`, `file` or `auto` (default). Tests always use `file`, so they never touch the real keychain. |
-| `HAME_ANTHROPIC_BASE_URL` | Where the daemon checks Anthropic keys (tests point it at a fake server). |
 | `HAME_SUPERVISOR_IDLE_SECS` | How long the supervisor stays up with nothing to do (default 30; tests shorten it). |
 
 Tests that touch the outside world are skipped unless asked for:

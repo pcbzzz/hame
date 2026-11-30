@@ -89,10 +89,10 @@ trait Provider: Send + Sync {
 
 ### Building a provider
 
-**Decided:** providers are named accounts the user adds ([providers.md](providers.md)); `llm` turns one into a working adapter.
+**Built:** providers are named accounts the user adds ([providers.md](providers.md)); `llm` turns one into a working adapter.
 
 - **An API format per adapter.** Each provider type names the format it speaks (Anthropic Messages, OpenAI Responses, OpenAI Chat Completions, Gemini) and its official endpoint; a provider can override the endpoint.
-- **One builder, naming no provider.** `Providers` holds the daemon's **shared HTTP client**, created once so connections are reused across turns and sessions. Given a provider's definition (format, endpoint) and secret, it builds that format's adapter.
+- **One builder, naming no provider.** `Connector` holds the daemon's **shared HTTP client**, created once so connections are reused across turns and sessions. Given a provider's definition (format, endpoint) and secret, it builds that format's adapter.
 - **A model picks its provider.** The daemon splits `provider/model`, looks up that provider, and asks the builder for it; nothing in the daemon or the builder is specific to one provider.
 
 ### Adapters

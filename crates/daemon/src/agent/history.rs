@@ -452,9 +452,9 @@ mod tests {
         let reasoning = Block::Reasoning {
             summary: None,
             raw: hame_proto::conversation::Raw {
-                provider: hame_proto::conversation::ProviderId::Anthropic,
+                api: hame_proto::conversation::ApiFormat::AnthropicMessages,
+                provider: "p".into(),
                 model: "m".into(),
-                credential: "c".into(),
                 json: json!({"type": "thinking"}),
             },
         };

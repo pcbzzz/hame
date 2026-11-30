@@ -2,6 +2,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use hame_proto::control::provider::ProviderType;
 use hame_proto::conversation::Attachment;
 
 use super::api::{
@@ -10,12 +11,13 @@ use super::api::{
 };
 use crate::catalog;
 use crate::provider::{ErrorKind, LlmError};
-use crate::types::{Block, Message, ProviderId, Request, Role};
+use crate::types::{ApiFormat, Block, Message, Request, Role};
 
 impl<'a> MessagesRequest<'a> {
-    /// The request body for a streaming Messages call. `credential` decides which stored
-    /// reasoning blocks can be sent back: they only work in the account that produced them.
-    pub fn new(request: &'a Request, credential: &str) -> Result<Self, LlmError> {
+    /// The request body for a streaming Messages call to `provider`, which decides which
+    /// stored reasoning blocks can be sent back: they only work in the account that produced
+    /// them.
+    pub fn new(request: &'a Request, provider: &str) -> Result<Self, LlmError> {
         let tools = request
             .tools
             .iter()
@@ -30,7 +32,7 @@ impl<'a> MessagesRequest<'a> {
         let messages = request
             .messages
             .iter()
-            .filter_map(|m| MessageParam::new(m, request, credential).transpose())
+            .filter_map(|m| MessageParam::new(m, request, provider).transpose())
             .collect::<Result<_, _>>()?;
 
         Ok(Self {
@@ -53,7 +55,8 @@ impl OutputConfig {
     /// The effort to send: the request's level if the model has it, else the model's
     /// default. Unknown models pass the level through unchecked.
     fn for_request(request: &Request) -> Result<Option<Self>, LlmError> {
-        let effort = match (catalog::find(&request.model), &request.reasoning) {
+        let model = catalog::find(ProviderType::Anthropic, &request.model);
+        let effort = match (model, &request.reasoning) {
             (Some(model), Some(level)) if !model.reasoning_levels.contains(&level.as_str()) => {
                 return Err(LlmError::new(
                     ErrorKind::InvalidRequest,
@@ -75,17 +78,13 @@ impl OutputConfig {
 
 impl MessageParam {
     /// A message, or `None` when nothing in it can be sent to Anthropic.
-    fn new(
-        message: &Message,
-        request: &Request,
-        credential: &str,
-    ) -> Result<Option<Self>, LlmError> {
+    fn new(message: &Message, request: &Request, provider: &str) -> Result<Option<Self>, LlmError> {
         let role = match message.role {
             Role::User => ApiRole::User,
             Role::Assistant => ApiRole::Assistant,
             Role::System => ApiRole::System,
         };
-        let content = ContentParam::all(&message.content, request, credential)?;
+        let content = ContentParam::all(&message.content, request, provider)?;
 
         Ok((!content.is_empty()).then_some(Self { role, content }))
     }
@@ -93,22 +92,22 @@ impl MessageParam {
 
 impl ContentParam {
     /// The blocks that can be sent to Anthropic, in order.
-    fn all(blocks: &[Block], request: &Request, credential: &str) -> Result<Vec<Self>, LlmError> {
+    fn all(blocks: &[Block], request: &Request, provider: &str) -> Result<Vec<Self>, LlmError> {
         blocks
             .iter()
-            .filter_map(|b| Self::new(b, request, credential).transpose())
+            .filter_map(|b| Self::new(b, request, provider).transpose())
             .collect()
     }
 
     /// One block, or `None` when it means nothing to Anthropic. Blocks Anthropic produced
     /// are sent back as their raw JSON, unchanged.
-    fn new(block: &Block, request: &Request, credential: &str) -> Result<Option<Self>, LlmError> {
+    fn new(block: &Block, request: &Request, provider: &str) -> Result<Option<Self>, LlmError> {
         if let Some(raw) = block.raw()
-            && raw.provider == ProviderId::Anthropic
+            && raw.api == ApiFormat::AnthropicMessages
         {
             // Thinking blocks only work in the account that produced them; elsewhere drop
             // them.
-            if matches!(block, Block::Reasoning { .. }) && raw.credential != credential {
+            if matches!(block, Block::Reasoning { .. }) && raw.provider != provider {
                 return Ok(None);
             }
             return Ok(Some(Self::Replayed(raw.json.clone())));
@@ -135,7 +134,7 @@ impl ContentParam {
                 is_error,
             } => BlockParam::ToolResult {
                 tool_use_id: tool_use_id.clone(),
-                content: Self::all(content, request, credential)?,
+                content: Self::all(content, request, provider)?,
                 is_error: *is_error,
             },
             Block::ToolReference { name } => BlockParam::ToolReference {

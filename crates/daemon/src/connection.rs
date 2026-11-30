@@ -10,9 +10,7 @@ use hame_proto::control::config::{
     ConfigResolve, ConfigSubscribe, ProjectAdd, ProjectList, ProjectRemove, Projects, Resolution,
     WorkspaceAdd, WorkspaceList, WorkspaceRemove, Workspaces,
 };
-use hame_proto::control::credential::{
-    CredentialAdd, CredentialList, CredentialRemove, CredentialSetDefault, Credentials,
-};
+use hame_proto::control::provider::{ProviderAdd, ProviderList, ProviderRemove, Providers};
 use hame_proto::control::session::{
     InputCancel, InputEdit, InputSend, InputSent, InputSetMode, PermissionAnswer, SessionArchive,
     SessionCreate, SessionEvent, SessionInfo, SessionInterrupt, SessionList, SessionRename,
@@ -230,30 +228,24 @@ impl Handler for ControlHandler {
                 })
                 .await;
             }
-            CredentialAdd::NAME => {
-                call.run(async |p: CredentialAdd| {
+            ProviderAdd::NAME => {
+                call.run(async |p: ProviderAdd| {
                     self.local_only()?;
-                    shared.credentials.add(p).await
+                    shared.providers.add(p).await
                 })
                 .await;
             }
-            CredentialList::NAME => {
-                call.run(async |_: CredentialList| {
-                    let credentials = shared.credentials.list().await?;
-                    Ok(Credentials { credentials })
+            ProviderList::NAME => {
+                call.run(async |_: ProviderList| {
+                    let providers = shared.providers.list().await?;
+                    Ok(Providers { providers })
                 })
                 .await;
             }
-            CredentialRemove::NAME => {
-                call.run(async |p: CredentialRemove| {
+            ProviderRemove::NAME => {
+                call.run(async |p: ProviderRemove| {
                     self.local_only()?;
-                    shared.credentials.remove(p.id).await
-                })
-                .await;
-            }
-            CredentialSetDefault::NAME => {
-                call.run(async |p: CredentialSetDefault| {
-                    shared.credentials.set_default(p.id).await
+                    shared.providers.remove(p.name).await
                 })
                 .await;
             }
@@ -288,7 +280,7 @@ impl ControlHandler {
         Ok(created.session)
     }
 
-    /// Refuses credential changes from remote clients.
+    /// Refuses provider changes from remote clients.
     fn local_only(&self) -> Result<(), ErrorBody> {
         if self.local {
             return Ok(());
@@ -296,7 +288,7 @@ impl ControlHandler {
 
         Err(ErrorBody::new(
             ErrorCode::Forbidden,
-            "credentials can only be managed from this machine",
+            "providers can only be managed from this machine",
         ))
     }
 

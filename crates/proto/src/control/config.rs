@@ -1,8 +1,6 @@
 //! Effective settings as clients see them: every value with where it came from.
 //! See docs/architecture/config.md.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 
 use crate::control::Control;
@@ -68,10 +66,11 @@ pub struct Sourced<T> {
 /// The settings that apply in one place, after merging every level.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
-    pub model: Sourced<String>,
+    /// `provider/model`. Unset means the first provider's default model.
+    pub model: Option<Sourced<String>>,
     pub reasoning: Option<Sourced<String>>,
-    /// Chosen credential id per provider.
-    pub credentials: BTreeMap<String, Sourced<String>>,
+    /// Models to move to, in order, when the current one hits a limit.
+    pub fallback: Option<Sourced<Vec<String>>>,
     pub mode: Sourced<PermissionMode>,
     pub allow: Vec<Sourced<String>>,
     pub ask: Vec<Sourced<String>>,

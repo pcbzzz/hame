@@ -22,12 +22,8 @@ use hame_proto::conversation::{Block, StopReason};
 const RECORDED_TEXT: &str = include_str!("../../llm/tests/fixtures/anthropic/text.sse");
 
 /// Starts the daemon pointed at `api` instead of Anthropic.
-fn start_daemon(home: &Home, api: &FakeHttp) {
-    let out = home
-        .cmd(&["status"])
-        .env("HAME_ANTHROPIC_BASE_URL", &api.base_url)
-        .output()
-        .unwrap();
+fn start_daemon(home: &Home) {
+    let out = home.cmd(&["status"]).output().unwrap();
     assert!(
         out.status.success(),
         "{}",
@@ -35,9 +31,17 @@ fn start_daemon(home: &Home, api: &FakeHttp) {
     );
 }
 
-fn add_key(home: &Home) {
+/// Adds an `anthropic` provider pointed at the fake API.
+fn add_provider(home: &Home, api: &FakeHttp) {
     let mut child = home
-        .cmd(&["credential", "add", "anthropic", "--no-verify"])
+        .cmd(&[
+            "provider",
+            "add",
+            "anthropic",
+            "--url",
+            &api.base_url,
+            "--no-verify",
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -107,8 +111,8 @@ fn events(items: &[SubscriptionItem]) -> Vec<SessionEvent> {
 async fn a_message_streams_a_reply_from_the_provider() {
     let home = Home::new();
     let api = FakeHttp::start(200, RECORDED_TEXT);
-    start_daemon(&home, &api);
-    add_key(&home);
+    start_daemon(&home);
+    add_provider(&home, &api);
     let (client, session) = session(&home).await;
     let mut sub = client
         .stream(SessionSubscribe {
@@ -169,10 +173,9 @@ async fn a_message_streams_a_reply_from_the_provider() {
 }
 
 #[tokio::test]
-async fn without_a_credential_the_turn_fails_with_how_to_fix_it() {
+async fn without_a_provider_the_turn_fails_with_how_to_fix_it() {
     let home = Home::new();
-    let api = FakeHttp::start(200, RECORDED_TEXT);
-    start_daemon(&home, &api);
+    start_daemon(&home);
     let (client, session) = session(&home).await;
     let mut sub = client
         .stream(SessionSubscribe {
@@ -194,13 +197,9 @@ async fn without_a_credential_the_turn_fails_with_how_to_fix_it() {
     match events.last().unwrap() {
         SessionEvent::TurnEnded {
             outcome: TurnOutcome::Failed { message },
-        } => assert!(
-            message.contains("hame credential add anthropic"),
-            "{message}"
-        ),
+        } => assert!(message.contains("hame provider add anthropic"), "{message}"),
         other => panic!("expected a failed turn, got {other:?}"),
     }
-    assert!(api.requests.lock().unwrap().is_empty());
     let info = client
         .call(SessionList {
             include_archived: false,
@@ -219,8 +218,7 @@ async fn without_a_credential_the_turn_fails_with_how_to_fix_it() {
 #[tokio::test]
 async fn interrupt_and_inbox_calls_reach_the_daemon() {
     let home = Home::new();
-    let api = FakeHttp::start(200, RECORDED_TEXT);
-    start_daemon(&home, &api);
+    start_daemon(&home);
     let (client, session) = session(&home).await;
 
     // Interrupting an idle session is harmless.

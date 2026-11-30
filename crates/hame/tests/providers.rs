@@ -1,4 +1,4 @@
-//! End-to-end tests for credential storage. Every test uses the file secret store (set by
+//! End-to-end tests for providers. Every test uses the file secret store (set by
 //! `Home::cmd`), so the real keychain is never touched.
 
 mod common;
@@ -7,19 +7,13 @@ use std::io::Write;
 use std::process::{Output, Stdio};
 
 use common::{FakeHttp, Home};
-use hame_proto::control::credential::CredentialInfo;
+use hame_proto::control::provider::{ProviderInfo, ProviderType};
 
 const KEY_A: &str = "sk-ant-test-key-A-1234WXYZ";
 const KEY_B: &str = "sk-ant-test-key-B-9999ABCD";
 
-/// Starts the daemon with key checks pointed at `base_url` (env is inherited by the
-/// daemon from the command that starts it).
-fn start_daemon(home: &Home, base_url: &str) {
-    let out = home
-        .cmd(&["status"])
-        .env("HAME_ANTHROPIC_BASE_URL", base_url)
-        .output()
-        .unwrap();
+fn start_daemon(home: &Home) {
+    let out = home.cmd(&["status"]).output().unwrap();
     assert!(
         out.status.success(),
         "{}",
@@ -27,8 +21,9 @@ fn start_daemon(home: &Home, base_url: &str) {
     );
 }
 
+/// `hame provider add anthropic <extra>` with `key` piped in.
 fn add(home: &Home, key: &str, extra: &[&str]) -> Output {
-    let mut args = vec!["credential", "add", "anthropic"];
+    let mut args = vec!["provider", "add", "anthropic"];
     args.extend_from_slice(extra);
     let mut child = home
         .cmd(&args)
@@ -41,8 +36,8 @@ fn add(home: &Home, key: &str, extra: &[&str]) -> Output {
     child.wait_with_output().unwrap()
 }
 
-fn list(home: &Home) -> Vec<CredentialInfo> {
-    let out = home.run(&["credential", "list", "--json"]);
+fn list(home: &Home) -> Vec<ProviderInfo> {
+    let out = home.run(&["provider", "list", "--json"]);
     assert!(
         out.status.success(),
         "{}",
@@ -55,50 +50,49 @@ fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).to_string()
 }
 
+/// Models name their provider, so names must stay unique, and removal goes by name.
 #[test]
-fn add_list_default_and_remove() {
+fn providers_are_added_under_unique_names_and_removed_by_name() {
     let home = Home::new();
-    let a = add(&home, KEY_A, &["--label", "personal", "--no-verify"]);
+    let a = add(&home, KEY_A, &["--no-verify"]);
     assert!(a.status.success(), "{}", stderr(&a));
-    assert!(String::from_utf8_lossy(&a.stdout).contains("(default)"));
-    let b = add(&home, KEY_B, &["--no-verify"]);
+    let b = add(&home, KEY_B, &["--name", "claude-max", "--no-verify"]);
     assert!(b.status.success(), "{}", stderr(&b));
+    let taken = add(&home, KEY_B, &["--no-verify"]);
 
-    let creds = list(&home);
-    assert_eq!(creds.len(), 2);
-    let first = creds.iter().find(|c| c.hint == "WXYZ").unwrap();
-    let second = creds.iter().find(|c| c.hint == "ABCD").unwrap();
-    assert!(first.is_default && !second.is_default);
-    assert_eq!(first.label.as_deref(), Some("personal"));
-    assert_eq!(first.provider, "anthropic");
-
-    let table = home.run(&["credential", "list"]);
+    assert!(!taken.status.success());
+    assert!(
+        stderr(&taken).contains("already exists"),
+        "{}",
+        stderr(&taken)
+    );
+    let providers = list(&home);
+    let names: Vec<_> = providers.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["anthropic", "claude-max"]);
+    assert!(
+        providers
+            .iter()
+            .all(|p| p.provider_type == ProviderType::Anthropic)
+    );
+    assert_eq!(providers[0].hint.as_deref(), Some("WXYZ"));
+    let table = home.run(&["provider", "list"]);
     let table = String::from_utf8_lossy(&table.stdout);
     assert!(table.contains("…WXYZ"));
     assert!(!table.contains(KEY_A) && !table.contains(KEY_B));
 
     assert!(
-        home.run(&["credential", "default", &second.id])
+        home.run(&["provider", "remove", "claude-max"])
             .status
             .success()
     );
-    let creds = list(&home);
-    assert!(creds.iter().find(|c| c.id == second.id).unwrap().is_default);
-    assert!(!creds.iter().find(|c| c.id == first.id).unwrap().is_default);
-
-    // Removing the default promotes the remaining one.
-    assert!(
-        home.run(&["credential", "remove", &second.id])
-            .status
-            .success()
-    );
-    let creds = list(&home);
-    assert_eq!(creds.len(), 1);
-    assert!(creds[0].is_default);
-
-    let missing = home.run(&["credential", "remove", "anthropic-000000"]);
+    assert_eq!(list(&home).len(), 1);
+    let missing = home.run(&["provider", "remove", "claude-max"]);
     assert!(!missing.status.success());
-    assert!(stderr(&missing).contains("not found"));
+    assert!(
+        stderr(&missing).contains("no provider named"),
+        "{}",
+        stderr(&missing)
+    );
 }
 
 #[test]
@@ -135,9 +129,12 @@ fn secrets_never_leak_into_output_logs_or_the_database() {
         assert_eq!(mode(&paths.state), 0o700, "logs are private");
     }
 
-    // Removing the credential removes the secret.
-    let id = list(&home)[0].id.clone();
-    assert!(home.run(&["credential", "remove", &id]).status.success());
+    // Removing the provider removes the secret.
+    assert!(
+        home.run(&["provider", "remove", "anthropic"])
+            .status
+            .success()
+    );
     assert!(!std::fs::read_to_string(&secrets).unwrap().contains(KEY_A));
 }
 
@@ -145,9 +142,9 @@ fn secrets_never_leak_into_output_logs_or_the_database() {
 fn keys_are_checked_with_the_free_models_call() {
     let home = Home::new();
     let api = FakeHttp::start(200, r#"{"data":[],"has_more":false}"#);
-    start_daemon(&home, &api.base_url);
+    start_daemon(&home);
 
-    let out = add(&home, KEY_A, &[]);
+    let out = add(&home, KEY_A, &["--url", &api.base_url]);
     assert!(out.status.success(), "{}", stderr(&out));
     let requests = api.requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 1);
@@ -170,9 +167,9 @@ fn rejected_keys_are_not_stored() {
         401,
         r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#,
     );
-    start_daemon(&home, &api.base_url);
+    start_daemon(&home);
 
-    let out = add(&home, KEY_A, &[]);
+    let out = add(&home, KEY_A, &["--url", &api.base_url]);
     assert!(!out.status.success());
     assert!(
         stderr(&out).contains("rejected the key"),
@@ -189,9 +186,9 @@ fn unreachable_provider_is_not_a_rejection() {
     let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", closed.local_addr().unwrap());
     drop(closed);
-    start_daemon(&home, &url);
+    start_daemon(&home);
 
-    let out = add(&home, KEY_A, &[]);
+    let out = add(&home, KEY_A, &["--url", &url]);
     assert!(!out.status.success());
     assert!(
         stderr(&out).contains("couldn't check the key"),
@@ -208,8 +205,17 @@ fn bad_input_is_rejected() {
     assert!(!empty.status.success());
     assert!(stderr(&empty).contains("no key"));
 
+    // A `/` in a name would make `name/model` ambiguous.
+    let slashed = add(&home, KEY_A, &["--name", "a/b", "--no-verify"]);
+    assert!(!slashed.status.success());
+    assert!(
+        stderr(&slashed).contains("can't be a provider name"),
+        "{}",
+        stderr(&slashed)
+    );
+
     let mut unknown = home
-        .cmd(&["credential", "add", "acme", "--no-verify"])
+        .cmd(&["provider", "add", "acme", "--no-verify"])
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -217,6 +223,6 @@ fn bad_input_is_rejected() {
     writeln!(unknown.stdin.take().unwrap(), "{KEY_A}").unwrap();
     let out = unknown.wait_with_output().unwrap();
     assert!(!out.status.success());
-    assert!(stderr(&out).contains("unknown provider"));
+    assert!(stderr(&out).contains("unknown provider type"));
     assert!(list(&home).is_empty());
 }

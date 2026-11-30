@@ -169,13 +169,19 @@ async fn nothing_in_an_untrusted_folder_is_read() {
 
     let resolution = client.call(ConfigResolve { path: s(&repo) }).await.unwrap();
     assert_eq!(resolution.untrusted, Some(s(&repo)));
-    assert_eq!(resolution.settings.model.source.level, Level::Builtin);
+    assert!(resolution.settings.model.is_none());
     assert!(resolution.problems.is_empty(), "{:?}", resolution.problems);
 
     client.call(ProjectAdd { path: s(&repo) }).await.unwrap();
     let resolution = client.call(ConfigResolve { path: s(&repo) }).await.unwrap();
-    assert_eq!(resolution.settings.model.value, "from-the-repo");
-    assert_eq!(resolution.settings.model.source.level, Level::Project);
+    assert_eq!(
+        resolution.settings.model.as_ref().unwrap().value,
+        "from-the-repo"
+    );
+    assert_eq!(
+        resolution.settings.model.as_ref().unwrap().source.level,
+        Level::Project
+    );
 }
 
 #[tokio::test]
@@ -224,7 +230,7 @@ async fn config_updates_arrive_live() {
         .await
         .unwrap();
     let initial = next(&mut sub).await;
-    assert_eq!(initial.settings.model.source.level, Level::Builtin);
+    assert!(initial.settings.model.is_none());
 
     // A project config file appearing (its .hame folder too) is noticed.
     write(
@@ -232,12 +238,12 @@ async fn config_updates_arrive_live() {
         "[model]\ndefault = \"live\"\n",
     );
     let updated = next(&mut sub).await;
-    assert_eq!(updated.settings.model.value, "live");
+    assert_eq!(updated.settings.model.as_ref().unwrap().value, "live");
 
     // A broken edit keeps the last good settings and reports why.
     write(&app.join(".hame/config.toml"), "[model\n");
     let broken = next(&mut sub).await;
-    assert_eq!(broken.settings.model.value, "live");
+    assert_eq!(broken.settings.model.as_ref().unwrap().value, "live");
     assert!(
         broken.problems.iter().any(|p| p.kind == ProblemKind::Error),
         "{:?}",
@@ -257,6 +263,9 @@ async fn config_updates_arrive_live() {
         "[model]\ndefault = \"global\"\n",
     );
     let global = next(&mut sub).await;
-    assert_eq!(global.settings.model.value, "global");
-    assert_eq!(global.settings.model.source.level, Level::Global);
+    assert_eq!(global.settings.model.as_ref().unwrap().value, "global");
+    assert_eq!(
+        global.settings.model.as_ref().unwrap().source.level,
+        Level::Global
+    );
 }

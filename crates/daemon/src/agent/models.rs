@@ -1,21 +1,23 @@
 //! Choosing the model, reasoning level and provider for a turn, from the config that
-//! applies in the session's folder and the stored credentials.
+//! applies in the session's folder and the providers added.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use hame_llm::Provider;
-use hame_llm::catalog;
+use hame_llm::{Provider, catalog};
 
 use crate::config::ConfigService;
-use crate::credentials::Credentials;
+use crate::providers::ProviderService;
 
 /// Used when the model isn't in the catalog.
 const DEFAULT_MAX_TOKENS: u32 = 32_000;
 
 /// Everything a turn needs to call a model.
 pub(crate) struct ModelChoice {
+    /// `provider/model`, as recorded in the session's events.
+    pub name: String,
+    /// The provider's own model id, as sent in requests.
     pub model: String,
     pub reasoning: Option<String>,
     pub max_tokens: u32,
@@ -30,11 +32,11 @@ pub(crate) trait ModelSource: Send + Sync {
     fn choose<'a>(&'a self, working_dir: &'a str) -> ChoiceFuture<'a>;
 }
 
-/// The real source: config for the model and reasoning level, the credential store for
-/// the key.
+/// The real source: config for the model and reasoning level, the providers added for the
+/// rest.
 pub(crate) struct ConfiguredModels {
     pub config: Arc<ConfigService>,
-    pub credentials: Arc<Credentials>,
+    pub providers: Arc<ProviderService>,
 }
 
 impl ModelSource for ConfiguredModels {
@@ -46,22 +48,40 @@ impl ModelSource for ConfiguredModels {
                 .await
                 .map_err(|e| e.message)?;
             let settings = resolution.settings;
-            let model = settings.model.value;
-            let provider =
-                catalog::provider(&model).ok_or_else(|| format!("unknown model `{model}`"))?;
-            let chosen = settings
-                .credentials
-                .get(provider.as_str())
-                .map(|c| c.value.as_str());
-            let adapter = self.credentials.connect(provider, chosen).await?;
+            let name = match settings.model {
+                Some(model) => model.value,
+                None => self.default_model().await?,
+            };
+            let (provider_name, model) = name
+                .split_once('/')
+                .ok_or_else(|| format!("model `{name}` should be written as provider/model"))?;
+
+            let (provider, adapter) = self.providers.connect(provider_name).await?;
 
             Ok(ModelChoice {
-                max_tokens: catalog::find(&model)
+                max_tokens: catalog::find(provider.provider_type, model)
                     .map_or(DEFAULT_MAX_TOKENS, |m| m.max_output_tokens),
+                model: model.to_string(),
                 reasoning: settings.reasoning.map(|r| r.value),
-                model,
                 provider: adapter,
+                name,
             })
         })
+    }
+}
+
+impl ConfiguredModels {
+    /// The first provider's default model, when config chooses none.
+    async fn default_model(&self) -> Result<String, String> {
+        let providers = self.providers.list().await.map_err(|e| e.message)?;
+        let first = providers
+            .first()
+            .ok_or("no provider has been added; add one with `hame provider add anthropic`")?;
+
+        Ok(format!(
+            "{}/{}",
+            first.name,
+            catalog::default_model(first.provider_type)
+        ))
     }
 }

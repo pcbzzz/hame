@@ -1,5 +1,5 @@
 //! The daemon's database: session event logs and the tables derived from them, plus
-//! credential metadata, trusted projects and grants.
+//! providers, trusted projects and grants.
 //!
 //! - One SQLite database per daemon, in WAL mode.
 //! - [`Store::write`] runs a closure in a transaction on the single writing connection, so
@@ -13,20 +13,20 @@
 //! See docs/architecture/event-log.md.
 
 mod blobs;
-mod credentials;
 mod db;
 mod error;
 mod grants;
 mod projects;
+mod providers;
 mod sessions;
 mod store;
 
 pub use blobs::Blobs;
-pub use credentials::Credentials;
 pub use db::SCHEMA_VERSION;
 pub use error::StoreError;
 pub use grants::{Grant, Grants};
 pub use projects::Projects;
+pub use providers::Providers;
 pub use sessions::inbox::Inbox;
 pub use sessions::subscription::{Item, Subscription};
 pub use sessions::{Sessions, Written};

@@ -9,10 +9,10 @@ use hame_proto::control::session::{EventRecord, Seq, SessionId};
 use rusqlite::Connection;
 
 use crate::StoreError;
-use crate::credentials::Credentials;
 use crate::db::{Readers, Writer};
 use crate::grants::Grants;
 use crate::projects::Projects;
+use crate::providers::Providers;
 use crate::sessions::Sessions;
 use crate::sessions::inbox::Inbox;
 use crate::sessions::subscription::Subscription;
@@ -150,8 +150,8 @@ impl<'c> Tx<'c> {
         Inbox(self)
     }
 
-    pub fn credentials(&self) -> Credentials<'_> {
-        Credentials(self)
+    pub fn providers(&self) -> Providers<'_> {
+        Providers(self)
     }
 
     pub fn projects(&self) -> Projects<'_> {

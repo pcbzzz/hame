@@ -20,8 +20,8 @@ use hame_llm::anthropic::{self, API_VERSION, DEFAULT_BASE_URL, api::MessagesRequ
 use hame_llm::{Block, Message, Request, Role, ToolDef};
 use serde_json::{Value, json};
 
-/// The credential name recorded blocks are tagged with. Tests use the same name.
-const CREDENTIAL: &str = "recording";
+/// The provider name recorded blocks are tagged with. Tests use the same name.
+const PROVIDER: &str = "recording";
 
 /// What the follow-up turn's tool result says.
 pub const FOLLOWUP_TOOL_RESULT: &str = "18°C and sunny";
@@ -178,7 +178,7 @@ fn scenarios() -> Vec<Scenario> {
 }
 
 fn body_for(scenario: &Scenario) -> Result<Value, Box<dyn std::error::Error>> {
-    let mut body = serde_json::to_value(MessagesRequest::new(&scenario.request, CREDENTIAL)?)?;
+    let mut body = serde_json::to_value(MessagesRequest::new(&scenario.request, PROVIDER)?)?;
     let object = body
         .as_object_mut()
         .ok_or("request body is not an object")?;
@@ -206,7 +206,7 @@ async fn followup_request(
     thinking_tool: &Scenario,
     recorded: &[u8],
 ) -> Result<Request, Box<dyn std::error::Error>> {
-    let reply = anthropic::assemble(recorded, &thinking_tool.request.model, CREDENTIAL).await?;
+    let reply = anthropic::assemble(recorded, &thinking_tool.request.model, PROVIDER).await?;
     let tool_id = reply
         .message
         .content
@@ -279,7 +279,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         if scenario.name == "thinking_tool" {
             let followup = followup_request(&scenario, &bytes).await?;
-            let body = serde_json::to_value(MessagesRequest::new(&followup, CREDENTIAL)?)?;
+            let body = serde_json::to_value(MessagesRequest::new(&followup, PROVIDER)?)?;
             let response = send(&client, &key, "followup", &body).await?;
             save(
                 &out,

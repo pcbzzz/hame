@@ -12,7 +12,7 @@ use hame_proto::control::session::{
     AbortReason, EventRecord, InputMode, SessionEvent, SessionId, SessionState, SubscriptionItem,
     TurnOutcome,
 };
-use hame_proto::conversation::{Block, Message, ProviderId, Role, StopReason, ToolDef, Usage};
+use hame_proto::conversation::{Block, Message, Role, StopReason, ToolDef, Usage};
 use hame_store::{Blobs, Store};
 use serde_json::{Value, json};
 use tokio::sync::{Barrier, Notify};
@@ -66,10 +66,6 @@ impl Scripted {
 }
 
 impl Provider for Scripted {
-    fn id(&self) -> ProviderId {
-        ProviderId::Anthropic
-    }
-
     fn stream<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<EventStream, LlmError>> {
         self.requests.lock().unwrap().push(request.clone());
         let step = self.steps.lock().unwrap().pop_front();
@@ -116,6 +112,7 @@ impl ModelSource for Models {
                 return Err(message.clone());
             }
             Ok(ModelChoice {
+                name: "test/test-model".into(),
                 model: "test-model".into(),
                 reasoning: None,
                 max_tokens: 1000,
@@ -1037,7 +1034,7 @@ async fn a_cut_off_response_continues() {
 #[tokio::test]
 async fn no_model_available_fails_the_turn() {
     let f = fixture_with(
-        Some("there's no anthropic credential"),
+        Some("no provider has been added"),
         PermissionMode::AllowAll,
         &[],
         &[],
@@ -1049,7 +1046,7 @@ async fn no_model_available_fails_the_turn() {
     assert_eq!(
         outcomes(&events),
         [TurnOutcome::Failed {
-            message: "there's no anthropic credential".into()
+            message: "no provider has been added".into()
         }]
     );
     // The message is in the conversation, so it isn't lost.

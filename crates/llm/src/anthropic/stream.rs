@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use super::api::{Delta, MessageDelta, MessageStart, StreamEvent, UsageBody};
 use crate::provider::LlmError;
 use crate::types::{
-    Block, BlockKind, Completion, Event, Message, ProviderId, Raw, Role, StopReason, Usage,
+    ApiFormat, Block, BlockKind, Completion, Event, Message, Raw, Role, StopReason, Usage,
 };
 
 #[derive(Debug)]
@@ -42,7 +42,8 @@ enum Partial {
 #[derive(Debug)]
 pub(crate) struct Assembler {
     model: String,
-    credential: String,
+    /// The provider's name, recorded on every block.
+    provider: String,
     partials: Vec<Option<Partial>>,
     blocks: Vec<Option<Block>>,
     usage: Usage,
@@ -51,10 +52,10 @@ pub(crate) struct Assembler {
 }
 
 impl Assembler {
-    pub(crate) fn new(model: impl Into<String>, credential: impl Into<String>) -> Self {
+    pub(crate) fn new(model: impl Into<String>, provider: impl Into<String>) -> Self {
         Self {
             model: model.into(),
-            credential: credential.into(),
+            provider: provider.into(),
             partials: Vec::new(),
             blocks: Vec::new(),
             usage: Usage::default(),
@@ -362,9 +363,9 @@ impl Assembler {
 
     fn raw(&self, json: Map<String, Value>) -> Raw {
         Raw {
-            provider: ProviderId::Anthropic,
+            api: ApiFormat::AnthropicMessages,
+            provider: self.provider.clone(),
             model: self.model.clone(),
-            credential: self.credential.clone(),
             json: Value::Object(json),
         }
     }

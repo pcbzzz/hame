@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use bytes::Bytes;
 pub use hame_proto::conversation::{
-    Attachment, Block, Message, ProviderId, Raw, Role, StopReason, ToolDef, Usage,
+    ApiFormat, Attachment, Block, Message, Raw, Role, StopReason, ToolDef, Usage,
 };
 
 /// One model request.
