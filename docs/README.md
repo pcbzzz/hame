@@ -24,7 +24,7 @@ Start with [vision.md](vision.md), then [architecture/overview.md](architecture/
 | [architecture/config.md](architecture/config.md) | Config files at each level, registering workspaces, trusting repo config |
 | [architecture/tools.md](architecture/tools.md) | The tool set, Edit and Bash behavior, permission rules, modes and auto mode |
 | [architecture/models.md](architecture/models.md) | One interface over all model provider APIs |
-| [architecture/credentials.md](architecture/credentials.md) | API keys and OAuth logins: syncing between nodes, refresh leases, pools with failover |
+| [architecture/providers.md](architecture/providers.md) | Providers (one account each): adding them, model names, fallback, syncing between nodes, refresh leases |
 | [architecture/plugins.md](architecture/plugins.md) | Luau plugins for providers, login flows, hooks and commands; MCP for tools |
 | [architecture/clients.md](architecture/clients.md) | Rust client core, the Swift app, the TUI, the desktop GUI question |
 | [decisions.md](decisions.md) | Log of decisions made so far, and why |
@@ -58,7 +58,8 @@ Start with [vision.md](vision.md), then [architecture/overview.md](architecture/
 | **Handover** | How an update works: the new daemon takes over the socket and each session at its next safe point, while the old one finishes what's in flight. |
 | **Inbox** | A session's saved list of messages sent while the agent works. Each is **queued** (delivered after the agent stops) or **steering** (delivered at the next safe point, after the current batch of tool calls). |
 | **Context update** | A small message appended when part of the model's context changes (directory, date, permission mode, an instruction file), instead of editing the prompt. |
-| **Credential pool** | Several credentials for a provider; sessions fail over between them when one hits a limit. |
+| **Provider** | One account hame sends model requests to (an API key, a login, a local server), added once and named; models are `provider/model`. |
+| **Fallback** | An ordered list of models a session moves through when one hits a limit, and back when it resets. |
 | **Refresh lease** | Which node is allowed to refresh a given OAuth login, so two nodes never refresh it at once. |
 | **Published address** | A name a user publishes for other users to message, mapped to one of their sessions. |
 | **Plugin** | A Luau script that adds a provider, login flow, hook or command. Tools come from MCP instead. |

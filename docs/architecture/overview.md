@@ -58,8 +58,8 @@ crates/
   identity          # user/device keys, device lists, grants, signatures
   net               # iroh endpoint, ALPN routing, address resolution, gossip, forwarding
   llm               # model provider interface and adapters (Anthropic, OpenAI, Gemini, OpenAI-compatible)
-  daemon            # the daemon library: sessions, agent loop, tools, credentials
-  store             # SQLite event store: sessions, events, subscriptions, credential metadata, projects
+  daemon            # the daemon library: sessions, agent loop, tools, providers
+  store             # SQLite event store: sessions, events, subscriptions, provider metadata, projects
   config            # config files: parsing, layering with sources, finding the workspace and project. No I/O
   shell             # reading shell commands with tree-sitter: plain parts, words, wrappers, redirects. Describes, decides nothing
   permissions       # permission decisions: rules, modes, protected paths, policy on commands read by shell. No I/O

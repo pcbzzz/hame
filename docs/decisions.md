@@ -77,15 +77,16 @@ The catalog lists each model's levels and default; clients show those. On a mode
 ### D23. Use provider compaction where it exists
 Our own summarization only for providers without it.
 
-### D24. Credentials sync between nodes, chosen per node at pairing
-A new node gets all, selected or no credentials. Credentials are encrypted per node; revoking a node prompts rotating the keys it held. See [credentials.md](architecture/credentials.md).
+### D24. Providers sync between nodes, chosen per node at pairing
+A new node gets all, selected or no providers. Their secrets are encrypted per node; revoking a node prompts rotating the keys it held. See [providers.md](architecture/providers.md).
 
-### D25. Credential pools with automatic failover
-Several credentials per provider, sticky per session, switching on rate or quota limits, with pool state shared across nodes. Pools can mix OAuth logins and API keys, and move back to the preferred credential when it resets. Whether a setup complies with a provider's terms is the user's call.
+### D25. Fallback is an ordered list of models
+An optional list of `provider/model` entries, set like any setting; a session moves to the next on a rate or quota limit and back when an earlier one resets, with entry state shared across nodes. Each provider is one account, so several accounts, a subscription then API credits, or another model entirely are all the same list. See [providers.md](architecture/providers.md).
+**Why:** one mechanism covers every failover case, and nothing needs configuring until you want it.
 
 ### D26. Phase 1 starts with Anthropic, API key only
 Other login types come later through provider plugins (D33).
-**Why:** Anthropic does not allow third-party apps to offer Claude subscription login or handle its tokens; the API key is the supported route. See [credentials.md](architecture/credentials.md).
+**Why:** Anthropic does not allow third-party apps to offer Claude subscription login or handle its tokens; the API key is the supported route. See [providers.md](architecture/providers.md).
 
 ### D27. The project is called `hame`
 Cargo package names carry the prefix (`hame-proto`); crate folders don't. The command is `hame` too, with no alias for now. A real product name comes later.
@@ -198,7 +199,7 @@ The adapter marks every tool call in such a response incomplete, even when its i
 **Why:** a truncated input can still be valid JSON that isn't what the model meant.
 
 ### D62. Secrets in the OS keychain, or a private file where there is none
-Metadata in the database; the secret in the keychain, or `credentials.json` readable only by the user. Several credentials per provider with one default; keys are checked with a free call when added; credential calls are local-only. See [credentials.md](architecture/credentials.md).
+Provider metadata in the database; the secret in the keychain, or `credentials.json` readable only by the user. Keys are checked with a free call when added; calls that add or remove providers are local-only. See [providers.md](architecture/providers.md).
 **Why:** headless servers, where daemons often run, usually have no keychain; encrypting the file with a key stored next to it would add nothing.
 
 ### D63. Session data and logs are private to the user
@@ -218,7 +219,7 @@ The CLI works out its folders from the environment, and the daemon and superviso
 **Why:** one way to set folders. A process starter that took a folder layout and handed down only part of it would let a child silently use different folders (a test once started a supervisor in the real home folder that way).
 
 ### D67. Sessions are used through clients, not CLI commands
-The CLI manages the daemon and machine-local setup (credentials, later adding nodes); everything about sessions goes through a client connected to the daemon. See [clients.md](architecture/clients.md).
+The CLI manages the daemon and machine-local setup (providers, later adding nodes); everything about sessions goes through a client connected to the daemon. See [clients.md](architecture/clients.md).
 
 ### D68. Only you grant permissions
 Allow rules and looser permission modes come only from your global config and from approvals you make in a client, which are stored in the daemon. Workspace and project files can only restrict permissions, and set everything else. See [config.md](architecture/config.md).
@@ -274,5 +275,5 @@ The canonical conversation types stay in `proto`, since session events store the
 **Why:** what crosses the wire belongs in the wire crate; typed provider types replace hand-built JSON and `Value` walking, so malformed input is a serde error and request bytes are fixed by the type.
 
 ### D82. `llm` builds providers from a shared HTTP client, and callers drive the stream
-The catalog says which provider serves a model, and `llm` builds a provider from a credential and the daemon's one HTTP client. A provider's stream is read when the agent loop asks for the next event, with no background task or channel; the server-sent events format is parsed by `eventsource-stream`. See [models.md](architecture/models.md).
+`llm` builds a provider from its definition and secret over the daemon's one HTTP client. A provider's stream is read when the agent loop asks for the next event, with no background task or channel; the server-sent events format is parsed by `eventsource-stream`. See [models.md](architecture/models.md).
 **Why:** a client per turn opened a new connection to the API every turn; provider choice in the daemon meant editing it for every new provider; and a caller-driven stream has fewer moving parts and stops reading when the caller stops.

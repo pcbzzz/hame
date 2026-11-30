@@ -227,7 +227,7 @@ Pattern rules on shell strings are a convenience, not a security boundary: shell
 - **A block goes back to the agent** as a tool error with the reason, so it can adjust. Repeated blocks in a row escalate to a human.
 - **Fails closed:** if the reviewer model is unavailable, the call asks a human, or is refused when no client is connected.
 - **Skipped for reads** inside the project, so most calls cost nothing extra.
-- **Uses the `llm` crate** with its own model setting (a fast, cheap model) and its own credentials, so it works with any provider.
+- **Uses the `llm` crate** with its own model setting (a fast, cheap model) and the providers you added, so it works with any of them.
 - Every decision is a session event with its reason, visible in clients.
 
 ### Prompts

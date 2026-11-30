@@ -5,7 +5,7 @@
 **Decided:**
 
 ```
-Workspace  ~/Projects              settings: credential pool, default model,
+Workspace  ~/Projects              settings: default model, fallback,
 │                                  permission rules, instructions
 └─ Project  ~/Projects/hame  a folder; can be synced to other nodes;
    │                               settings override the workspace's
@@ -29,7 +29,7 @@ Workspace  ~/Projects              settings: credential pool, default model,
 
 **Decided:** global → workspace → project → session. Each level can override the one above, except that only your global config and your own approvals can grant permissions ([config.md](config.md)).
 
-Examples: `~/Projects` uses one credential pool and default model, a `~/Work` workspace uses a work API key, one project pins a different model, and one session raises its reasoning level.
+Examples: `~/Projects` uses one default model and fallback list, a `~/Work` workspace uses models from a work provider (`anthropic-work/…`), one project pins a different model, and one session raises its reasoning level.
 
 Settings files, trust and live reload are covered in [config.md](config.md).
 

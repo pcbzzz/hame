@@ -27,7 +27,7 @@ Proposed contents:
 
 - user public key
 - a version number that only goes up (newer list always wins)
-- for each device: device key (signing), encryption key (for receiving synced credentials, see [credentials.md](credentials.md)), display name, kind (node or client), scopes (see below), which credentials it may hold
+- for each device: device key (signing), encryption key (for receiving synced provider secrets, see [providers.md](providers.md)), display name, kind (node or client), scopes (see below), which credentials it may hold
 - revoked device keys
 - signature by the user key
 
@@ -44,7 +44,7 @@ Proposed flow:
 1. The new device generates its own device key.
 2. An existing device that holds the user key (or can reach it, see below) shows a QR code or pairing link, or the new device shows one to be scanned.
 3. The user key signs a new device list that includes the new device.
-   During this step the user also chooses which provider credentials the new node receives: all, selected, or none ([credentials.md](credentials.md)).
+   During this step the user also chooses which providers the new node receives: all, selected, or none ([providers.md](providers.md)).
 4. The new list gossips to all nodes.
 
 For headless boxes: `hame node add user@host` uses SSH once to install the daemon, then runs the same pairing over the SSH session. After that, SSH isn't needed.

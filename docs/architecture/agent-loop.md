@@ -86,7 +86,7 @@ The loop that runs a session's turns: call the model, run the tools it asks for,
 
 **Errors:**
 
-- **Retryable** (rate limit, overload, server error, network): retry with backoff, honoring `retry-after`, or fail over in the credential pool ([credentials.md](credentials.md)). Shown as "retrying" with a countdown. Phase 1 retries up to three times on the same credential; pools come in phase 2.
+- **Retryable** (rate limit, overload, server error, network): retry with backoff, honoring `retry-after`, or move to the next fallback entry ([providers.md](providers.md#fallback)). Shown as "retrying" with a countdown. Phase 1 retries up to three times on the same provider; fallback comes in phase 2.
 - **Permanent** (invalid request, bad key, unknown model): the session goes to the error state with the reason. Nothing is lost; after fixing the cause, retry continues from the same point.
 
 ## Session states
@@ -100,7 +100,7 @@ The loop that runs a session's turns: call the model, run the tools it asks for,
 | waiting for approval | A permission prompt is open |
 | waiting for answer | The agent asked the user a question |
 | retrying | Temporary failure, retrying automatically |
-| paused | Every credential is at its limit; resumes at the earliest reset |
+| paused | Every fallback entry is at its limit; resumes at the earliest reset |
 | error | Needs the user to fix something; can be retried |
 
 Idle, running, waiting for approval and error are stored as events, so a client that connects later sees them. Retrying (and its countdown) is live only: it's gone the moment the retry starts or gives up.

@@ -26,7 +26,7 @@ How the code is built and tested. Crates are created when they have code (D28).
 
 ## Binary
 
-**Decided:** one binary, `hame`. With no arguments it opens the TUI; subcommands manage the daemon and local setup (`hame daemon`, `hame credential …`), not sessions ([clients.md](architecture/clients.md)). The daemon is the same binary, started as `hame daemon`. A freshly started client and daemon come from the same binary; a running daemon can be older until it hands over to the new version ([daemon.md](architecture/daemon.md)). launchd or systemd just point at `hame daemon`.
+**Decided:** one binary, `hame`. With no arguments it opens the TUI; subcommands manage the daemon and local setup (`hame daemon`, `hame provider …`), not sessions ([clients.md](architecture/clients.md)). The daemon is the same binary, started as `hame daemon`. A freshly started client and daemon come from the same binary; a running daemon can be older until it hands over to the new version ([daemon.md](architecture/daemon.md)). launchd or systemd just point at `hame daemon`.
 
 ## Where files live
 

@@ -35,14 +35,14 @@ enum Block {
 }
 
 struct ProviderRaw {
-    provider: ProviderId,     // which API produced it
+    api: ApiFormat,           // which API format produced it
+    provider: String,         // which provider (account) produced it (see providers.md)
     model: String,            // which model produced it
-    credential: CredentialId, // which account produced it (see credentials.md)
     payload: serde_json::Value, // exactly what the provider sent
 }
 ```
 
-- Every block can carry its **raw provider payload**, tagged with the provider, model and credential that produced it. The credential matters because some reasoning blocks only work in the account that created them ([credentials.md](credentials.md)). When replaying to the same provider and model, the adapter sends the raw payload unchanged. When replaying to a different one, the adapter decides: send it anyway (Anthropic drops blocks a model can't read, without charging) or strip it.
+- Every block can carry its **raw provider payload**, tagged with the API format, provider and model that produced it. A raw payload is only ever sent back to the same API format; the adapter for that format decides the rest. The provider matters because some reasoning blocks only work in the account that created them ([providers.md](providers.md)), so Anthropic thinking blocks go back only to the provider that produced them; other raw blocks can be sent to another model in the same format (Anthropic drops blocks a model can't read, without charging).
 - **Images and documents are references** to attachments stored outside the event log ([event-log.md](event-log.md#attachments)), never inline bytes. A request carries the bytes for the attachments it refers to, read by the daemon before the call, so `llm` never touches storage; the same hash always gives the same bytes, so requests stay byte-identical.
 - **Mid-conversation system messages** are first-class. Anthropic's newer models accept system messages inside the message list, which lets us add instructions without touching the cached prefix. Adapters for providers without this fall back to the closest equivalent.
 
@@ -87,24 +87,24 @@ trait Provider: Send + Sync {
 - **The caller drives the stream.** Each event is read and parsed from the HTTP response when the agent loop asks for it: no background task or channel between them. When the loop stops asking, reading stops; dropping the stream closes the connection and cancels the request.
 - The trait is object-safe, so the loop holds `Arc<dyn Provider>`.
 
-### Choosing a provider
+### Building a provider
 
-**Built:** `llm` owns which provider serves a model and how a provider is built.
+**Decided:** providers are named accounts the user adds ([providers.md](providers.md)); `llm` turns one into a working adapter.
 
-- The catalog records the provider for each known model.
-- One constructor builds a provider from its id, the credential id, the secret and the daemon's **shared HTTP client**. The daemon creates that client once, so connections to a provider's API are reused across turns and sessions instead of opened for every request.
-- The daemon asks for the provider for a model with a credential; it never names a specific provider.
+- **An API format per adapter.** Each provider type names the format it speaks (Anthropic Messages, OpenAI Responses, OpenAI Chat Completions, Gemini) and its official endpoint; a provider can override the endpoint.
+- **One builder, naming no provider.** `Providers` holds the daemon's **shared HTTP client**, created once so connections are reused across turns and sessions. Given a provider's definition (format, endpoint) and secret, it builds that format's adapter.
+- **A model picks its provider.** The daemon splits `provider/model`, looks up that provider, and asks the builder for it; nothing in the daemon or the builder is specific to one provider.
 
 ### Adapters
 
 Each adapter's module holds its API's own wire types (request body, stream events, error bodies) as typed serde structs and enums, and translates between them and the canonical types. Blocks the provider produced keep their raw JSON as received, since replay must send back exactly that, including block types the adapter doesn't model.
 
-| Adapter | Covers |
+| Format | Covers |
 |---|---|
-| `anthropic` | Anthropic Messages API, with an API key. Other login types come through provider plugins (D33). No official Rust SDK, so this is plain HTTP. Later: the same API through Bedrock, Vertex and other clouds as auth/endpoint variants. |
-| `openai` | OpenAI's current API (Responses), including its reasoning items |
-| `gemini` | Google Gemini |
-| `openai-compatible` | Chat Completions with a configurable base URL: OpenRouter, Ollama, LM Studio, vLLM, Groq, and most local or hosted open models |
+| Anthropic Messages | provider type `anthropic`. No official Rust SDK, so this is plain HTTP. Later: the same API through Bedrock, Vertex and other clouds as endpoint and sign-in variants. |
+| OpenAI Responses | provider type `openai`, including its reasoning items |
+| Gemini | provider type `google` |
+| OpenAI Chat Completions | provider types `deepseek`, `openrouter` and `openai-compatible` (any URL: Ollama, LM Studio, vLLM, Groq, and most local or hosted open models) |
 
 More providers and login types can be added by plugins, which reuse these wire formats or implement their own ([plugins.md](plugins.md)).
 
@@ -130,7 +130,7 @@ More providers and login types can be added by plugins, which reuse these wire f
 Things every provider needs, written once:
 
 - **Retries** with backoff, honoring the provider's retry-after hints; distinguish retryable errors (rate limit, overload, network) from permanent ones (bad request).
-- **Fallbacks:** a chain of models to try on overload or refusal, configurable per session or worker. Use provider-native fallbacks where the API offers them. Rate and quota limits are handled first by credential pools ([credentials.md](credentials.md)).
+- **Fallback:** the ordered list of models a session moves through on rate or quota limits, and back on reset ([providers.md](providers.md#fallback)).
 - **Usage and cost accounting** from each response's usage numbers, feeding the loop budgets in [messaging.md](messaging.md).
 - **Rate limiting** per provider key.
 - **Record and replay** of raw provider traffic for tests, so adapter tests don't call real APIs.
@@ -150,7 +150,7 @@ The session event log ([event-log.md](event-log.md)) and provider requirements l
 
 - The model catalog lists each model's levels and its default. For example, a current Claude model offers `low`, `medium`, `high`, `xhigh` and `max` (with different defaults per model, and some that can't turn reasoning off), while other providers have their own sets, and some models have none.
 - Clients show the levels of the selected model. A request carries one of those levels, and the adapter rejects one the model doesn't have.
-- **When the model changes** (a fallback, a pool switch to another provider, or a worker configured before its model was picked), the level maps to the nearest one the new model has, by its position in each model's ordered list. The session log records the mapping.
+- **When the model changes** (a fallback switch, or a worker configured before its model was picked), the level maps to the nearest one the new model has, by its position in each model's ordered list. The session log records the mapping.
 
 ## Compaction
 
@@ -162,10 +162,10 @@ The session event log ([event-log.md](event-log.md)) and provider requirements l
 
 ## Model catalog
 
-- A built-in catalog of known models: provider, context window, max output, capabilities (tools, images, reasoning, caching, compaction), reasoning levels and default, and pricing for cost accounting.
+- A built-in catalog of known models, by provider type and the provider's own model id: context window, max output, capabilities (tools, images, reasoning, caching, compaction), reasoning levels and default, and pricing for cost accounting.
 - User overrides and additions in config, for local models and new releases.
 - Live discovery where the provider offers it. Anthropic's Models API, for example, reports context window and capabilities per model.
 
-## Credentials
+## Providers
 
-API keys and OAuth logins live only in daemons, sync between your nodes when allowed, and can be pooled for automatic failover. See [credentials.md](credentials.md).
+A provider is one account (an API key, a login or a local server), added once and named; models are `provider/model`, and an optional fallback list orders them. See [providers.md](providers.md).

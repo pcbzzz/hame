@@ -35,7 +35,7 @@ daemon (always ours)                            provider (built-in or plugin)
 agent loop: build context from event log  ──►   Request (canonical)
                                                   │ translate, authenticate, send
 tool execution, permissions, retries,      ◄──   stream of canonical Events
-pools, event log, budgets, compaction             (text, reasoning, tool calls,
+fallback, event log, budgets, compaction             (text, reasoning, tool calls,
                                                    usage, stop reason, raw blocks)
 ```
 
@@ -80,7 +80,7 @@ At every level, a provider plugin also:
 
 - declares its models for the catalog: context window, reasoning levels, capabilities, pricing
 - hands back raw provider payloads, so the event log can rebuild requests byte-for-byte
-- stores credentials only through the `credential` host API, so they sync and pool like built-in ones ([credentials.md](credentials.md))
+- stores secrets only through the `credential` host API, so its providers sync and fall back like built-in ones ([providers.md](providers.md))
 
 ### Not a provider: agent backends
 
@@ -95,7 +95,7 @@ Something that runs its own agent loop and tools (for example Claude Code driven
 ## Open
 
 - Where plugins come from (a registry, git URLs, local folders), and whether they're signed.
-- Whether plugins sync across your nodes the way credentials do.
+- Whether plugins sync across your nodes the way providers do.
 - Versioning of the plugin API.
 - The hook points and their exact semantics.
 - Whether agent backends are worth designing, and when.

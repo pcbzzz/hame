@@ -24,11 +24,9 @@ The settings that exist so far (more are added as features land):
 
 ```toml
 [model]
-default = "claude-opus-5-5"   # built-in default if nothing sets it
+default = "anthropic/claude-opus-5-5"   # provider/model; else your provider's default model
 reasoning = "high"            # optional; else the model's own default
-
-[credentials]
-anthropic = "anthropic-3fa2c1"   # optional; else the provider's default credential
+fallback = ["anthropic/claude-opus-5-5", "deepseek/deepseek-v4"]   # optional; see providers.md
 
 [permissions]
 mode = "ask"                  # global config only may loosen; see below
@@ -45,7 +43,7 @@ path = "~/Projects"
 
 ### How levels combine
 
-- **Single values** (model, reasoning, credential, mode): the most specific level wins, in the order global, workspace, project, personal project file, session.
+- **Single values** (model, reasoning, fallback list, mode): the most specific level wins, in the order global, workspace, project, personal project file, session.
 - **Lists** (allow, ask, deny rules) **add up across levels**: a rule from any level applies, and deny always wins.
 - **Instructions** are joined in level order.
 - **Every value keeps its source**, so a client can show where a setting came from.
@@ -57,7 +55,7 @@ path = "~/Projects"
 - **your global config**, a file only you control;
 - **approvals you make in a client**: the "always allow" choice on a permission prompt, scoped to this session, this project or this workspace. These grants are stored in the daemon's database, keyed by project or workspace, never written into a file inside a repo.
 
-Workspace and project files (personal ones included) can make things stricter (deny and ask rules, a stricter mode) and set everything that isn't a permission: model, reasoning, credential choice, instructions. A `git pull` can tighten a project's permissions but never loosen them. The workspace list is global-only too.
+Workspace and project files (personal ones included) can make things stricter (deny and ask rules, a stricter mode) and set everything that isn't a permission: model, reasoning, fallback, instructions. They choose only among providers you added; providers are never defined in config. A `git pull` can tighten a project's permissions but never loosen them. The workspace list is global-only too.
 
 ## Trust
 
@@ -85,10 +83,10 @@ Registering a workspace (editing `[[workspace]]` in your global config) trusts t
 
 ## Other rules
 
-- **No secrets in config files.** Credentials live in the OS keychain or a private file, and config refers to them by id ([credentials.md](credentials.md)).
+- **No secrets in config files.** Providers and their secrets live in the daemon, and config refers to providers by name ([providers.md](providers.md)).
 - **Clients change settings through the daemon**, which writes the file. Editing files by hand works too.
 
 ## Open
 
 - The full list of settings at each level.
-- Whether the global config syncs between your nodes (phase 5), the way credentials can.
+- Whether the global config syncs between your nodes (phase 5), the way providers can.

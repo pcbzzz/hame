@@ -24,7 +24,7 @@ One machine, one user, terminal only.
 - Control protocol over the Unix socket
 - Sessions as event logs in SQLite; subscribe with cursors
 - Agent loop through the `llm` crate, with the Anthropic adapter
-- Anthropic credentials: API key
+- Providers: `anthropic` with an API key; models named `provider/model`
 - Agent loop: parallel tool calls, queue and steer, interrupting, stop reasons ([agent-loop.md](architecture/agent-loop.md))
 - Phase 1 tools: Bash, Read, Write, Edit, Glob, Grep, task list, ask user, and ToolSearch for loading deferred tools on demand ([tools.md](architecture/tools.md))
 - Permissions: built-in protections, rules, and the ask, accept-edits, read-only and allow-all modes (auto mode right after, once the reviewer is designed)
@@ -37,7 +37,7 @@ Done when: you can open two terminals on the same session, chat with an agent th
 - Adapters: OpenAI, OpenAI-compatible (local models), Gemini
 - Model catalog and per-session model choice
 - Retries, fallbacks, usage and cost accounting
-- Credential pools in general: any number of credentials, across providers (single node)
+- More provider types, and fallback across providers and models (single node)
 - MCP servers
 - In-place upgrades: handover between daemon versions
 - Plugin system (Luau): provider and login plugins, hooks, commands ([plugins.md](architecture/plugins.md))
@@ -48,7 +48,7 @@ Done when: you can open two terminals on the same session, chat with an agent th
 - iroh endpoint on the daemon; control protocol over iroh
 - The TUI connects to a daemon on another machine
 - Revocation (local only until phase 5 adds gossip)
-- Credential sync to nodes allowed at pairing, OAuth refresh leases
+- Provider sync to nodes allowed at pairing, OAuth refresh leases
 
 ## Phase 4: Apple app
 

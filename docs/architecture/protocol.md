@@ -6,7 +6,7 @@
 
 | Service | Between | Methods |
 |---|---|---|
-| Control | client ↔ daemon | sessions, input, prompts, config, credentials, daemon management |
+| Control | client ↔ daemon | sessions, input, prompts, config, providers, daemon management |
 | Supervisor | daemon ↔ process supervisor | start, list, signal and forget commands; watch for exits ([daemon.md](daemon.md)) |
 | Peer | daemon ↔ daemon | envelopes: session messages, redirects, receipts ([networking.md](networking.md)) |
 
@@ -123,7 +123,7 @@ Who's connecting:
 | Live output | deltas and a partial-response snapshot on the session subscription, without sequence numbers ([agent-loop.md](agent-loop.md)) |
 | Prompts | answer a permission prompt (`permission.answer`; the first answer wins), answer a question |
 | Daemon | status, shutdown, upgrade |
-| Credentials | add or list API keys (local clients only) |
+| Providers | add, list or remove providers (local clients only) |
 
 The list grows as features land.
 
