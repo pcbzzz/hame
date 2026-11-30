@@ -6,18 +6,36 @@ mod error;
 mod request;
 mod stream;
 
-use futures_util::FutureExt;
+use bytes::Bytes;
 use futures_util::future::BoxFuture;
+use futures_util::{FutureExt, StreamExt};
 use hame_proto::control::provider::{ModelInfo, ProviderInfo, Secret};
 use reqwest::header::{HeaderMap, HeaderValue};
 
 use crate::provider::{ErrorKind, EventStream, LlmError, Provider};
 use crate::sse::events;
-use crate::types::Request;
+use crate::types::{Completion, Event, Request};
 use api::{ModelList, ResponsesRequest};
 use stream::Assembler;
 
 pub const DEFAULT_BASE_URL: &str = "https://api.openai.com";
+
+/// Assembles a complete stream body (e.g. a recording) into its finished response, the
+/// same way the live adapter does. Blocks are tagged with `model` and `provider`.
+pub async fn assemble(body: &[u8], model: &str, provider: &str) -> Result<Completion, LlmError> {
+    let chunk = Bytes::copy_from_slice(body);
+    let mut events = events(
+        futures_util::stream::iter([Ok::<_, std::io::Error>(chunk)]),
+        Assembler::new(model, provider),
+    );
+
+    while let Some(event) = events.next().await {
+        if let Event::Done(completion) = event? {
+            return Ok(completion);
+        }
+    }
+    unreachable!("the event stream ends with Done or an error")
+}
 
 /// One provider's access to the Responses API, over the daemon's shared HTTP client.
 #[derive(Debug)]
