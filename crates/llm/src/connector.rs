@@ -7,6 +7,7 @@ use hame_proto::control::provider::{ProviderInfo, Secret};
 use hame_proto::conversation::ApiFormat;
 
 use crate::anthropic::Anthropic;
+use crate::openai::OpenAi;
 use crate::provider::{ErrorKind, LlmError, Provider};
 
 /// Builds adapters over one shared HTTP client, so connections to a provider's API are
@@ -43,6 +44,9 @@ impl Connector {
                 provider,
                 secret,
             )?)),
+            ApiFormat::OpenAiResponses => {
+                Ok(Arc::new(OpenAi::new(self.http.clone(), provider, secret)?))
+            }
         }
     }
 }

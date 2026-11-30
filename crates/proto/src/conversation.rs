@@ -14,6 +14,7 @@ use serde_json::Value;
 #[serde(rename_all = "snake_case")]
 pub enum ApiFormat {
     AnthropicMessages,
+    OpenAiResponses,
 }
 
 /// A provider's own JSON for a block, with where it came from. It's only ever sent back in
@@ -178,8 +179,12 @@ pub enum StopReason {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Tokens one response used. The three input counts don't overlap: their sum is the whole
+/// input, whatever the provider's own way of counting.
 pub struct Usage {
+    /// Input neither read from nor written to the prompt cache.
     pub input_tokens: u64,
+    /// Output, reasoning included.
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,

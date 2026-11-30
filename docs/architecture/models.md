@@ -125,6 +125,16 @@ More providers and login types can be added by plugins, which reuse these wire f
 - **Replay is checked against the real API:** recording `thinking_tool` also records its next turn, built by the adapter from the recorded reply plus a tool result. The API accepted it, signed thinking block included, and a test checks the adapter still builds exactly that request (`followup.request.json`). Recordings also cover parallel tool calls and citations.
 - **Citations** (e.g. from web search) arrive as `citations_delta` events and are assembled into the text block, so it replays exactly.
 
+### The OpenAI adapter (built)
+
+- **Responses API, stateless:** `store: false`, so nothing is kept on OpenAI's side and each request carries the whole history. The system prompt goes in `instructions`; mid-conversation system messages become `developer` messages.
+- **Reasoning** uses `reasoning.effort` (left out when no level is chosen) with `summary: "auto"`, so clients can show summaries.
+- **Each output item is one block,** built from the finished item in `response.output_item.done` (reasoning's `encrypted_content` is only complete there) and kept raw: a message becomes text, a function call a tool call, reasoning becomes reasoning. Tool results go back as `function_call_output` items, in place.
+- **Replay:** OpenAI's own items go back unchanged; reasoning only to the provider that produced it. Another format's text and tool calls are rewritten into OpenAI's shapes, and its reasoning is left out; the Anthropic adapter does the same in the other direction.
+- **Usage** is converted to hame's terms, where input counts don't overlap: OpenAI's `input_tokens` includes the cached ones.
+- **Errors:** quota and spending limits (`insufficient_quota` and similar) aren't retried; rate limits and overloads are, honoring `retry-after`. A model list (`GET /v1/models`) gives ids only, so limits stay unknown and max output falls back to a default.
+- **Tests** build stream bodies from the event shapes in OpenAI's API reference and its SDK's generated types; no recording exists yet, and no request has been checked against the live API.
+
 ### Middleware above the adapters
 
 Things every provider needs, written once:

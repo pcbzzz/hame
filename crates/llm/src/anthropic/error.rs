@@ -1,10 +1,9 @@
 //! Mapping Anthropic API errors to [`ErrorKind`]s.
 
-use std::time::Duration;
-
 use reqwest::header::HeaderMap;
 
 use super::api::{ErrorBody, ErrorResponse};
+use crate::http::{retry_after, truncate};
 use crate::provider::{ErrorKind, LlmError};
 
 impl ErrorBody {
@@ -75,27 +74,11 @@ impl From<ErrorBody> for LlmError {
     }
 }
 
-/// `retry-after` in seconds. (Anthropic sends whole seconds; HTTP dates aren't used.)
-fn retry_after(headers: &HeaderMap) -> Option<Duration> {
-    let value = headers.get("retry-after")?.to_str().ok()?.trim();
-    value
-        .parse::<f64>()
-        .ok()
-        .filter(|s| s.is_finite() && *s >= 0.0)
-        .map(Duration::from_secs_f64)
-}
-
-fn truncate(s: &str, max: usize) -> &str {
-    match s.char_indices().nth(max) {
-        Some((i, _)) => &s[..i],
-        None => s,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use reqwest::header::HeaderValue;
+    use std::time::Duration;
 
     fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
         let mut map = HeaderMap::new();

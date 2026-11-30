@@ -225,4 +225,55 @@ mod tests {
 
         assert_eq!(error.kind, ErrorKind::InvalidRequest);
     }
+
+    /// A conversation can move from OpenAI to Anthropic: text and tool calls carry over in
+    /// Anthropic's shape, and OpenAI's reasoning, meaningless to Anthropic, is left out.
+    #[test]
+    fn an_openai_reply_is_rewritten_and_its_reasoning_left_out() {
+        let raw = |json: serde_json::Value| hame_proto::conversation::Raw {
+            api: ApiFormat::OpenAiResponses,
+            provider: "openai".into(),
+            model: "gpt-6.2-astra".into(),
+            json,
+        };
+        let request = Request {
+            model: "claude-opus-5-5".into(),
+            system: None,
+            messages: vec![Message {
+                role: Role::Assistant,
+                content: vec![
+                    Block::Reasoning {
+                        summary: None,
+                        raw: raw(json!({"type": "reasoning", "encrypted_content": "x"})),
+                    },
+                    Block::Text {
+                        text: "Checking.".into(),
+                        raw: Some(raw(json!({"type": "message"}))),
+                    },
+                    Block::ToolUse {
+                        id: "call_1".into(),
+                        name: "get_weather".into(),
+                        input: json!({"city": "Oslo"}),
+                        complete: true,
+                        raw: Some(raw(json!({"type": "function_call"}))),
+                    },
+                ],
+            }],
+            tools: vec![],
+            reasoning: None,
+            max_tokens: 1000,
+            attachments: Default::default(),
+        };
+
+        let body =
+            serde_json::to_value(MessagesRequest::new(&request, "anthropic").unwrap()).unwrap();
+
+        assert_eq!(
+            body["messages"][0]["content"],
+            json!([
+                {"type": "text", "text": "Checking."},
+                {"type": "tool_use", "id": "call_1", "name": "get_weather", "input": {"city": "Oslo"}},
+            ])
+        );
+    }
 }

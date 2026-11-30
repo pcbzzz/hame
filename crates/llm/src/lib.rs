@@ -6,9 +6,12 @@
 //! docs/architecture/models.md.
 
 pub mod anthropic;
+pub mod openai;
 
 mod connector;
+mod http;
 mod provider;
+mod sse;
 mod types;
 
 pub use connector::Connector;

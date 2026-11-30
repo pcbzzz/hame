@@ -5,17 +5,14 @@ mod error;
 mod request;
 mod stream;
 
-use std::collections::VecDeque;
-use std::fmt::Display;
-
 use bytes::Bytes;
-use eventsource_stream::Eventsource;
 use futures_util::future::BoxFuture;
-use futures_util::{FutureExt, Stream, StreamExt};
+use futures_util::{FutureExt, StreamExt};
 use hame_proto::control::provider::{ModelInfo, ProviderInfo, Secret};
 use reqwest::header::{HeaderMap, HeaderValue};
 
 use crate::provider::{ErrorKind, EventStream, LlmError, Provider};
+use crate::sse::events;
 use crate::types::{Completion, Event, Request};
 use api::{MessagesRequest, Model, ModelsPage};
 use stream::Assembler;
@@ -199,60 +196,6 @@ impl Provider for Anthropic {
     fn models(&self) -> BoxFuture<'_, Result<Vec<ModelInfo>, LlmError>> {
         self.list_models().boxed()
     }
-}
-
-/// Reads a response body as server-sent events and turns them into canonical events, as
-/// the stream is polled. Ends after the message finishes, or with the first error; a body
-/// that ends before the message finished is a network error.
-fn events<S, E>(body: S, assembler: Assembler) -> EventStream
-where
-    S: Stream<Item = Result<Bytes, E>> + Send + 'static,
-    E: Display + Send + 'static,
-{
-    struct Reading<R> {
-        sse: R,
-        assembler: Assembler,
-        pending: VecDeque<Event>,
-        finished: bool,
-    }
-
-    let reading = Reading {
-        sse: body.eventsource().boxed(),
-        assembler,
-        pending: VecDeque::new(),
-        finished: false,
-    };
-
-    futures_util::stream::unfold(reading, |mut reading| async move {
-        loop {
-            if let Some(event) = reading.pending.pop_front() {
-                return Some((Ok(event), reading));
-            }
-            if reading.finished {
-                return None;
-            }
-
-            let failure = match reading.sse.next().await {
-                Some(Ok(sse)) => match reading.assembler.handle(&sse.data) {
-                    Ok(events) => {
-                        reading.pending.extend(events);
-                        reading.finished = reading.assembler.is_done();
-                        continue;
-                    }
-                    Err(e) => e,
-                },
-                Some(Err(e)) => LlmError::network(e),
-                None => LlmError::new(
-                    ErrorKind::Network,
-                    "stream ended before the message finished",
-                ),
-            };
-            reading.finished = true;
-
-            return Some((Err(failure), reading));
-        }
-    })
-    .boxed()
 }
 
 impl Model {

@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 
 use super::api::{Delta, MessageDelta, MessageStart, StreamEvent, UsageBody};
 use crate::provider::LlmError;
+use crate::sse::StreamAssembler;
 use hame_proto::conversation::{ApiFormat, Block, Message, Raw, Role, StopReason, Usage};
 
 use crate::types::{BlockKind, Completion, Event};
@@ -61,33 +62,6 @@ impl Assembler {
             usage: Usage::default(),
             stop: None,
             done: false,
-        }
-    }
-
-    pub(crate) fn is_done(&self) -> bool {
-        self.done
-    }
-
-    /// Handles one server-sent event's data, returning the canonical events it produces.
-    pub(crate) fn handle(&mut self, data: &str) -> Result<Vec<Event>, LlmError> {
-        let event: StreamEvent = serde_json::from_str(data)
-            .map_err(|e| LlmError::protocol(format!("invalid stream event: {e}")))?;
-        match event {
-            StreamEvent::MessageStart { message } => Ok(self.message_start(message)),
-            StreamEvent::ContentBlockStart {
-                index,
-                content_block,
-            } => Ok(self.block_start(index, content_block)),
-            StreamEvent::ContentBlockDelta { index, delta } => self.block_delta(index, delta),
-            StreamEvent::ContentBlockStop { index } => self.block_stop(index),
-            StreamEvent::MessageDelta { delta, usage } => Ok(self.message_delta(delta, usage)),
-            StreamEvent::MessageStop => self.message_stop(),
-            StreamEvent::Ping => Ok(Vec::new()),
-            StreamEvent::Error { error } => Err(error.into()),
-            StreamEvent::Unknown => {
-                tracing::debug!("ignoring an unknown stream event");
-                Ok(Vec::new())
-            }
         }
     }
 
@@ -368,6 +342,35 @@ impl Assembler {
             model: self.model.clone(),
             json: Value::Object(json),
         }
+    }
+}
+
+impl StreamAssembler for Assembler {
+    /// Handles one server-sent event's data, returning the canonical events it produces.
+    fn handle(&mut self, data: &str) -> Result<Vec<Event>, LlmError> {
+        let event: StreamEvent = serde_json::from_str(data)
+            .map_err(|e| LlmError::protocol(format!("invalid stream event: {e}")))?;
+        match event {
+            StreamEvent::MessageStart { message } => Ok(self.message_start(message)),
+            StreamEvent::ContentBlockStart {
+                index,
+                content_block,
+            } => Ok(self.block_start(index, content_block)),
+            StreamEvent::ContentBlockDelta { index, delta } => self.block_delta(index, delta),
+            StreamEvent::ContentBlockStop { index } => self.block_stop(index),
+            StreamEvent::MessageDelta { delta, usage } => Ok(self.message_delta(delta, usage)),
+            StreamEvent::MessageStop => self.message_stop(),
+            StreamEvent::Ping => Ok(Vec::new()),
+            StreamEvent::Error { error } => Err(error.into()),
+            StreamEvent::Unknown => {
+                tracing::debug!("ignoring an unknown stream event");
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    fn is_done(&self) -> bool {
+        self.done
     }
 }
 

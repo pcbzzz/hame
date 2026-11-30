@@ -1,0 +1,161 @@
+//! The OpenAI adapter over HTTP, against a local fake server. Stream bodies are built from
+//! the event shapes in OpenAI's API reference; no recording exists yet.
+
+mod support;
+
+use std::sync::Arc;
+
+use futures_util::StreamExt;
+use hame_llm::{Connector, ErrorKind, Event, LlmError, Provider, Request};
+use hame_proto::control::provider::{ProviderInfo, ProviderType, Secret};
+use hame_proto::conversation::{Block, Message, StopReason};
+use serde_json::{Value, json};
+use support::{FakeServer, Reply};
+
+fn connect(server: &FakeServer) -> Arc<dyn Provider> {
+    let provider = ProviderInfo {
+        name: "openai".into(),
+        provider_type: ProviderType::OpenAi,
+        url: Some(server.base_url.clone()),
+        hint: None,
+        added_at: 0,
+    };
+
+    Connector::new()
+        .unwrap()
+        .connect(&provider, Some(&Secret::new("sk-test")))
+        .unwrap()
+}
+
+fn request() -> Request {
+    Request {
+        model: "gpt-6.2-astra".into(),
+        system: Some("Be brief.".into()),
+        messages: vec![Message::user_text("hi")],
+        tools: vec![],
+        reasoning: Some("high".into()),
+        max_tokens: 8000,
+        attachments: Default::default(),
+    }
+}
+
+/// An SSE body carrying `events`, each as its own `event:`/`data:` pair.
+fn sse(events: &[Value]) -> Vec<u8> {
+    events
+        .iter()
+        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+        .collect::<String>()
+        .into_bytes()
+}
+
+/// The request path, key, stateless flags and a streamed reply, end to end.
+#[tokio::test]
+async fn a_streamed_reply_arrives_from_a_stateless_request() {
+    let message = json!({"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
+                         "content": [{"type": "output_text", "text": "Hello", "annotations": []}]});
+    let body = sse(&[
+        json!({"type": "response.created", "sequence_number": 0,
+               "response": {"id": "resp_1", "model": "gpt-6.2-astra", "status": "in_progress"}}),
+        json!({"type": "response.output_item.added", "output_index": 0, "sequence_number": 1,
+               "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}}),
+        json!({"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0,
+               "content_index": 0, "delta": "Hello", "logprobs": [], "sequence_number": 2}),
+        json!({"type": "response.output_item.done", "output_index": 0, "sequence_number": 3, "item": message}),
+        json!({"type": "response.completed", "sequence_number": 4,
+               "response": {"id": "resp_1", "status": "completed",
+                            "usage": {"input_tokens": 12, "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+                                      "output_tokens": 3, "output_tokens_details": {"reasoning_tokens": 0},
+                                      "total_tokens": 15}}}),
+    ]);
+    let server = FakeServer::start(Reply::Sse { body, chunk: 7 }).await;
+
+    let mut stream = connect(&server).stream(&request()).await.unwrap();
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        events.push(event.unwrap());
+    }
+
+    let captured = &server.requests()[0];
+    assert_eq!(captured.path, "/v1/responses");
+    assert_eq!(captured.headers["authorization"], "Bearer sk-test");
+    let sent: Value = serde_json::from_str(&captured.body).unwrap();
+    assert_eq!(
+        sent["store"], false,
+        "history is sent each time, never stored"
+    );
+    assert_eq!(sent["stream"], true);
+    assert_eq!(sent["instructions"], "Be brief.");
+    assert_eq!(
+        sent["reasoning"],
+        json!({"effort": "high", "summary": "auto"})
+    );
+    assert_eq!(sent["max_output_tokens"], 8000);
+    match events.last() {
+        Some(Event::Done(done)) => {
+            assert_eq!(done.stop, StopReason::EndTurn);
+            assert!(
+                matches!(&done.message.content[..], [Block::Text { text, .. }] if text == "Hello")
+            );
+        }
+        other => panic!("expected Done, got {other:?}"),
+    }
+}
+
+async fn http_error(code: u16, body: Value) -> LlmError {
+    let server = FakeServer::start(Reply::Status {
+        code,
+        headers: vec![("retry-after", "3".into())],
+        body: body.to_string(),
+    })
+    .await;
+
+    match connect(&server).stream(&request()).await {
+        Ok(_) => panic!("expected an HTTP error"),
+        Err(error) => error,
+    }
+}
+
+/// Quota errors are 429s like rate limits, but waiting won't fix them.
+#[tokio::test]
+async fn quota_errors_are_not_retried_but_rate_limits_are() {
+    let quota = http_error(
+        429,
+        json!({"error": {"message": "out of credits", "type": "insufficient_quota",
+                                                 "param": null, "code": "insufficient_quota"}}),
+    )
+    .await;
+    let limited = http_error(
+        429,
+        json!({"error": {"message": "slow down", "type": "rate_limit_error",
+                                                   "param": null, "code": "rate_limit_exceeded"}}),
+    )
+    .await;
+
+    assert_eq!(quota.kind, ErrorKind::SpendCap);
+    assert!(!quota.retryable());
+    assert_eq!(limited.kind, ErrorKind::RateLimited);
+    assert_eq!(limited.retry_after, Some(std::time::Duration::from_secs(3)));
+}
+
+#[tokio::test]
+async fn the_model_list_gives_ids_without_limits() {
+    let server = FakeServer::start(Reply::Status {
+        code: 200,
+        headers: vec![],
+        body: json!({"object": "list", "data": [
+            {"id": "gpt-6.2-astra", "object": "model", "created": 1764000000, "owned_by": "openai"},
+        ]})
+        .to_string(),
+    })
+    .await;
+
+    let models = connect(&server).models().await.unwrap();
+
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].id, "gpt-6.2-astra");
+    assert_eq!(models[0].max_output_tokens, None);
+    assert_eq!(
+        server.requests()[0].headers["authorization"],
+        "Bearer sk-test"
+    );
+}

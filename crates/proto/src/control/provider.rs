@@ -44,15 +44,18 @@ impl fmt::Debug for Secret {
 #[serde(rename_all = "kebab-case")]
 pub enum ProviderType {
     Anthropic,
+    #[serde(rename = "openai")]
+    OpenAi,
 }
 
 impl ProviderType {
-    pub const ALL: &[ProviderType] = &[ProviderType::Anthropic];
+    pub const ALL: &[ProviderType] = &[ProviderType::Anthropic, ProviderType::OpenAi];
 
     /// The type as written in commands and shown in lists (`anthropic`).
     pub fn as_str(self) -> &'static str {
         match self {
             ProviderType::Anthropic => "anthropic",
+            ProviderType::OpenAi => "openai",
         }
     }
 
@@ -64,6 +67,7 @@ impl ProviderType {
     pub fn display_name(self) -> &'static str {
         match self {
             ProviderType::Anthropic => "Anthropic",
+            ProviderType::OpenAi => "OpenAI",
         }
     }
 
@@ -72,6 +76,8 @@ impl ProviderType {
     pub fn default_model(self) -> &'static str {
         match self {
             ProviderType::Anthropic => "claude-opus-5-5",
+            // OpenAI's reasoning guide recommends starting with it.
+            ProviderType::OpenAi => "gpt-6.2-astra",
         }
     }
 
@@ -79,6 +85,7 @@ impl ProviderType {
     pub fn api(self) -> ApiFormat {
         match self {
             ProviderType::Anthropic => ApiFormat::AnthropicMessages,
+            ProviderType::OpenAi => ApiFormat::OpenAiResponses,
         }
     }
 }
