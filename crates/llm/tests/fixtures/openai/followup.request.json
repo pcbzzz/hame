@@ -10,21 +10,28 @@
       "content": [
         {
           "type": "input_text",
-          "text": "I'm choosing between Paris and Oslo for a trip this week and want the warmer one. Think about which is likely warmer, then check that city with the tool."
+          "text": "I'm planning a trip this week and want somewhere warm but not hot. The candidates are Reykjavik, Lisbon, Cairo and Oslo. Reason about which one best fits, given typical late-November weather, then check only that city with the tool."
         }
       ]
     },
     {
+      "type": "reasoning",
+      "id": "rs_0dbfbd12ac6f5a8e016b0d2932a60487d2bc944ba3d9af3e0a",
+      "summary": [],
+      "content": [],
+      "encrypted_content": "gAAAAABrDSk1sr0o1dNrC-5xQFE3At0efFlu5x3jushlglBPZ3_ICXTchJyVnqCdUqAF6fayYI7fecd7XUkzi6pS-9iJGyjcD3iqT-FTxqKw3TJM1NvNQ8wr80FNwggVZtNpme1hU0pumEWIdcWsRjRy-HHXELhkHxWhgXWIsg0xBkUh6xgT5blMmSxQ24OnhMaGnyzeOPSOek1t4YoiPfuapQmT6KPv9aJb1hfFvaoTym1wVQjq8zXuKQi0gcaeR5CoaEGX_ovD6UhvLjEeuoSXyr4CCkHZwvd4NbBi18jL5QQCj6Xa1vR8-YGZR3eqxBJb_T3V4fNkUtJRl4Cp0LsaVpWckmbP8HDjV5R-moGo1hl1InRsym-Q5V-ZE8yDNde6b0NpPwTMSyLdPmEuot1WWgGy8gcbhZxocrywxyZr4OySkxVEqxkSOuJ0SoySpJ3kds3hSmsI1F3Vt-zUxRsfwGy4VG1pbendi_P9hVfkjgLB0Zz5n_ZSJ1dgfxYg2j12OXH7FO1LxdUG3bc0vq28vo3jl_i22GJdk8-9sZGGlCqvzfi15oXTTJEKDnVpkfiddF8guEnWpCCYodCFzBiIabdknCHylSG98JsAQauKYAh2l0sGYt-VWOR_tSz5rKg0Mm8FrZ9s-5232BZmAXoWHk_jUarS-hJV7AatpqE0wmnYQYHtDnpRw-Gqlps37awFDlpxWPTzcyexeEY9IBpQckOY0tvi5jJqFd6SSGi2wQnxISuV7jEeaDbHhyUfwZKJnGJjKRZ7aGldsA8GfF6hy696N98m_a0jzAA6_4Dvpcz6-4w5hA565FwmKjLI38WPECrHIvX4aSOWE0GIpeNRSytoNfFT2eQx7BZ9paMk9hR_ewr6AGHUqRX4a0m0TIIpVn_4n-5qJZePwSbmWsOqsAcDSeWF-FI4lp9L3kR7n5pJ988AZKMQynBzUFQZbFqsOSB4vY41sA-TBvfgV0ok9j8e6VsWsBX7lUyoYiFFSR2jqO6wq_DpdL2cAxwTbNDdWwBUzdrTnX0nUVYtGWPyzBaTB7kCmHXgeIbA-z3IsrYdDUrp6iYTov4CuPjrvlRKBCfSPw43dbh2X07DUU55dAXL8RrOHJY4gn5sH231CuXQz0LfMv55oHsvLqYesDUxQmonfKbVlWg2vSpwbIrnVWnmrf9jWF7Bu1piDw43-e3TCm6IhJRvs9ktQ4cl_fp-BOsotMQagBCs5fK4-EX0E-Iq9Y1-zRzLq1W5fNAqmbJi1IIyyJ_JYCLrsWpSlfTU2F15Z01_3HKwIxVCKXvFOKCnxV4kz7V4gpTLsk07mLTxEk2SKi5xYp7T2JRdHhBRoqsMRQShNOIp71No5CnZChHUy65EHSvQgYLWSbBjebe8Bnsgwf3iotvjUaqmnagQqXILQ6pl4O8FdDJTjEVZtu47HEXSSX84BJo-43w3aehkvUnIO32WzOwmNV92Vu_3plyPN7FkXzrk9GuJkE4PXJxGaX8JX0OhGBZMjlU8O7mvgNab2yrLdihnBMGb8feGRQNPXlETXZr42NukUgLWxVB6u-k9jWCCdY3fyjDmwkzUkObqpppzXVg-b4CKgmPcihWb4lAn5KYApaBX3nN2yS3A-iTC1SdX1-ydMDkAwTLyFA1WXmqUAun6Vv64PCAHDxf1xXsVueXxrvRPulxpfoaVJXA-iaFOhVawmY08Q3NMvXBShG_VTucs_VI0yFzVLvp4EyHpx8KL7dtiPPl03nxBRjVuAo2ihqNTivs1jtIItkRePr4waOzu8RMh8nCWujBA50cgPWMSdQ8_VmqFs9vVT2TceVIGjkq4dVW17Drwz2tKg9BfkFkDBvCY_v9_WpWDcoek-q63-MIjObzQPooYJNLEGlxJZljiXkBAG2NNmvjz9rr1v05ZaYI6WaOtOo-iMRk4ehBj4Nnj6k4eR-FijQCnqzjPqvdvaXmndp9RxoBLZErWdH6jHGYtv0Hg3BrJuWXftNGp3uBbd9BRdLBC3Zb16EYVoZoM4PM9G8QSMjfd5JYXGrkGqatC78ImnDcRYDh09P0Nk7d9fK6NVmDd0zm9eNWulhN33y4Ma5Aj8i5ybw2bpis4ID0P4_nza_uhcSJz3FyTlSx45dtsE7PqFXQhjBGYmkFIZI4Q3rx82sFPxMmn-u4CMFTWGLZvcstl2LALgpeTdXP45ChdpOkCKW3-vUzGzpCO2u3COW52DhdoZfCB1E2sBptYJahmFYC3Y3VXSRzQ3waVmpu2ODjgkhwbbMvgUjocwrdYOrZwNVs063UaMCJjSzeCzF98AB-JQaQ9Dz-X9HO8ic9o3KXrMjt-kVq-hX2gc8paM4dtw-XB2gXjhHqG_Vy0AQ_IJO0Zm1boGB_f2CU6yr4zQq1AErpNukeciU1WyNmEtdSH3ZtaUpz118mWcmDPO7bBOVT_q3aJvQ25amsqwSMgdbSlZAy1hu1008Gq_n4qrb4oyMcSXtQ552qZ4VI83B0qHus-MyuBgmO3YdCIkkRgi6mdbLjO8axYZr-dRwQr6qh2WKK_hC-VfWHVgKgCjhBGIMowhEUIQj39-e-gwOZG7rOkiUF9Jf36Ruez0_NoLfhFGjSKjq2tCcP72FqCBrunNfrmiFqkgK51ANUrykn3gC4oyWEXV4m_u5orBJvFWfPHEgecvO5D6uJoUX2VajMSFaEVILnpMC1N_Ndzz0mmAH4dYph3qNOo0R5YI5uxHj4tUk5KhkFSsRH9HgZ73E2U0LgDayQ-hdfkaUFotW0-SimvgDJTlDolZ9iDlU56mELwJ6joEmC8z-AD4ni8RQ9nKAAC4SskX53DUNGexRCjjG95fUVccTlnugwVNk7P_8GCCHXJe4-AG5JLFi2UBPVFxBMZ2UAISlS_tlZwrKC57-H5q2VAk4mTA5fJUbP0F2Ic6mNG785Ak0aliiEdk_r0XnQ8y4zO0O6ftUhWosU5lgXrw3B6cEzJiTeHcGsGBw8NYSZrcsvvrb3hCRUnJOTTWeGLIhCitBuFlgNIvh7LqR8aCGQRKBcXa4pOE6SlJok47ErdGWz3RnbzW8WBjar1BoSiFR6XYSafSRNsEjBAW1ehi49HZatxxWXM6JSzDEYz3uLSpHhfGBQp79qsuCpJxLduYSm9PgoYPkyO7bj1Ovn2wuVU0lqVsj8hOcMeiNm63dKVi88DG61re1al8NDMoMrF80-ZujveQhY74pEZktwasME6_7WgF88p9_E0sjxx8TJTkr6FH5qkVNeblgMq7p9ddL689dETebwkeFAiIcjxFzv_8yZZQmtS0F_Y5qX-ObqeeLrXjO2PnSYfQ89GDCVCg4P1a2nrAajX3aSYxBNU2cYri87FEbmaAqjwmtxISEaoMQ5OrWmr1ft7fpiGaF6eLSSs9ZLfTc3Osj4lCRkU2vvC-Q0L31dH4zsdRwLZWTAi0Xw8vHegAN_zs3pUIvLiaSFoxG8Y3SgbPw8hBjDiZIIY0Xae5BJPxaIrA6o1YjVIkafSK8WokFI0gNI7pCr9LkvscUPRQBEnscRTdYJlBBha5ZLUSHf_yrj7ICtcLH7d6t_1qvtj8d0dEHrmc5BooNBLBGo7jJYa_94qZj7_VthM53Tz7JojwNpQaOHIKn9Iz68T97AJCVKD7ncnCGeBoO8gSavE467o0SSmsqSLUFhHXQ=="
+    },
+    {
       "type": "function_call",
-      "id": "fc_0c383ffc14bfb79c016b0d27c3f03487d2a627816f9805c155",
-      "call_id": "call_fe414f1f41a64ab2a9f423813a9a83d0",
+      "id": "fc_0dbfbd12ac6f5a8e016b0d2935613487d298a7644ebaa503c0",
+      "call_id": "call_f7a44a982ef24d8bad2b4909714e2025",
       "name": "get_weather",
-      "arguments": "{\"city\":\"Paris\"}",
+      "arguments": "{\"city\":\"Cairo\"}",
       "status": "completed"
     },
     {
       "type": "function_call_output",
-      "call_id": "call_fe414f1f41a64ab2a9f423813a9a83d0",
+      "call_id": "call_f7a44a982ef24d8bad2b4909714e2025",
       "output": [
         {
           "type": "input_text",
@@ -54,7 +61,7 @@
     }
   ],
   "reasoning": {
-    "effort": "medium",
+    "effort": "high",
     "summary": "auto"
   },
   "max_output_tokens": 8000

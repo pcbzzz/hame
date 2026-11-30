@@ -272,6 +272,17 @@ async fn a_recorded_reply_cut_off_by_the_output_limit_says_so() {
 #[tokio::test]
 async fn the_adapter_still_replays_the_reply_the_real_api_accepted() {
     let accepted: Value = serde_json::from_slice(&fixture("followup.request", "json")).unwrap();
+    let replayed_reasoning = accepted["input"].as_array().unwrap().iter().any(|item| {
+        item["type"] == "reasoning"
+            && item["encrypted_content"]
+                .as_str()
+                .is_some_and(|c| !c.is_empty())
+    });
+    assert!(
+        replayed_reasoning,
+        "the accepted request replayed a reasoning item; re-record reasoning_tool if the model \
+         skipped reasoning"
+    );
     let reply = openai::assemble(
         &fixture("reasoning_tool", "sse"),
         "gpt-6.2-astra",
