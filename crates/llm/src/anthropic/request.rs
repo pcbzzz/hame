@@ -3,7 +3,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use hame_proto::control::provider::ProviderType;
-use hame_proto::conversation::Attachment;
+use hame_proto::conversation::{ApiFormat, Attachment, Block, Message, Role};
 
 use super::api::{
     Base64Source, BlockParam, CacheControl, ContentParam, MessageParam, MessagesRequest,
@@ -11,7 +11,7 @@ use super::api::{
 };
 use crate::catalog;
 use crate::provider::{ErrorKind, LlmError};
-use crate::types::{ApiFormat, Block, Message, Request, Role};
+use crate::types::Request;
 
 impl<'a> MessagesRequest<'a> {
     /// The request body for a streaming Messages call to `provider`, which decides which
@@ -170,7 +170,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::types::ToolDef;
+    use hame_proto::conversation::ToolDef;
 
     #[test]
     fn deferred_tools_tool_references_and_attachments_are_sent_in_the_api_shape() {

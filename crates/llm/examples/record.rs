@@ -16,8 +16,9 @@
 
 use std::path::{Path, PathBuf};
 
+use hame_llm::Request;
 use hame_llm::anthropic::{self, API_VERSION, DEFAULT_BASE_URL, api::MessagesRequest};
-use hame_llm::{Block, Message, Request, Role, ToolDef};
+use hame_proto::conversation::{Block, Message, Role, ToolDef};
 use serde_json::{Value, json};
 
 /// The provider name recorded blocks are tagged with. Tests use the same name.

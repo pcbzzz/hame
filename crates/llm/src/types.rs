@@ -1,13 +1,11 @@
 //! Types for talking to providers: the request, streaming events and the finished
 //! response. The conversation itself (messages, blocks, tools) is defined in
-//! `hame_proto::conversation` and re-exported here.
+//! `hame_proto::conversation`.
 
 use std::collections::HashMap;
 
 use bytes::Bytes;
-pub use hame_proto::conversation::{
-    ApiFormat, Attachment, Block, Message, Raw, Role, StopReason, ToolDef, Usage,
-};
+use hame_proto::conversation::{Block, Message, StopReason, ToolDef, Usage};
 
 /// One model request.
 #[derive(Debug, Clone, PartialEq)]

@@ -9,9 +9,9 @@ use serde_json::{Map, Value};
 
 use super::api::{Delta, MessageDelta, MessageStart, StreamEvent, UsageBody};
 use crate::provider::LlmError;
-use crate::types::{
-    ApiFormat, Block, BlockKind, Completion, Event, Message, Raw, Role, StopReason, Usage,
-};
+use hame_proto::conversation::{ApiFormat, Block, Message, Raw, Role, StopReason, Usage};
+
+use crate::types::{BlockKind, Completion, Event};
 
 #[derive(Debug)]
 enum Partial {

@@ -12,11 +12,9 @@ use std::sync::Arc;
 
 use futures_util::StreamExt;
 use hame_llm::anthropic::{self, api::MessagesRequest};
-use hame_llm::{
-    Block, BlockKind, Completion, Connector, ErrorKind, Event, LlmError, Message, Provider,
-    Request, Role, StopReason, ToolDef,
-};
+use hame_llm::{BlockKind, Completion, Connector, ErrorKind, Event, LlmError, Provider, Request};
 use hame_proto::control::provider::{ProviderInfo, ProviderType, Secret};
+use hame_proto::conversation::{Block, Message, Role, StopReason, ToolDef};
 use serde_json::{Value, json};
 use support::{FakeServer, Reply};
 
