@@ -1,9 +1,9 @@
 //! Grep: search file contents with a regular expression, built on ripgrep's crates.
 
-use futures_util::future::BoxFuture;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use futures_util::future::BoxFuture;
 use grep_matcher::Matcher;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{
@@ -157,6 +157,7 @@ fn grep(input: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolOutput> {
             matches: sink.matches,
         });
     }
+
     if results.is_empty() {
         return Ok(ToolOutput::text(match input.output_mode {
             Mode::FilesWithMatches => "No files found",
@@ -164,95 +165,95 @@ fn grep(input: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolOutput> {
         }));
     }
 
-    let limit = match input.head_limit {
-        Some(0) => usize::MAX,
-        Some(n) => n,
-        None => DEFAULT_HEAD_LIMIT,
-    };
-    let page = |entries: Vec<String>| -> (Vec<String>, bool) {
+    Ok(ToolOutput::text(
+        input.render(results, before > 0 || after > 0),
+    ))
+}
+
+impl Input {
+    /// The results as text in the requested mode, paged by `head_limit` and `offset`.
+    fn render(&self, mut results: Vec<FileResult>, with_context: bool) -> String {
+        match self.output_mode {
+            Mode::FilesWithMatches => {
+                results.sort_by(|a, b| {
+                    b.modified
+                        .cmp(&a.modified)
+                        .then_with(|| a.shown.cmp(&b.shown))
+                });
+                let total = results.len();
+                let (names, note) = self.page(results.into_iter().map(|r| r.shown).collect());
+                let mut text = format!("Found {total} files\n{}", names.join("\n"));
+                if let Some(note) = note {
+                    text.push_str(&format!("\n{note}"));
+                }
+
+                text
+            }
+            Mode::Count => {
+                results.sort_by(|a, b| a.shown.cmp(&b.shown));
+                let total: usize = results.iter().map(|r| r.matches).sum();
+                let files = results.len();
+                let (lines, note) = self.page(
+                    results
+                        .into_iter()
+                        .map(|r| format!("{}:{}", r.shown, r.matches))
+                        .collect(),
+                );
+                let mut text = lines.join("\n");
+                if let Some(note) = note {
+                    text.push_str(&format!("\n{note}"));
+                }
+                text.push_str(&format!(
+                    "\n\nFound {total} total occurrences across {files} files."
+                ));
+
+                text
+            }
+            Mode::Content => {
+                results.sort_by(|a, b| a.shown.cmp(&b.shown));
+                let numbers = self.line_numbers.unwrap_or(true);
+                let mut out = Vec::new();
+                for (i, file) in results.iter().enumerate() {
+                    if with_context && i > 0 {
+                        out.push("--".to_string());
+                    }
+                    out.extend(
+                        file.lines
+                            .iter()
+                            .map(|line| line.render(&file.shown, numbers)),
+                    );
+                }
+                let (lines, note) = self.page(out);
+                let mut text = lines.join("\n");
+                if let Some(note) = note {
+                    text.push_str(&format!("\n\n{note}"));
+                }
+
+                text
+            }
+        }
+    }
+
+    /// The entries within `offset` and `head_limit`, with a note when some were left out.
+    fn page(&self, entries: Vec<String>) -> (Vec<String>, Option<String>) {
+        let limit = match self.head_limit {
+            Some(0) => usize::MAX,
+            Some(n) => n,
+            None => DEFAULT_HEAD_LIMIT,
+        };
         let total = entries.len();
-        let shown: Vec<String> = entries.into_iter().skip(input.offset).take(limit).collect();
-        let cut = input.offset + shown.len() < total;
-        (shown, cut)
-    };
-    let note = |cut: bool| {
-        (cut || input.offset > 0).then(|| {
+        let shown: Vec<String> = entries.into_iter().skip(self.offset).take(limit).collect();
+        let cut = self.offset + shown.len() < total;
+        let note = (cut || self.offset > 0).then(|| {
             format!(
                 "[Showing results with pagination = limit: {}, offset: {}]",
-                input.head_limit.unwrap_or(DEFAULT_HEAD_LIMIT),
-                input.offset
+                self.head_limit.unwrap_or(DEFAULT_HEAD_LIMIT),
+                self.offset
             )
-        })
-    };
-    let text = match input.output_mode {
-        Mode::FilesWithMatches => {
-            results.sort_by(|a, b| {
-                b.modified
-                    .cmp(&a.modified)
-                    .then_with(|| a.shown.cmp(&b.shown))
-            });
-            let total = results.len();
-            let (names, cut) = page(results.into_iter().map(|r| r.shown).collect());
-            let mut text = format!("Found {total} files\n{}", names.join("\n"));
-            if let Some(note) = note(cut) {
-                text.push_str(&format!("\n{note}"));
-            }
-            text
-        }
-        Mode::Count => {
-            results.sort_by(|a, b| a.shown.cmp(&b.shown));
-            let total: usize = results.iter().map(|r| r.matches).sum();
-            let files = results.len();
-            let (lines, cut) = page(
-                results
-                    .into_iter()
-                    .map(|r| format!("{}:{}", r.shown, r.matches))
-                    .collect(),
-            );
-            let mut text = lines.join("\n");
-            if let Some(note) = note(cut) {
-                text.push_str(&format!("\n{note}"));
-            }
-            text.push_str(&format!(
-                "\n\nFound {total} total occurrences across {files} files."
-            ));
-            text
-        }
-        Mode::Content => {
-            results.sort_by(|a, b| a.shown.cmp(&b.shown));
-            let numbers = input.line_numbers.unwrap_or(true);
-            let with_context = before > 0 || after > 0;
-            let mut out = Vec::new();
-            for (i, file) in results.iter().enumerate() {
-                if with_context && i > 0 {
-                    out.push("--".to_string());
-                }
-                for line in &file.lines {
-                    out.push(match line {
-                        Line::Break => "--".to_string(),
-                        Line::Text {
-                            number,
-                            text,
-                            context,
-                        } => {
-                            let sep = if *context { '-' } else { ':' };
-                            match (numbers, number) {
-                                (true, Some(n)) => format!("{}{sep}{n}{sep}{text}", file.shown),
-                                _ => format!("{}{sep}{text}", file.shown),
-                            }
-                        }
-                    });
-                }
-            }
-            let (lines, cut) = page(out);
-            let mut text = lines.join("\n");
-            if let Some(note) = note(cut) {
-                text.push_str(&format!("\n\n{note}"));
-            }
-            text
-        }
-    };
-    Ok(ToolOutput::text(text))
+        });
+
+        (shown, note)
+    }
 }
 
 struct FileResult {
@@ -271,6 +272,26 @@ enum Line {
     },
     /// A gap between groups of lines.
     Break,
+}
+
+impl Line {
+    /// As ripgrep prints it: `path:line:text` for a match, `path-line-text` for context.
+    fn render(&self, path: &str, numbers: bool) -> String {
+        match self {
+            Line::Break => "--".to_string(),
+            Line::Text {
+                number,
+                text,
+                context,
+            } => {
+                let sep = if *context { '-' } else { ':' };
+                match (numbers, number) {
+                    (true, Some(n)) => format!("{path}{sep}{n}{sep}{text}"),
+                    _ => format!("{path}{sep}{text}"),
+                }
+            }
+        }
+    }
 }
 
 /// Collects one file's matching (and context) lines.

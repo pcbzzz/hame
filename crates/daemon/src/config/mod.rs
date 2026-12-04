@@ -11,11 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
+use hame_config::file::WorkspaceEntry;
 use hame_config::{Layer, Location};
 use hame_platform::paths::Paths;
-use hame_proto::control::config::{
-    ConfigProblem, ProblemKind, ProjectInfo, Resolution, WorkspaceInfo,
-};
+use hame_proto::control::config::{ConfigProblem, ProjectInfo, Resolution, WorkspaceInfo};
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
 use hame_store::Store;
 use tokio::sync::mpsc;
@@ -95,6 +94,7 @@ impl ConfigService {
                 service.refresh().await;
             }
         });
+
         service
     }
 
@@ -108,39 +108,41 @@ impl ConfigService {
         self.watches.lock().expect("config watches poisoned")
     }
 
+    fn cache(&self) -> std::sync::MutexGuard<'_, FileCache> {
+        self.cache.lock().expect("config cache poisoned")
+    }
+
+    /// The registered workspaces, as written in the global config.
+    fn workspaces(&self) -> Vec<WorkspaceEntry> {
+        self.cache()
+            .load(&self.global)
+            .config
+            .map(|c| c.workspace)
+            .unwrap_or_default()
+    }
+
     /// The settings that apply in `working_dir`, and the folders to watch for them.
     pub(crate) async fn resolve(
         &self,
         working_dir: &str,
     ) -> Result<(Resolution, Vec<PathBuf>), ErrorBody> {
         let (location, wd) = self.locate(working_dir).await?;
-        let mut problems = Vec::new();
         let states: Vec<_> = {
-            let mut cache = self.cache.lock().expect("config cache poisoned");
+            let mut cache = self.cache();
             location
                 .files(&self.global)
                 .into_iter()
                 .map(|(level, path)| {
                     let state = cache.load(&path);
-                    let file = path.display().to_string();
-                    if let Some(error) = &state.error {
-                        problems.push(ConfigProblem {
-                            kind: ProblemKind::Error,
-                            file: file.clone(),
-                            message: error.clone(),
-                        });
-                    }
-                    for key in &state.unknown_keys {
-                        problems.push(ConfigProblem {
-                            kind: ProblemKind::Warning,
-                            file: file.clone(),
-                            message: format!("unknown setting `{key}` ignored"),
-                        });
-                    }
                     (level, path, state)
                 })
                 .collect()
         };
+
+        let mut problems: Vec<ConfigProblem> = states
+            .iter()
+            .flat_map(|(_, path, state)| state.problems(path))
+            .collect();
         let layers: Vec<Layer<'_>> = states
             .iter()
             .filter_map(|(level, path, state)| {
@@ -159,6 +161,7 @@ impl ConfigService {
             location.project.as_deref(),
         );
         let display = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string());
+
         Ok((
             Resolution {
                 working_dir: wd.display().to_string(),
@@ -184,20 +187,13 @@ impl ConfigService {
             .map(|p| PathBuf::from(p.path))
             .collect();
         let workspaces = self.workspace_paths();
+
         Ok((Location::find(&wd, &workspaces, &projects), wd))
     }
 
     /// Registered workspaces from the global config, canonicalized (missing ones skipped).
     fn workspace_paths(&self) -> Vec<PathBuf> {
-        let state = self
-            .cache
-            .lock()
-            .expect("config cache poisoned")
-            .load(&self.global);
-        state
-            .config
-            .map(|c| c.workspace)
-            .unwrap_or_default()
+        self.workspaces()
             .iter()
             .filter_map(|w| w.folder(&self.home).canonicalize().ok())
             .collect()
@@ -221,6 +217,7 @@ impl ConfigService {
                 tx,
             },
         );
+
         Ok(ConfigSubscription {
             initial: resolution,
             updates,
@@ -238,23 +235,29 @@ impl ConfigService {
             .map(|(id, sub)| (*id, sub.working_dir.clone()))
             .collect();
         for (id, working_dir) in targets {
-            let Ok((resolution, dirs)) = self.resolve(&working_dir).await else {
-                continue;
-            };
-            let mut subs = self.subs();
-            let Some(sub) = subs.get_mut(&id) else {
-                continue;
-            };
-            if sub.dirs != dirs {
+            // A file written in a newly watched folder between resolving and watching it
+            // raises no event, so resolve again until the folders stop changing.
+            loop {
+                let Ok((resolution, dirs)) = self.resolve(&working_dir).await else {
+                    break;
+                };
+                let mut subs = self.subs();
+                let Some(sub) = subs.get_mut(&id) else {
+                    break;
+                };
+                if sub.last != resolution {
+                    sub.last = resolution.clone();
+                    // A subscriber that's far behind skips intermediate versions.
+                    let _ = sub.tx.try_send(resolution);
+                }
+                if sub.dirs == dirs {
+                    break;
+                }
+
                 let old = std::mem::replace(&mut sub.dirs, dirs.clone());
-                let mut watches = self.watches.lock().expect("config watches poisoned");
+                let mut watches = self.watches();
                 watches.acquire(&dirs);
                 watches.release(&old);
-            }
-            if sub.last != resolution {
-                sub.last = resolution.clone();
-                // A subscriber that's far behind skips intermediate versions.
-                let _ = sub.tx.try_send(resolution);
             }
         }
     }
@@ -298,15 +301,7 @@ impl ConfigService {
     }
 
     pub(crate) fn list_workspaces(&self) -> Vec<WorkspaceInfo> {
-        let state = self
-            .cache
-            .lock()
-            .expect("config cache poisoned")
-            .load(&self.global);
-        state
-            .config
-            .map(|c| c.workspace)
-            .unwrap_or_default()
+        self.workspaces()
             .into_iter()
             .map(|w| WorkspaceInfo { path: w.path })
             .collect()
@@ -385,7 +380,7 @@ fn internal(message: String) -> ErrorBody {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hame_proto::control::config::PermissionMode;
+    use hame_proto::control::config::{PermissionMode, ProblemKind};
     use std::time::Duration;
 
     struct Env {

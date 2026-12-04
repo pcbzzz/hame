@@ -1,9 +1,9 @@
 //! Glob: files matching a pattern, newest first.
 
-use futures_util::future::BoxFuture;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use futures_util::future::BoxFuture;
 use hame_proto::conversation::ToolDef;
 use ignore::overrides::OverrideBuilder;
 use serde::Deserialize;

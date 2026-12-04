@@ -1,11 +1,11 @@
 //! Read: a file's lines, numbered like `cat -n`; images as image blocks; notebooks as
 //! their cells.
 
-use futures_util::future::BoxFuture;
 use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use hame_proto::conversation::{Block, ToolDef};
 use hame_store::Blobs;
 use serde::Deserialize;
@@ -102,83 +102,99 @@ fn read(
             path.display()
         )));
     }
+
     let extension = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     match extension.as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" => return image(blobs, &path, &extension),
-        "pdf" => return pdf(blobs, &path, input.pages.as_deref()),
-        _ => {}
+        "png" | "jpg" | "jpeg" | "gif" | "webp" => image(blobs, &path, &extension),
+        "pdf" => pdf(blobs, &path, input.pages.as_deref()),
+        _ if input.pages.is_some() => Err(ToolOutput::error("`pages` only applies to PDFs.")),
+        _ => input.text(files, ctx, &path, meta.len(), extension == "ipynb"),
     }
-    if input.pages.is_some() {
-        return Err(ToolOutput::error("`pages` only applies to PDFs."));
+}
+
+impl Input {
+    /// A text file's lines in the requested range, numbered, or a notebook's cells. A read
+    /// is recorded, as whole or partial, for Edit and Write's staleness checks.
+    fn text(
+        &self,
+        files: &FileStates,
+        ctx: &ToolContext,
+        path: &Path,
+        size: u64,
+        notebook: bool,
+    ) -> Result<ToolOutput, ToolOutput> {
+        if self.limit == Some(0) {
+            return Err(ToolOutput::error("`limit` must be at least 1."));
+        }
+        let ranged = self.offset.is_some_and(|o| o > 1) || self.limit.is_some();
+        if !ranged && size > MAX_BYTES {
+            return Err(ToolOutput::error(format!(
+                "The file is {} KB, more than the {} KB a read can return at once. Use `offset` \
+                 and `limit` to read part of it, or Grep to search it.",
+                size / 1024,
+                MAX_BYTES / 1024
+            )));
+        }
+
+        let bytes = std::fs::read(path)
+            .map_err(|e| ToolOutput::error(format!("Couldn't read {}: {e}", path.display())))?;
+        if notebook {
+            let text = cells(&bytes).ok_or_else(|| {
+                ToolOutput::error("The notebook isn't valid JSON in the Jupyter format.")
+            })?;
+            files.saw(ctx.session, path, &bytes, true);
+            return Ok(ToolOutput::text(text));
+        }
+        if bytes.iter().take(8192).any(|b| *b == 0) {
+            return Err(ToolOutput::error(format!(
+                "{} looks like a binary file, so it wasn't read as text.",
+                path.display()
+            )));
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        if text.is_empty() {
+            files.saw(ctx.session, path, &bytes, true);
+            return Ok(ToolOutput::text("The file exists but is empty."));
+        }
+
+        let lines: Vec<&str> = text
+            .strip_suffix('\n')
+            .unwrap_or(&text)
+            .split('\n')
+            .map(|line| line.strip_suffix('\r').unwrap_or(line))
+            .collect();
+        let start = self.offset.map_or(0, |o| o.saturating_sub(1)) as usize;
+        if start >= lines.len() {
+            return Ok(ToolOutput::text(format!(
+                "The file has {} lines, fewer than the offset {}.",
+                lines.len(),
+                self.offset.unwrap_or_default()
+            )));
+        }
+        let end = self
+            .limit
+            .map_or(lines.len(), |l| (start + l as usize).min(lines.len()));
+        let numbered = lines[start..end]
+            .iter()
+            .enumerate()
+            .map(|(i, line)| format!("{}\t{line}", start + i + 1))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let tokens = numbered.len() / 4;
+        if tokens > MAX_TOKENS {
+            return Err(ToolOutput::error(format!(
+                "That's about {tokens} tokens, more than the {MAX_TOKENS} a read can return. Use \
+                 `offset` and `limit` to read fewer lines."
+            )));
+        }
+
+        files.saw(ctx.session, path, &bytes, start == 0 && end == lines.len());
+
+        Ok(ToolOutput::text(numbered))
     }
-    if input.limit == Some(0) {
-        return Err(ToolOutput::error("`limit` must be at least 1."));
-    }
-    let ranged = input.offset.is_some_and(|o| o > 1) || input.limit.is_some();
-    if !ranged && meta.len() > MAX_BYTES {
-        return Err(ToolOutput::error(format!(
-            "The file is {} KB, more than the {} KB a read can return at once. Use `offset` and \
-             `limit` to read part of it, or Grep to search it.",
-            meta.len() / 1024,
-            MAX_BYTES / 1024
-        )));
-    }
-    let bytes = std::fs::read(&path)
-        .map_err(|e| ToolOutput::error(format!("Couldn't read {}: {e}", path.display())))?;
-    if extension == "ipynb" {
-        let text = notebook(&bytes).ok_or_else(|| {
-            ToolOutput::error("The notebook isn't valid JSON in the Jupyter format.")
-        })?;
-        files.saw(ctx.session, &path, &bytes, true);
-        return Ok(ToolOutput::text(text));
-    }
-    if bytes.iter().take(8192).any(|b| *b == 0) {
-        return Err(ToolOutput::error(format!(
-            "{} looks like a binary file, so it wasn't read as text.",
-            path.display()
-        )));
-    }
-    let text = String::from_utf8_lossy(&bytes);
-    if text.is_empty() {
-        files.saw(ctx.session, &path, &bytes, true);
-        return Ok(ToolOutput::text("The file exists but is empty."));
-    }
-    let lines: Vec<&str> = text
-        .strip_suffix('\n')
-        .unwrap_or(&text)
-        .split('\n')
-        .map(|line| line.strip_suffix('\r').unwrap_or(line))
-        .collect();
-    let start = input.offset.map_or(0, |o| o.saturating_sub(1)) as usize;
-    if start >= lines.len() {
-        return Ok(ToolOutput::text(format!(
-            "The file has {} lines, fewer than the offset {}.",
-            lines.len(),
-            input.offset.unwrap_or_default()
-        )));
-    }
-    let end = input
-        .limit
-        .map_or(lines.len(), |l| (start + l as usize).min(lines.len()));
-    let numbered: Vec<String> = lines[start..end]
-        .iter()
-        .enumerate()
-        .map(|(i, line)| format!("{}\t{line}", start + i + 1))
-        .collect();
-    let numbered = numbered.join("\n");
-    let tokens = numbered.len() / 4;
-    if tokens > MAX_TOKENS {
-        return Err(ToolOutput::error(format!(
-            "That's about {tokens} tokens, more than the {MAX_TOKENS} a read can return. Use \
-             `offset` and `limit` to read fewer lines."
-        )));
-    }
-    let whole = start == 0 && end == lines.len();
-    files.saw(ctx.session, &path, &bytes, whole);
-    Ok(ToolOutput::text(numbered))
 }
 
 /// A PDF as a document block: the whole file, or just the requested pages.
@@ -321,7 +337,7 @@ fn encoded_len(bytes: &[u8]) -> usize {
 }
 
 /// A notebook's cells as text: each cell's type and source, then its text outputs.
-fn notebook(bytes: &[u8]) -> Option<String> {
+fn cells(bytes: &[u8]) -> Option<String> {
     let doc: Value = serde_json::from_slice(bytes).ok()?;
     let text_of = |v: &Value| match v {
         Value::String(s) => s.clone(),

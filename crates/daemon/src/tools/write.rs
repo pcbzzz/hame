@@ -1,9 +1,9 @@
 //! Write: create a file or replace one the session has read in full.
 
-use futures_util::future::BoxFuture;
 use std::path::Path;
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use hame_proto::conversation::ToolDef;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -55,42 +55,62 @@ impl Tool for Write {
 fn write(files: &FileStates, input: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolOutput> {
     let input: Input = parse(input)?;
     let path = absolute(&input.file_path)?;
-    let exists = path.exists();
-    if exists {
-        if path.is_dir() {
-            return Err(ToolOutput::error(format!(
-                "{} is a folder, not a file.",
-                path.display()
-            )));
-        }
-        let current = read_existing(&path)?;
-        match files.status(ctx.session, &path, &current) {
-            Status::NotRead => {
-                return Err(ToolOutput::error(
-                    "This file hasn't been read yet. Read it first, then write it.",
-                ));
-            }
-            Status::Unchanged { whole: false } => {
-                return Err(ToolOutput::error(
-                    "Nothing was written: the file was only read in part. Read it in one call \
-                     without `offset` or `limit` before replacing it.",
-                ));
-            }
-            Status::Changed => return Err(changed()),
-            Status::Unchanged { whole: true } => {}
-        }
-    } else if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| ToolOutput::error(format!("Couldn't create {}: {e}", dir.display())))?;
+    if !path.exists() {
+        return create(files, &path, &input.content, ctx);
     }
+    if path.is_dir() {
+        return Err(ToolOutput::error(format!(
+            "{} is a folder, not a file.",
+            path.display()
+        )));
+    }
+
+    let current = read_existing(&path)?;
+    match files.status(ctx.session, &path, &current) {
+        Status::NotRead => {
+            return Err(ToolOutput::error(
+                "This file hasn't been read yet. Read it first, then write it.",
+            ));
+        }
+        Status::Unchanged { whole: false } => {
+            return Err(ToolOutput::error(
+                "Nothing was written: the file was only read in part. Read it in one call \
+                 without `offset` or `limit` before replacing it.",
+            ));
+        }
+        Status::Changed => return Err(changed()),
+        Status::Unchanged { whole: true } => {}
+    }
+
     std::fs::write(&path, &input.content)
         .map_err(|e| ToolOutput::error(format!("Couldn't write {}: {e}", path.display())))?;
     files.saw(ctx.session, &path, input.content.as_bytes(), true);
-    Ok(ToolOutput::text(if exists {
-        format!("The file {} has been updated. {KNOWN}", path.display())
-    } else {
-        format!("File created successfully at {}. {KNOWN}", path.display())
-    }))
+
+    Ok(ToolOutput::text(format!(
+        "The file {} has been updated. {KNOWN}",
+        path.display()
+    )))
+}
+
+/// Creates a file and its folders, recording the new contents as seen.
+pub(super) fn create(
+    files: &FileStates,
+    path: &Path,
+    content: &str,
+    ctx: &ToolContext,
+) -> Result<ToolOutput, ToolOutput> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| ToolOutput::error(format!("Couldn't create {}: {e}", dir.display())))?;
+    }
+    std::fs::write(path, content)
+        .map_err(|e| ToolOutput::error(format!("Couldn't write {}: {e}", path.display())))?;
+    files.saw(ctx.session, path, content.as_bytes(), true);
+
+    Ok(ToolOutput::text(format!(
+        "File created successfully at {}. {KNOWN}",
+        path.display()
+    )))
 }
 
 pub(super) fn read_existing(path: &Path) -> Result<Vec<u8>, ToolOutput> {

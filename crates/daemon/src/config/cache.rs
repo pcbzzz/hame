@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use hame_config::{ConfigFile, Parsed};
+use hame_proto::control::config::{ConfigProblem, ProblemKind};
 
 /// What's known about one file right now.
 #[derive(Debug, Clone, Default)]
@@ -16,6 +17,25 @@ pub(crate) struct FileState {
     pub unknown_keys: Vec<String>,
     /// Why the current version couldn't be used, if it couldn't.
     pub error: Option<String>,
+}
+
+impl FileState {
+    /// What's wrong with the file: why it can't be used, and settings it doesn't know.
+    pub(crate) fn problems(&self, path: &Path) -> Vec<ConfigProblem> {
+        let file = path.display().to_string();
+        let error = self.error.iter().map(|error| ConfigProblem {
+            kind: ProblemKind::Error,
+            file: file.clone(),
+            message: error.clone(),
+        });
+        let unknown = self.unknown_keys.iter().map(|key| ConfigProblem {
+            kind: ProblemKind::Warning,
+            file: file.clone(),
+            message: format!("unknown setting `{key}` ignored"),
+        });
+
+        error.chain(unknown).collect()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -38,35 +58,46 @@ impl FileCache {
             .filter(|m| m.is_file())
             .map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()));
         let entry = self.entries.entry(path.to_path_buf()).or_default();
-        if entry.stamp != stamp || (stamp.is_none() && entry.last_good.is_some()) {
+        if entry.stamp != stamp {
             entry.stamp = stamp;
-            match stamp {
-                None => {
-                    // Deleted (or never there): nothing applies.
-                    entry.last_good = None;
-                    entry.error = None;
-                }
-                Some(_) => match std::fs::read_to_string(path)
-                    .map_err(|e| e.to_string())
-                    .and_then(|t| ConfigFile::parse(&t).map_err(|e| e.to_string()))
-                {
-                    Ok(parsed) => {
-                        entry.last_good = Some(parsed);
-                        entry.error = None;
-                    }
-                    // Keep the last good version; report why the new one isn't used.
-                    Err(e) => entry.error = Some(e),
-                },
-            }
+            entry.reload(path);
         }
+
+        entry.state()
+    }
+}
+
+impl Entry {
+    /// Rereads the file: a missing file has no settings, and one that fails to parse keeps
+    /// the last version that did.
+    fn reload(&mut self, path: &Path) {
+        if self.stamp.is_none() {
+            self.last_good = None;
+            self.error = None;
+            return;
+        }
+
+        let parsed = std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|t| ConfigFile::parse(&t).map_err(|e| e.to_string()));
+        match parsed {
+            Ok(parsed) => {
+                self.last_good = Some(parsed);
+                self.error = None;
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn state(&self) -> FileState {
         FileState {
-            config: entry.last_good.as_ref().map(|p| p.config.clone()),
-            unknown_keys: entry
+            config: self.last_good.as_ref().map(|p| p.config.clone()),
+            unknown_keys: self
                 .last_good
                 .as_ref()
                 .map(|p| p.unknown_keys.clone())
                 .unwrap_or_default(),
-            error: entry.error.clone(),
+            error: self.error.clone(),
         }
     }
 }

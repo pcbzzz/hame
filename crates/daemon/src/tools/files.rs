@@ -75,24 +75,22 @@ mod tests {
 
     #[test]
     fn tracks_reads_per_session() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("a.txt");
-        std::fs::write(&path, "one").unwrap();
+        let path = Path::new("/a.txt");
         let states = FileStates::default();
         let (a, b) = (Uuid::now_v7(), Uuid::now_v7());
-        assert_eq!(states.status(a, &path, b"one"), Status::NotRead);
-        states.saw(a, &path, b"one", false);
+        assert_eq!(states.status(a, path, b"one"), Status::NotRead);
+        states.saw(a, path, b"one", false);
         assert_eq!(
-            states.status(a, &path, b"one"),
+            states.status(a, path, b"one"),
             Status::Unchanged { whole: false }
         );
-        states.saw(a, &path, b"one", true);
-        states.saw(a, &path, b"one", false);
+        states.saw(a, path, b"one", true);
+        states.saw(a, path, b"one", false);
         assert_eq!(
-            states.status(a, &path, b"one"),
+            states.status(a, path, b"one"),
             Status::Unchanged { whole: true }
         );
-        assert_eq!(states.status(a, &path, b"two"), Status::Changed);
-        assert_eq!(states.status(b, &path, b"one"), Status::NotRead);
+        assert_eq!(states.status(a, path, b"two"), Status::Changed);
+        assert_eq!(states.status(b, path, b"one"), Status::NotRead);
     }
 }

@@ -1,15 +1,14 @@
 //! Edit: replace exact text in a file the session has read.
 
-use futures_util::future::BoxFuture;
-use std::path::Path;
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use hame_proto::conversation::ToolDef;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::files::{FileStates, Status};
-use super::write::{KNOWN, changed, read_existing};
+use super::write::{changed, create, read_existing};
 use super::{Access, Tool, ToolContext, ToolOutput, absolute, blocking, def, input_path, parse};
 
 pub(crate) struct Edit {
@@ -72,6 +71,7 @@ fn edit(files: &FileStates, input: Value, ctx: &ToolContext) -> Result<ToolOutpu
         }
         return create(files, &path, &input.new_string, ctx);
     }
+
     let current = read_existing(&path)?;
     let status = files.status(ctx.session, &path, &current);
     let whole = match status {
@@ -86,6 +86,7 @@ fn edit(files: &FileStates, input: Value, ctx: &ToolContext) -> Result<ToolOutpu
     let text = String::from_utf8(current).map_err(|_| {
         ToolOutput::error("The file isn't valid UTF-8 text, so it can't be edited.")
     })?;
+
     if input.old_string.is_empty() {
         return Err(ToolOutput::error(
             "old_string is empty, but the file exists. Give the text to replace.",
@@ -111,6 +112,7 @@ fn edit(files: &FileStates, input: Value, ctx: &ToolContext) -> Result<ToolOutpu
     if status == Status::Changed && matches != 1 {
         return Err(changed());
     }
+
     let updated = if input.replace_all {
         text.replace(&input.old_string, &input.new_string)
     } else {
@@ -119,6 +121,7 @@ fn edit(files: &FileStates, input: Value, ctx: &ToolContext) -> Result<ToolOutpu
     std::fs::write(&path, &updated)
         .map_err(|e| ToolOutput::error(format!("Couldn't write {}: {e}", path.display())))?;
     files.saw(ctx.session, &path, updated.as_bytes(), whole);
+
     let mut message = if input.replace_all {
         format!(
             "The file {} has been updated: all {matches} occurrences were replaced.",
@@ -132,32 +135,15 @@ fn edit(files: &FileStates, input: Value, ctx: &ToolContext) -> Result<ToolOutpu
             " Note: the file had other changes since you read it, which you haven't seen.",
         );
     }
-    Ok(ToolOutput::text(message))
-}
 
-fn create(
-    files: &FileStates,
-    path: &Path,
-    content: &str,
-    ctx: &ToolContext,
-) -> Result<ToolOutput, ToolOutput> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| ToolOutput::error(format!("Couldn't create {}: {e}", dir.display())))?;
-    }
-    std::fs::write(path, content)
-        .map_err(|e| ToolOutput::error(format!("Couldn't write {}: {e}", path.display())))?;
-    files.saw(ctx.session, path, content.as_bytes(), true);
-    Ok(ToolOutput::text(format!(
-        "File created successfully at {}. {KNOWN}",
-        path.display()
-    )))
+    Ok(ToolOutput::text(message))
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::read::tests::{ctx, text};
     use super::*;
+    use std::path::{Path, PathBuf};
     use uuid::Uuid;
 
     fn run(files: &FileStates, dir: &Path, input: Value) -> ToolOutput {
@@ -166,7 +152,7 @@ mod tests {
         }
     }
 
-    fn setup(content: &str) -> (tempfile::TempDir, std::path::PathBuf, FileStates) {
+    fn setup(content: &str) -> (tempfile::TempDir, PathBuf, FileStates) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.rs");
         std::fs::write(&path, content).unwrap();
