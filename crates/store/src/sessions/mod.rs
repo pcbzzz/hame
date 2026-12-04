@@ -60,18 +60,58 @@ impl Sessions<'_> {
         after: Seq,
         limit: usize,
     ) -> Result<Vec<EventRecord>, StoreError> {
-        let mut stmt = self.0.conn.prepare_cached(
+        self.events(
+            session,
             "SELECT seq, id, type, version, ts, payload FROM events
              WHERE session = ?1 AND seq > ?2
              ORDER BY seq
              LIMIT ?3",
-        )?;
-        let mut rows = stmt.query(params![session, after, limit])?;
+            params![session, after, limit],
+            usize::MAX,
+        )
+    }
+
+    /// Stored events of `session` with `after < seq < before` (no upper bound without
+    /// `before`), newest first, as many as fit in `budget` bytes of payload and always at
+    /// least one.
+    pub fn page(
+        &self,
+        session: SessionId,
+        after: Seq,
+        before: Option<Seq>,
+        budget: usize,
+    ) -> Result<Vec<EventRecord>, StoreError> {
+        self.events(
+            session,
+            "SELECT seq, id, type, version, ts, payload FROM events
+             WHERE session = ?1 AND seq > ?2 AND (?3 IS NULL OR seq < ?3)
+             ORDER BY seq DESC",
+            params![session, after, before],
+            budget,
+        )
+    }
+
+    /// Runs a query for `session`'s events, in the query's order, stopping before the event
+    /// that would take the payloads read past `budget` bytes.
+    fn events(
+        &self,
+        session: SessionId,
+        sql: &str,
+        params: impl rusqlite::Params,
+        budget: usize,
+    ) -> Result<Vec<EventRecord>, StoreError> {
+        let mut stmt = self.0.conn.prepare_cached(sql)?;
+        let mut rows = stmt.query(params)?;
 
         let mut records = Vec::new();
+        let mut bytes = 0;
         while let Some(row) = rows.next()? {
-            let kind: String = row.get("type")?;
             let payload: String = row.get("payload")?;
+            bytes += payload.len();
+            if !records.is_empty() && bytes > budget {
+                break;
+            }
+            let kind: String = row.get("type")?;
             let payload =
                 serde_json::from_str(&payload).map_err(|e| StoreError::Corrupt(e.to_string()))?;
             records.push(EventRecord {

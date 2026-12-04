@@ -279,6 +279,9 @@ impl SessionEvent {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "item", rename_all = "snake_case")]
 pub enum SubscriptionItem {
+    /// The stored events that follow start at `from_seq`. With `gap`, events between the
+    /// last one sent (or the cursor) and `from_seq` were skipped: `session.history` has them.
+    Head { from_seq: Seq, gap: bool },
     /// A stored event, in `seq` order.
     Event { record: Box<EventRecord> },
     /// Everything stored up to `seq` has been sent; what follows is live.
@@ -414,11 +417,13 @@ impl Method for SessionUnarchive {
     type Output = SessionInfo;
 }
 
-/// A session's events after a cursor: stored history, `CaughtUp`, then live events.
+/// A session's events after a cursor: the newest page of them, `CaughtUp`, then live
+/// events. Older events after the cursor are skipped, as `Head` says, and paged backward
+/// with `session.history`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSubscribe {
     pub session: SessionId,
-    /// Send events after this `seq`; 0 means from the start.
+    /// The newest event the client already has; 0 for none.
     #[serde(default)]
     pub after_seq: Seq,
 }
@@ -431,6 +436,28 @@ impl Method for SessionSubscribe {
 
 impl Streaming for SessionSubscribe {
     type Item = SubscriptionItem;
+}
+
+/// The page of a session's events just before `before_seq`, newest first, going back no
+/// further than `until_seq`: the newest event the client already has, or 0.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionHistory {
+    pub session: SessionId,
+    pub before_seq: Seq,
+    #[serde(default)]
+    pub until_seq: Seq,
+}
+
+impl Method for SessionHistory {
+    type Service = Control;
+    const NAME: &'static str = "session.history";
+    type Output = History;
+}
+
+/// A page of history, newest first. The gap is closed when it reaches `until_seq`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct History {
+    pub events: Vec<EventRecord>,
 }
 
 /// Stops the running turn (stream and tools); the inbox is kept.

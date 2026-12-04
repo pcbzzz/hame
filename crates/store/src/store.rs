@@ -24,15 +24,19 @@ pub struct StoreOptions {
     /// How many live events a slow subscriber can fall behind before it refills from the
     /// database.
     pub broadcast_capacity: usize,
-    /// How many stored events a subscription reads per query.
-    pub page_size: usize,
+    /// The payload bytes in a page of history: a new subscription's newest page, and each
+    /// page fetched backward. A page always holds at least one event.
+    pub page_bytes: usize,
 }
 
 impl Default for StoreOptions {
     fn default() -> Self {
         Self {
             broadcast_capacity: 1024,
-            page_size: 500,
+            // Measured on 175k events of 32 local Claude Code sessions, a similar shape of
+            // log: the newest 128 KiB held a median of 59 events (10th percentile 17), more
+            // than a screen of history.
+            page_bytes: 128 * 1024,
         }
     }
 }
@@ -95,7 +99,7 @@ impl Store {
         .map_err(|_| StoreError::Closed)?
     }
 
-    /// Subscribes to `session` starting after `after` (0 for everything).
+    /// Subscribes to `session`: the newest page of events after `after`, then live events.
     pub async fn subscribe(
         self: &Arc<Self>,
         session: SessionId,
@@ -115,8 +119,28 @@ impl Store {
         Ok(Subscription::new(Arc::clone(self), session, after, live))
     }
 
-    pub(crate) fn page_size(&self) -> usize {
-        self.options.page_size
+    /// The page of `session`'s events just before `before`, newest first, going back no
+    /// further than `until` (exclusive; 0 for the start).
+    pub async fn history(
+        self: &Arc<Self>,
+        session: SessionId,
+        before: Seq,
+        until: Seq,
+    ) -> Result<Vec<EventRecord>, StoreError> {
+        let budget = self.options.page_bytes;
+
+        self.read(move |tx| {
+            if tx.sessions().get(session)?.is_none() {
+                return Err(StoreError::NotFound(session));
+            }
+
+            tx.sessions().page(session, until, Some(before), budget)
+        })
+        .await
+    }
+
+    pub(crate) fn page_bytes(&self) -> usize {
+        self.options.page_bytes
     }
 }
 

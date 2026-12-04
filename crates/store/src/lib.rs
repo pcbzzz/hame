@@ -6,9 +6,10 @@
 //!   each session's `seq` is gapless and events are broadcast in `seq` order after commit.
 //! - [`Store::read`] runs a closure on a pooled read-only connection; reads never wait on
 //!   writes.
-//! - A [`Tx`] reaches each domain's handle: `tx.sessions()`, `tx.credentials()`, ….
-//! - Subscriptions deliver stored history, then `CaughtUp`, then live events, with no gaps
-//!   or duplicates.
+//! - A [`Tx`] reaches each domain's handle: `tx.sessions()`, `tx.providers()`, ….
+//! - Subscriptions deliver the newest page of stored events, then `CaughtUp`, then live
+//!   events, with no duplicates and every skipped range announced; older pages come from
+//!   [`Store::history`].
 //!
 //! See docs/architecture/event-log.md.
 

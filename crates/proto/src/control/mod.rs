@@ -94,6 +94,11 @@ mod tests {
             session,
             after_seq: 5,
         });
+        survives_the_wire(SessionHistory {
+            session,
+            before_seq: 40,
+            until_seq: 5,
+        });
         survives_the_wire(SessionInterrupt { session });
         survives_the_wire(InputSend {
             session,

@@ -1,5 +1,5 @@
-//! Store behavior: sequencing, persistence, migrations, the derived sessions table, and
-//! gapless subscriptions under concurrency.
+//! Store behavior: sequencing, persistence, migrations, the derived sessions table,
+//! subscriptions under concurrency, and history paged backward.
 
 use std::sync::Arc;
 
@@ -38,14 +38,38 @@ async fn next(sub: &mut Subscription) -> Item {
         .expect("store closed")
 }
 
-/// Collects events until `CaughtUp`, returning their seqs and the caught-up seq.
-async fn catch_up(sub: &mut Subscription) -> (Vec<Seq>, Seq) {
-    let mut seqs = Vec::new();
+/// What a subscription sent before going live: its `Head`s, its events' seqs and the
+/// caught-up seq.
+#[derive(Debug, PartialEq)]
+struct Start {
+    heads: Vec<(Seq, bool)>,
+    seqs: Vec<Seq>,
+    caught_up: Seq,
+}
+
+/// Collects items until `CaughtUp`.
+async fn catch_up(sub: &mut Subscription) -> Start {
+    let (mut heads, mut seqs) = (Vec::new(), Vec::new());
     loop {
         match next(sub).await {
+            Item::Head { from, gap } => heads.push((from, gap)),
             Item::Event(record) => seqs.push(record.seq),
-            Item::CaughtUp(seq) => return (seqs, seq),
+            Item::CaughtUp(caught_up) => {
+                return Start {
+                    heads,
+                    seqs,
+                    caught_up,
+                };
+            }
         }
+    }
+}
+
+fn start(heads: &[(Seq, bool)], seqs: &[Seq], caught_up: Seq) -> Start {
+    Start {
+        heads: heads.to_vec(),
+        seqs: seqs.to_vec(),
+        caught_up,
     }
 }
 
@@ -222,7 +246,7 @@ async fn a_failed_write_keeps_and_broadcasts_none_of_its_events() {
     let store = Store::open(&path).unwrap();
     let id = new_session(&store).await;
     let mut sub = store.subscribe(id, 0).await.unwrap();
-    assert_eq!(catch_up(&mut sub).await, (vec![1], 1));
+    assert_eq!(catch_up(&mut sub).await, start(&[(1, false)], &[1], 1));
 
     let failed = store
         .write(move |w| {
@@ -419,7 +443,7 @@ async fn a_subscriber_gets_history_then_live_events() {
         .unwrap();
 
     let mut sub = store.subscribe(id, 0).await.unwrap();
-    assert_eq!(catch_up(&mut sub).await, (vec![1, 2, 3], 3));
+    assert_eq!(catch_up(&mut sub).await, start(&[(1, false)], &[1, 2, 3], 3));
 
     store
         .write(move |w| w.sessions().append(id, rename("live")))
@@ -435,7 +459,7 @@ async fn a_subscriber_gets_history_then_live_events() {
 
     // Starting from a cursor skips what came before it.
     let mut from_cursor = store.subscribe(id, 3).await.unwrap();
-    assert_eq!(catch_up(&mut from_cursor).await, (vec![4], 4));
+    assert_eq!(catch_up(&mut from_cursor).await, start(&[(4, false)], &[4], 4));
 }
 
 #[tokio::test]
@@ -445,7 +469,7 @@ async fn a_subscriber_only_sees_its_own_session() {
     let a = new_session(&store).await;
     let b = new_session(&store).await;
     let mut sub = store.subscribe(a, 0).await.unwrap();
-    assert_eq!(catch_up(&mut sub).await, (vec![1], 1));
+    assert_eq!(catch_up(&mut sub).await, start(&[(1, false)], &[1], 1));
 
     store
         .write(move |w| w.sessions().append(b, rename("other")))
@@ -462,16 +486,17 @@ async fn a_subscriber_only_sees_its_own_session() {
 }
 
 /// The core guarantee: while events are being written, subscribers that start at any
-/// moment, from any cursor, see exactly the contiguous sequence with no gaps or duplicates.
+/// moment, from any cursor, never get an event twice or out of order, and every event they
+/// skip is announced by a `Head` with a gap, so it can be fetched.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_subscriber_never_misses_or_repeats_an_event_while_writing() {
+async fn a_subscriber_never_repeats_or_silently_skips_an_event_while_writing() {
     const TOTAL: Seq = 3000;
     let (_dir, path) = temp_db();
-    // A small page size makes catch-up span many queries, racing the writer more often.
+    // A page of a few events makes subscribers skip history and reread pages often.
     let store = Store::open_with(
         &path,
         StoreOptions {
-            page_size: 7,
+            page_bytes: 100,
             ..StoreOptions::default()
         },
     )
@@ -502,6 +527,14 @@ async fn a_subscriber_never_misses_or_repeats_an_event_while_writing() {
                 let mut caught_up = false;
                 while expected <= TOTAL {
                     match next(&mut sub).await {
+                        Item::Head { from, gap } => {
+                            if gap {
+                                assert!(from > expected, "subscriber {n}: gap that skips nothing");
+                            } else {
+                                assert_eq!(from, expected, "subscriber {n}: unannounced gap");
+                            }
+                            expected = from;
+                        }
                         Item::Event(record) => {
                             assert_eq!(record.seq, expected, "subscriber {n}: gap or duplicate");
                             expected += 1;
@@ -532,13 +565,13 @@ async fn lagging_subscriber_recovers_without_gaps() {
         &path,
         StoreOptions {
             broadcast_capacity: 2,
-            page_size: 3,
+            ..StoreOptions::default()
         },
     )
     .unwrap();
     let id = new_session(&store).await;
     let mut sub = store.subscribe(id, 0).await.unwrap();
-    assert_eq!(catch_up(&mut sub).await, (vec![1], 1));
+    assert_eq!(catch_up(&mut sub).await, start(&[(1, false)], &[1], 1));
 
     // Write far more than the broadcast buffer holds while the subscriber isn't reading.
     for i in 0..50 {
@@ -547,10 +580,17 @@ async fn lagging_subscriber_recovers_without_gaps() {
             .await
             .unwrap();
     }
+    assert_eq!(
+        next(&mut sub).await,
+        Item::Head {
+            from: 2,
+            gap: false
+        }
+    );
     for expected in 2..=51 {
         match next(&mut sub).await {
             Item::Event(record) => assert_eq!(record.seq, expected),
-            Item::CaughtUp(_) => panic!("CaughtUp must not repeat after refilling"),
+            other => panic!("expected event {expected}, got {other:?}"),
         }
     }
 
@@ -560,4 +600,56 @@ async fn lagging_subscriber_recovers_without_gaps() {
         .await
         .unwrap();
     assert!(matches!(next(&mut sub).await, Item::Event(r) if r.seq == 52));
+}
+
+/// A session left alone opens at its newest page instead of replaying everything since the
+/// cursor; the rest comes backward a page at a time, down to the cursor, with nothing
+/// missing or repeated. An event larger than a page still makes a page of its own.
+#[tokio::test]
+async fn a_long_absence_opens_at_the_newest_page_and_pages_back_to_the_cursor() {
+    let (_dir, path) = temp_db();
+    let store = Store::open_with(
+        &path,
+        StoreOptions {
+            page_bytes: 60,
+            ..StoreOptions::default()
+        },
+    )
+    .unwrap();
+    let id = new_session(&store).await;
+    for i in 2..=100 {
+        let title = if i == 50 { "x".repeat(500) } else { i.to_string() };
+        store
+            .write(move |w| w.sessions().append(id, rename(&title)))
+            .await
+            .unwrap();
+    }
+
+    let mut sub = store.subscribe(id, 10).await.unwrap();
+    let opened = catch_up(&mut sub).await;
+    let [(from, gap)] = opened.heads[..] else {
+        panic!("one Head expected, got {:?}", opened.heads);
+    };
+    assert!(gap);
+    assert_eq!(opened.seqs, (from..=100).collect::<Vec<_>>());
+    assert_eq!(opened.caught_up, 100);
+
+    let mut pages = Vec::new();
+    let mut before = from;
+    while before > 11 {
+        let page: Vec<Seq> = store
+            .history(id, before, 10)
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.seq)
+            .collect();
+        before = *page.last().unwrap();
+        pages.push(page);
+    }
+    let fetched: Vec<Seq> = pages.concat();
+
+    assert!(pages.iter().any(|page| page.len() > 1), "{pages:?}");
+    assert!(pages.contains(&vec![50]), "the large event shares a page: {pages:?}");
+    assert_eq!(fetched, (11..from).rev().collect::<Vec<_>>());
 }

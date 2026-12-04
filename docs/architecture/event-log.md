@@ -73,21 +73,21 @@ events(
 
 ## Live subscriptions and reconnecting
 
-**Decided:** latest content first. A subscription sends at most one page of history, the newest; older events are a gap the client fills backward on demand, the way chat clients load history as you scroll up (Matrix's limited sync timeline works this way). A session left alone for a week opens at its latest turn instead of replaying the week.
+**Built** (the store's `Subscription` and `history`, `session.subscribe` and `session.history`): latest content first. A subscription sends at most one page of history, the newest; older events are a gap the client fills backward on demand, the way chat clients load history as you scroll up (Matrix's limited sync timeline works this way). A session left alone for a week opens at its latest turn instead of replaying the week.
 
 SQLite can't notify other processes of changes, but the daemon is the only writer, so it just broadcasts each commit in-process.
 
 Subscribing from a cursor, without gaps or duplicates:
 
 1. Subscribe to the in-process broadcast first.
-2. Read the newest page of stored events with `seq > cursor` and send it, oldest to newest, with `Head{from_seq, to_seq, gap}`: `gap` says whether older events between the cursor and `from_seq` weren't sent. A short absence fits in one page, so nothing is missing.
-3. Drain the broadcast, skipping anything already sent, then send live events.
+2. Read the newest page of stored events with `seq > cursor` and send it, oldest to newest, after `Head{from_seq, gap}`: `gap` says whether older events between the cursor and `from_seq` weren't sent. A short absence fits in one page, so nothing is missing.
+3. Drain the broadcast, skipping anything already sent, send `CaughtUp`, then live events.
 
 If a subscriber falls behind the broadcast buffer, it gets a fresh newest page and `Head` the same way, rather than a replay. The database is the source of truth; the broadcast is only a wake-up signal.
 
 **History pages:** `session.history {session, before_seq, until_seq}` returns the page of events just before `before_seq`, newest first, stopping at `until_seq` (the newest event the client already has, or 0). Scrolling up asks for the next page; the gap is closed when a page reaches `until_seq`.
 
-**Pages are sized by bytes:** a page holds events until the next would exceed its byte budget, and always at least one, so an event larger than the budget is a page of its own. The budget is set from measurements of real sessions. Attachments are outside events (below), so events stay small and pages predictable.
+**Pages are sized by bytes:** a page holds events until the next would exceed its byte budget of 128 KiB of payload, and always at least one, so an event larger than the budget is a page of its own. The budget comes from 175,000 events of 32 local Claude Code sessions, a log of similar shape: the newest 128 KiB held a median of 59 events (10th percentile 17), more than a screen of history. Attachments are outside events (below), so events stay small and pages predictable.
 
 **A client's copy is a window, not a mirror.** The daemon keeps the whole history, and any page can be fetched again, so a client keeps what it's showing plus a budget of its own choosing: it may fill backward while idle up to that budget and drop the pages farthest from view. A phone keeps less than a desktop.
 

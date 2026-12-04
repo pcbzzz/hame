@@ -1,15 +1,17 @@
-//! Live subscriptions to one session's events, starting from any cursor.
+//! Live subscriptions to one session's events: the newest page after a cursor, then live
+//! events.
 //!
-//! The order of operations is what makes catch-up gapless:
+//! The order of operations is what makes it gapless:
 //! 1. Subscribe to the writer's broadcast *before* reading anything stored.
-//! 2. Read stored events after the cursor, page by page.
+//! 2. Read the newest page of stored events after the cursor, announced by `Head`.
 //! 3. Drain what the broadcast buffered meanwhile, skipping anything already sent.
 //! 4. Report `CaughtUp`, then deliver live events.
 //!
 //! The writer commits before it broadcasts, so an event is always either in the database
 //! when we read it, or in the broadcast buffer, or both (duplicates are skipped by `seq`).
 //! If the broadcast buffer overflows, or an event arrives with a gap before it, the
-//! subscription falls back to reading the database from its last delivered `seq`.
+//! subscription reads the newest page again. Events older than a page are never replayed:
+//! `Head` says whether some were skipped, and [`Store::history`] fetches them.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -22,6 +24,9 @@ use crate::{Store, StoreError};
 /// One item from a subscription.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
+    /// The events that follow start at `from`. With `gap`, stored events between the last
+    /// one delivered (or the cursor) and `from` were skipped; [`Store::history`] has them.
+    Head { from: Seq, gap: bool },
     Event(Arc<EventRecord>),
     /// Everything stored up to this `seq` has been delivered; what follows is live.
     CaughtUp(Seq),
@@ -31,7 +36,7 @@ pub enum Item {
 pub struct Subscription {
     store: Arc<Store>,
     session: SessionId,
-    /// The `seq` of the newest event queued for delivery.
+    /// The `seq` of the newest event queued for delivery, or the cursor.
     last: Seq,
     live: broadcast::Receiver<Arc<EventRecord>>,
     queue: VecDeque<Item>,
@@ -40,9 +45,9 @@ pub struct Subscription {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    /// Reading stored history; `CaughtUp` is sent when it's exhausted.
-    CatchingUp,
-    /// Already caught up once, but fell behind the broadcast: refill from the database
+    /// Reading the newest page; `CaughtUp` is sent once it and the buffer are delivered.
+    Starting,
+    /// Already caught up once, but fell behind the broadcast: read the newest page again
     /// without sending `CaughtUp` again.
     Refilling,
     Live,
@@ -67,7 +72,7 @@ impl Subscription {
             last: after,
             live,
             queue: VecDeque::new(),
-            mode: Mode::CatchingUp,
+            mode: Mode::Starting,
         }
     }
 
@@ -78,23 +83,12 @@ impl Subscription {
                 return Ok(Some(item));
             }
             match self.mode {
-                Mode::CatchingUp | Mode::Refilling => {
-                    let (session, after, limit) = (self.session, self.last, self.store.page_size());
-                    let page = self
-                        .store
-                        .read(move |tx| tx.sessions().events_after(session, after, limit))
-                        .await?;
-                    if !page.is_empty() {
-                        for record in page {
-                            self.last = record.seq;
-                            self.queue.push_back(Item::Event(Arc::new(record)));
-                        }
-                        continue;
-                    }
+                Mode::Starting | Mode::Refilling => {
+                    self.read_newest_page().await?;
                     if let Drain::NeedsRefill = self.drain_buffered() {
                         continue;
                     }
-                    if self.mode == Mode::CatchingUp {
+                    if self.mode == Mode::Starting {
                         self.queue.push_back(Item::CaughtUp(self.last));
                     }
                     self.mode = Mode::Live;
@@ -106,16 +100,35 @@ impl Subscription {
                         }
                     }
                     Err(RecvError::Lagged(skipped)) => {
-                        tracing::debug!(
-                            skipped,
-                            "subscriber fell behind; refilling from the database"
-                        );
+                        tracing::debug!(skipped, "subscriber fell behind; rereading the newest page");
                         self.mode = Mode::Refilling;
                     }
                     Err(RecvError::Closed) => return Ok(None),
                 },
             }
         }
+    }
+
+    /// Queues the newest page of stored events after `last`, announced by `Head`.
+    async fn read_newest_page(&mut self) -> Result<(), StoreError> {
+        let (session, after, budget) = (self.session, self.last, self.store.page_bytes());
+        let page = self
+            .store
+            .read(move |tx| tx.sessions().page(session, after, None, budget))
+            .await?;
+
+        if let Some(oldest) = page.last() {
+            self.queue.push_back(Item::Head {
+                from: oldest.seq,
+                gap: oldest.seq > self.last + 1,
+            });
+        }
+        for record in page.into_iter().rev() {
+            self.last = record.seq;
+            self.queue.push_back(Item::Event(Arc::new(record)));
+        }
+
+        Ok(())
     }
 
     /// Queues buffered live events that continue from `last`.

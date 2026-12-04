@@ -156,6 +156,13 @@ async fn history_survives_a_daemon_restart() {
         })
         .await
         .unwrap();
+    assert_eq!(
+        next(&mut sub).await,
+        SubscriptionItem::Head {
+            from_seq: 1,
+            gap: false
+        }
+    );
     assert!(matches!(
         event(next(&mut sub).await),
         (1, SessionEvent::Created { .. })
@@ -189,6 +196,13 @@ async fn subscriptions_from_several_clients_see_the_same_live_events() {
         })
         .await
         .unwrap();
+    assert_eq!(
+        next(&mut sub_a).await,
+        SubscriptionItem::Head {
+            from_seq: 1,
+            gap: false
+        }
+    );
     assert!(matches!(event(next(&mut sub_a).await), (1, _)));
     assert_eq!(
         next(&mut sub_a).await,
@@ -263,6 +277,13 @@ async fn dropping_a_subscription_leaves_the_connection_usable() {
         })
         .await
         .unwrap();
+    assert_eq!(
+        next(&mut again).await,
+        SubscriptionItem::Head {
+            from_seq: 1,
+            gap: false
+        }
+    );
     assert!(matches!(event(next(&mut again).await), (1, _)));
 }
 

@@ -12,9 +12,9 @@ use hame_proto::control::config::{
 };
 use hame_proto::control::provider::{ProviderAdd, ProviderList, ProviderRemove, Providers};
 use hame_proto::control::session::{
-    InputCancel, InputEdit, InputSend, InputSent, InputSetMode, PermissionAnswer, SessionArchive,
-    SessionCreate, SessionEvent, SessionInfo, SessionInterrupt, SessionList, SessionRename,
-    SessionSubscribe, SessionUnarchive, Sessions, SubscriptionItem,
+    History, InputCancel, InputEdit, InputSend, InputSent, InputSetMode, PermissionAnswer,
+    SessionArchive, SessionCreate, SessionEvent, SessionHistory, SessionInfo, SessionInterrupt,
+    SessionList, SessionRename, SessionSubscribe, SessionUnarchive, Sessions, SubscriptionItem,
 };
 use hame_proto::control::{Control, DaemonShutdown, DaemonStatus, Status};
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
@@ -122,6 +122,13 @@ impl Handler for ControlHandler {
             SessionSubscribe::NAME => {
                 call.run_stream(async |p, items| self.subscribe(p, items).await)
                     .await;
+            }
+            SessionHistory::NAME => {
+                call.run(async |p: SessionHistory| {
+                    let events = store.history(p.session, p.before_seq, p.until_seq).await?;
+                    Ok(History { events })
+                })
+                .await;
             }
             SessionInterrupt::NAME => {
                 call.run(async |p: SessionInterrupt| {
@@ -340,8 +347,8 @@ impl ControlHandler {
         })
     }
 
-    /// Streams a session: stored history, `CaughtUp`, a snapshot of any response still
-    /// streaming, then stored events and live output as they happen.
+    /// Streams a session: the newest page of stored events, `CaughtUp`, a snapshot of any
+    /// response still streaming, then stored events and live output as they happen.
     async fn subscribe(
         &self,
         params: SessionSubscribe,
@@ -360,6 +367,7 @@ impl ControlHandler {
             let item = tokio::select! {
                 error = items.cancelled() => return Err(error),
                 item = subscription.next() => match item? {
+                    Some(Item::Head { from, gap }) => SubscriptionItem::Head { from_seq: from, gap },
                     Some(Item::Event(record)) => SubscriptionItem::Event {
                         record: Box::new((*record).clone()),
                     },
