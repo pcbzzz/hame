@@ -53,20 +53,14 @@ impl Sessions<'_> {
         rows.collect::<Result<_, _>>().map_err(Into::into)
     }
 
-    /// Stored events of `session` with `seq > after`, oldest first, at most `limit`.
-    pub fn events_after(
-        &self,
-        session: SessionId,
-        after: Seq,
-        limit: usize,
-    ) -> Result<Vec<EventRecord>, StoreError> {
+    /// Every stored event of `session`, oldest first: what a model request is built from.
+    pub fn log(&self, session: SessionId) -> Result<Vec<EventRecord>, StoreError> {
         self.events(
             session,
             "SELECT seq, id, type, version, ts, payload FROM events
-             WHERE session = ?1 AND seq > ?2
-             ORDER BY seq
-             LIMIT ?3",
-            params![session, after, limit],
+             WHERE session = ?1
+             ORDER BY seq",
+            params![session],
             usize::MAX,
         )
     }

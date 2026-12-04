@@ -1,4 +1,4 @@
-//! Where credential secrets live: the OS keychain when there is one, otherwise a file in
+//! Where providers' secrets live: the OS keychain when there is one, otherwise a file in
 //! the data folder that only this user can read (what `gh`, the AWS CLI and Claude Code do
 //! on Linux). Encrypting that file with a key stored next to it would add nothing.
 //!
@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use hame_platform::fs::PrivatePath;
 use hame_platform::paths::Paths;
@@ -25,7 +25,7 @@ pub enum SecretError {
     UnknownStore(String),
 }
 
-/// Storage for secrets, keyed by credential id.
+/// Storage for secrets, keyed by provider name.
 pub trait SecretStore: Send + Sync + std::fmt::Debug {
     fn set(&self, id: &str, secret: &Secret) -> Result<(), SecretError>;
     fn get(&self, id: &str) -> Result<Option<Secret>, SecretError>;
@@ -34,13 +34,14 @@ pub trait SecretStore: Send + Sync + std::fmt::Debug {
 }
 
 /// Opens the store chosen by `HAME_SECRET_STORE` (default `auto`).
-pub fn open(paths: &Paths) -> Result<Box<dyn SecretStore>, SecretError> {
+pub fn open(paths: &Paths) -> Result<Arc<dyn SecretStore>, SecretError> {
     let file = FileStore::new(paths.data.join("credentials.json"));
     let choice = std::env::var("HAME_SECRET_STORE").unwrap_or_else(|_| "auto".into());
+
     Ok(match choice.as_str() {
-        "file" => Box::new(file),
-        "keychain" => Box::new(KeychainStore::new(paths)),
-        "auto" => Box::new(AutoStore {
+        "file" => Arc::new(file),
+        "keychain" => Arc::new(KeychainStore::new(paths)),
+        "auto" => Arc::new(AutoStore {
             keychain: KeychainStore::new(paths),
             file,
         }),
@@ -196,7 +197,8 @@ mod tests {
 
     #[test]
     fn file_store_round_trip_and_permissions() {
-        let dir = std::env::temp_dir().join(format!("hame-secrets-{}", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         let store = FileStore::new(dir.join("credentials.json"));
         assert_eq!(store.get("a").unwrap(), None);
         store.set("a", &Secret::new("one")).unwrap();
@@ -216,7 +218,6 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
         assert!(!dir.join("credentials.json.tmp").exists());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Touches the real OS keychain, so it's skipped unless asked for:
@@ -227,7 +228,7 @@ mod tests {
         let store = KeychainStore {
             service: format!("hame-keychain-test-{}", std::process::id()),
         };
-        let id = "test-credential";
+        let id = "test-provider";
         assert_eq!(store.get(id).unwrap(), None, "starts empty");
         store.set(id, &Secret::new("not-a-real-key-1")).unwrap();
         assert_eq!(

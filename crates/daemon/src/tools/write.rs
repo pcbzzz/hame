@@ -1,5 +1,6 @@
 //! Write: create a file or replace one the session has read in full.
 
+use futures_util::future::BoxFuture;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -8,9 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::files::{FileStates, Status};
-use super::{
-    Access, Tool, ToolContext, ToolFuture, ToolOutput, absolute, blocking, def, input_path, parse,
-};
+use super::{Access, Tool, ToolContext, ToolOutput, absolute, blocking, def, input_path, parse};
 
 /// Said after a write, so the agent doesn't read the file back.
 pub(super) const KNOWN: &str =
@@ -45,7 +44,7 @@ impl Tool for Write {
         Access::Write(input_path(input, "file_path", ctx))
     }
 
-    fn run(&self, input: Value, ctx: ToolContext) -> ToolFuture<'_> {
+    fn run(&self, input: Value, ctx: ToolContext) -> BoxFuture<'_, ToolOutput> {
         let files = Arc::clone(&self.files);
         Box::pin(blocking(move || match write(&files, input, &ctx) {
             Ok(output) | Err(output) => output,

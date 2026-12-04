@@ -1,5 +1,6 @@
 //! Grep: search file contents with a regular expression, built on ripgrep's crates.
 
+use futures_util::future::BoxFuture;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -15,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::glob::{search_root, shown, walker};
-use super::{Access, Tool, ToolContext, ToolFuture, ToolOutput, blocking, def, input_path, parse};
+use super::{Access, Tool, ToolContext, ToolOutput, blocking, def, input_path, parse};
 
 /// Results longer than this are saved to a file.
 const RESULT_LIMIT: usize = 20_000;
@@ -104,7 +105,7 @@ impl Tool for Grep {
         Some(RESULT_LIMIT)
     }
 
-    fn run(&self, input: Value, ctx: ToolContext) -> ToolFuture<'_> {
+    fn run(&self, input: Value, ctx: ToolContext) -> BoxFuture<'_, ToolOutput> {
         Box::pin(blocking(move || match grep(input, &ctx) {
             Ok(output) | Err(output) => output,
         }))

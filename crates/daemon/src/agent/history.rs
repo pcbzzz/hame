@@ -216,59 +216,61 @@ impl Builder {
 
 /// What a turn left unfinished, for recovering after a daemon stop: whether a response
 /// is still open, and tool calls without results.
-pub(crate) fn unfinished<'a>(events: impl IntoIterator<Item = &'a SessionEvent>) -> Unfinished {
-    let mut open = Unfinished::default();
-    let mut answered = HashSet::new();
-    let mut calls = Vec::new();
-    for event in events {
-        match event {
-            SessionEvent::TurnStarted { .. } => {
-                open = Unfinished::default();
-                answered.clear();
-                calls.clear();
-            }
-            SessionEvent::ResponseStarted { .. } => open.response = true,
-            SessionEvent::ResponseCompleted { stop, .. } => {
-                open.response = false;
-                if matches!(stop, StopReason::MaxTokens | StopReason::Refusal { .. }) {
-                    // Those calls are dropped, not run.
-                    calls.retain(|(_, from_open)| !from_open);
-                }
-                for call in &mut calls {
-                    call.1 = false;
-                }
-            }
-            SessionEvent::ResponseAborted { reason } => {
-                open.response = false;
-                if *reason == AbortReason::Error {
-                    calls.retain(|(_, from_open)| !from_open);
-                }
-                for call in &mut calls {
-                    call.1 = false;
-                }
-            }
-            SessionEvent::BlockCompleted {
-                block: Block::ToolUse { id, .. },
-                ..
-            } => calls.push((id.clone(), true)),
-            SessionEvent::ToolResult { tool_use_id, .. } => {
-                answered.insert(tool_use_id.clone());
-            }
-            _ => {}
-        }
-    }
-    open.tool_calls = calls
-        .into_iter()
-        .map(|(id, _)| id)
-        .filter(|id| !answered.contains(id))
-        .collect();
-    open
-}
-
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Unfinished {
     pub response: bool,
     pub tool_calls: Vec<String>,
+}
+
+impl Unfinished {
+    pub(crate) fn of<'a>(events: impl IntoIterator<Item = &'a SessionEvent>) -> Self {
+        let mut open = Self::default();
+        let mut answered = HashSet::new();
+        let mut calls = Vec::new();
+        for event in events {
+            match event {
+                SessionEvent::TurnStarted { .. } => {
+                    open = Self::default();
+                    answered.clear();
+                    calls.clear();
+                }
+                SessionEvent::ResponseStarted { .. } => open.response = true,
+                SessionEvent::ResponseCompleted { stop, .. } => {
+                    open.response = false;
+                    if matches!(stop, StopReason::MaxTokens | StopReason::Refusal { .. }) {
+                        // Those calls are dropped, not run.
+                        calls.retain(|(_, from_open)| !from_open);
+                    }
+                    for call in &mut calls {
+                        call.1 = false;
+                    }
+                }
+                SessionEvent::ResponseAborted { reason } => {
+                    open.response = false;
+                    if *reason == AbortReason::Error {
+                        calls.retain(|(_, from_open)| !from_open);
+                    }
+                    for call in &mut calls {
+                        call.1 = false;
+                    }
+                }
+                SessionEvent::BlockCompleted {
+                    block: Block::ToolUse { id, .. },
+                    ..
+                } => calls.push((id.clone(), true)),
+                SessionEvent::ToolResult { tool_use_id, .. } => {
+                    answered.insert(tool_use_id.clone());
+                }
+                _ => {}
+            }
+        }
+        open.tool_calls = calls
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| !answered.contains(id))
+            .collect();
+        open
+    }
 }
 
 #[cfg(test)]
@@ -472,7 +474,7 @@ mod tests {
         assert_eq!(texts(&messages[1]), ["Here goes"]);
         assert_eq!(texts(&messages[2]), [CUT_OFF]);
         assert_eq!(texts(&messages[4]), [CUT_OFF_REASONING]);
-        assert_eq!(unfinished(&events), Unfinished::default());
+        assert_eq!(Unfinished::of(&events), Unfinished::default());
     }
 
     #[test]
@@ -490,7 +492,7 @@ mod tests {
             result("a", "A"),
         ];
         assert_eq!(
-            unfinished(&mid_tools),
+            Unfinished::of(&mid_tools),
             Unfinished {
                 response: false,
                 tool_calls: vec!["b".into()]
@@ -507,7 +509,7 @@ mod tests {
             block(0, tool_use("c")),
         ];
         assert_eq!(
-            unfinished(&mid_response),
+            Unfinished::of(&mid_response),
             Unfinished {
                 response: true,
                 tool_calls: vec!["c".into()]

@@ -22,10 +22,10 @@ use hame_proto::control::config::PermissionMode;
 use hame_proto::control::session::{Answer, GrantScope, Remember};
 use hame_shell::{SearchPath, Shell};
 
-use super::gate::{Gate, GateFuture, decide_access};
-use super::models::{ChoiceFuture, ModelChoice, ModelSource};
-use super::{Agents, LoopOptions, runner};
-use crate::tools::{Access, Tool, ToolContext, ToolFuture, ToolOutput, Tools};
+use super::gate::Gate;
+use super::models::{ModelChoice, ModelSource};
+use super::{Agents, LoopOptions};
+use crate::tools::{Access, Tool, ToolContext, ToolOutput, Tools};
 
 // ---- the scripted model ----
 
@@ -112,7 +112,7 @@ struct Models {
 }
 
 impl ModelSource for Models {
-    fn choose<'a>(&'a self, _working_dir: &'a str) -> ChoiceFuture<'a> {
+    fn choose<'a>(&'a self, _working_dir: &'a str) -> BoxFuture<'a, Result<ModelChoice, String>> {
         Box::pin(async move {
             if let Some(message) = &self.fail {
                 return Err(message.clone());
@@ -218,7 +218,7 @@ impl Tool for Echo {
     fn def(&self) -> ToolDef {
         def("Echo")
     }
-    fn run(&self, input: Value, _ctx: ToolContext) -> ToolFuture<'_> {
+    fn run(&self, input: Value, _ctx: ToolContext) -> BoxFuture<'_, ToolOutput> {
         Box::pin(async move { ToolOutput::text(format!("echo {}", input["id"].as_str().unwrap())) })
     }
 }
@@ -230,7 +230,7 @@ impl Tool for Picture {
     fn def(&self) -> ToolDef {
         def("Picture")
     }
-    fn run(&self, _input: Value, _ctx: ToolContext) -> ToolFuture<'_> {
+    fn run(&self, _input: Value, _ctx: ToolContext) -> BoxFuture<'_, ToolOutput> {
         Box::pin(async move {
             let attachment = self.0.put(b"png bytes", "image/png", Some((1, 1))).unwrap();
             ToolOutput {
@@ -248,7 +248,7 @@ impl Tool for Where {
     fn def(&self) -> ToolDef {
         def("Where")
     }
-    fn run(&self, _input: Value, ctx: ToolContext) -> ToolFuture<'_> {
+    fn run(&self, _input: Value, ctx: ToolContext) -> BoxFuture<'_, ToolOutput> {
         Box::pin(async move {
             ToolOutput::text(format!("{} in {}", ctx.session, ctx.working_dir.display()))
         })
@@ -262,7 +262,7 @@ impl Tool for Together {
     fn def(&self) -> ToolDef {
         def("Together")
     }
-    fn run(&self, _input: Value, _ctx: ToolContext) -> ToolFuture<'_> {
+    fn run(&self, _input: Value, _ctx: ToolContext) -> BoxFuture<'_, ToolOutput> {
         let barrier = Arc::clone(&self.0);
         Box::pin(async move {
             match tokio::time::timeout(Duration::from_secs(5), barrier.wait()).await {
@@ -283,7 +283,7 @@ impl Tool for Wait {
     fn def(&self) -> ToolDef {
         def("Wait")
     }
-    fn run(&self, _input: Value, _ctx: ToolContext) -> ToolFuture<'_> {
+    fn run(&self, _input: Value, _ctx: ToolContext) -> BoxFuture<'_, ToolOutput> {
         Box::pin(async move {
             self.started.notify_one();
             self.release.notified().await;
@@ -302,7 +302,7 @@ impl Tool for Shell_ {
     fn access(&self, input: &Value, _ctx: &ToolContext) -> Access {
         Access::Command(input["command"].as_str().unwrap_or_default().to_string())
     }
-    fn run(&self, input: Value, _ctx: ToolContext) -> ToolFuture<'_> {
+    fn run(&self, input: Value, _ctx: ToolContext) -> BoxFuture<'_, ToolOutput> {
         Box::pin(async move { ToolOutput::text(format!("ran {}", input["command"])) })
     }
 }
@@ -320,7 +320,7 @@ impl Tool for Writer {
                 .join(input["path"].as_str().unwrap_or_default()),
         )
     }
-    fn run(&self, _input: Value, _ctx: ToolContext) -> ToolFuture<'_> {
+    fn run(&self, _input: Value, _ctx: ToolContext) -> BoxFuture<'_, ToolOutput> {
         Box::pin(async move { ToolOutput::text("written") })
     }
 }
@@ -338,7 +338,7 @@ impl Tool for Reader {
                 .join(input["path"].as_str().unwrap_or_default()),
         )
     }
-    fn run(&self, _input: Value, _ctx: ToolContext) -> ToolFuture<'_> {
+    fn run(&self, _input: Value, _ctx: ToolContext) -> BoxFuture<'_, ToolOutput> {
         Box::pin(async move { ToolOutput::text("contents") })
     }
 }
@@ -350,7 +350,7 @@ impl Tool for Big {
     fn def(&self) -> ToolDef {
         def("Big")
     }
-    fn run(&self, _input: Value, _ctx: ToolContext) -> ToolFuture<'_> {
+    fn run(&self, _input: Value, _ctx: ToolContext) -> BoxFuture<'_, ToolOutput> {
         Box::pin(async move { ToolOutput::text("0123456789".repeat(6000)) })
     }
 }
@@ -372,7 +372,7 @@ impl Gate for FixedGate {
         working_dir: &'a str,
         tool: &'a str,
         access: &'a Access,
-    ) -> GateFuture<'a, Decision> {
+    ) -> BoxFuture<'a, Decision> {
         Box::pin(async move {
             let cwd = std::path::PathBuf::from(working_dir);
             let home = std::path::PathBuf::from("/home/test");
@@ -403,7 +403,7 @@ impl Gate for FixedGate {
                 forbidden: &[],
                 session_dirs: &[],
             };
-            decide_access(tool, access, &ctx)
+            access.decide(tool, &ctx)
         })
     }
 
@@ -412,7 +412,7 @@ impl Gate for FixedGate {
         _session: SessionId,
         _working_dir: &'a str,
         remember: &'a Remember,
-    ) -> GateFuture<'a, Result<(), String>> {
+    ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             self.allow
                 .lock()
@@ -535,7 +535,9 @@ impl Fixture {
     }
 
     async fn events(&self) -> Vec<SessionEvent> {
-        runner::all_events(&self.store, self.session)
+        let session = self.session;
+        self.store
+            .read(move |r| r.sessions().log(session))
             .await
             .unwrap()
             .into_iter()

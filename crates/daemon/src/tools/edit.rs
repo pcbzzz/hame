@@ -1,5 +1,6 @@
 //! Edit: replace exact text in a file the session has read.
 
+use futures_util::future::BoxFuture;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -9,9 +10,7 @@ use serde_json::{Value, json};
 
 use super::files::{FileStates, Status};
 use super::write::{KNOWN, changed, read_existing};
-use super::{
-    Access, Tool, ToolContext, ToolFuture, ToolOutput, absolute, blocking, def, input_path, parse,
-};
+use super::{Access, Tool, ToolContext, ToolOutput, absolute, blocking, def, input_path, parse};
 
 pub(crate) struct Edit {
     pub files: Arc<FileStates>,
@@ -48,7 +47,7 @@ impl Tool for Edit {
         Access::Write(input_path(input, "file_path", ctx))
     }
 
-    fn run(&self, input: Value, ctx: ToolContext) -> ToolFuture<'_> {
+    fn run(&self, input: Value, ctx: ToolContext) -> BoxFuture<'_, ToolOutput> {
         let files = Arc::clone(&self.files);
         Box::pin(blocking(move || match edit(&files, input, &ctx) {
             Ok(output) | Err(output) => output,

@@ -10,11 +10,11 @@ mod read;
 mod write;
 
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
+use hame_permissions::{Context, Decision, Request};
 use hame_proto::control::session::SessionId;
 use hame_proto::conversation::{Block, ToolDef};
 use hame_store::Blobs;
@@ -53,8 +53,6 @@ pub(crate) struct ToolContext {
     pub working_dir: PathBuf,
 }
 
-pub(crate) type ToolFuture<'a> = Pin<Box<dyn Future<Output = ToolOutput> + Send + 'a>>;
-
 /// What a call would touch, for the permission check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Access {
@@ -84,6 +82,25 @@ impl Access {
             Access::Other { .. } => input.to_string(),
         }
     }
+
+    /// Decides a call to `tool` with this access under `ctx`'s rules and mode.
+    pub(crate) fn decide(&self, tool: &str, ctx: &Context) -> Decision {
+        let request = match self {
+            Access::Command(command) => Request::Command(command),
+            Access::Read(path) => Request::Read(path),
+            Access::Write(path) => Request::Write(path),
+            Access::Other {
+                needs_approval,
+                read_only,
+            } => Request::Tool {
+                name: tool,
+                needs_approval: *needs_approval,
+                read_only: *read_only,
+            },
+        };
+
+        ctx.decide(request)
+    }
 }
 
 /// Results longer than this (in characters) are saved to a file, and the agent gets a
@@ -108,7 +125,7 @@ pub(crate) trait Tool: Send + Sync {
         Some(DEFAULT_RESULT_LIMIT)
     }
 
-    fn run(&self, input: Value, ctx: ToolContext) -> ToolFuture<'_>;
+    fn run(&self, input: Value, ctx: ToolContext) -> BoxFuture<'_, ToolOutput>;
 }
 
 /// The tools a session can use, by name.

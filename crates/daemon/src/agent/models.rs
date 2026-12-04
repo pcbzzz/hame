@@ -1,10 +1,9 @@
 //! Choosing the model, reasoning level and provider for a turn, from the config that
 //! applies in the session's folder and the providers added.
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use hame_llm::Provider;
 
 use crate::config::ConfigService;
@@ -24,12 +23,9 @@ pub(crate) struct ModelChoice {
     pub provider: Arc<dyn Provider>,
 }
 
-pub(crate) type ChoiceFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<ModelChoice, String>> + Send + 'a>>;
-
 /// Picks the model for a turn. An interface so tests can supply a scripted model.
 pub(crate) trait ModelSource: Send + Sync {
-    fn choose<'a>(&'a self, working_dir: &'a str) -> ChoiceFuture<'a>;
+    fn choose<'a>(&'a self, working_dir: &'a str) -> BoxFuture<'a, Result<ModelChoice, String>>;
 }
 
 /// The real source: config for the model and reasoning level, the providers added for the
@@ -40,7 +36,7 @@ pub(crate) struct ConfiguredModels {
 }
 
 impl ModelSource for ConfiguredModels {
-    fn choose<'a>(&'a self, working_dir: &'a str) -> ChoiceFuture<'a> {
+    fn choose<'a>(&'a self, working_dir: &'a str) -> BoxFuture<'a, Result<ModelChoice, String>> {
         Box::pin(async move {
             let (resolution, _) = self
                 .config

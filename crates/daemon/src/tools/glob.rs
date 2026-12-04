@@ -1,5 +1,6 @@
 //! Glob: files matching a pattern, newest first.
 
+use futures_util::future::BoxFuture;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -8,9 +9,7 @@ use ignore::overrides::OverrideBuilder;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{
-    Access, Tool, ToolContext, ToolFuture, ToolOutput, absolute, blocking, def, input_path, parse,
-};
+use super::{Access, Tool, ToolContext, ToolOutput, absolute, blocking, def, input_path, parse};
 
 /// At most this many paths are listed.
 const MAX_FILES: usize = 100;
@@ -46,7 +45,7 @@ impl Tool for Glob {
         Access::Read(input_path(input, "path", ctx))
     }
 
-    fn run(&self, input: Value, ctx: ToolContext) -> ToolFuture<'_> {
+    fn run(&self, input: Value, ctx: ToolContext) -> BoxFuture<'_, ToolOutput> {
         Box::pin(blocking(move || match glob(input, &ctx) {
             Ok(output) | Err(output) => output,
         }))

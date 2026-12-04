@@ -26,7 +26,10 @@ use crate::{Store, StoreError};
 pub enum Item {
     /// The events that follow start at `from`. With `gap`, stored events between the last
     /// one delivered (or the cursor) and `from` were skipped; [`Store::history`] has them.
-    Head { from: Seq, gap: bool },
+    Head {
+        from: Seq,
+        gap: bool,
+    },
     Event(Arc<EventRecord>),
     /// Everything stored up to this `seq` has been delivered; what follows is live.
     CaughtUp(Seq),
@@ -100,7 +103,10 @@ impl Subscription {
                         }
                     }
                     Err(RecvError::Lagged(skipped)) => {
-                        tracing::debug!(skipped, "subscriber fell behind; rereading the newest page");
+                        tracing::debug!(
+                            skipped,
+                            "subscriber fell behind; rereading the newest page"
+                        );
                         self.mode = Mode::Refilling;
                     }
                     Err(RecvError::Closed) => return Ok(None),

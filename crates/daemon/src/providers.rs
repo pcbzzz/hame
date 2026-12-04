@@ -24,10 +24,10 @@ pub struct ProviderService {
 }
 
 impl ProviderService {
-    pub fn new(store: Arc<Store>, secrets: Box<dyn SecretStore>, connector: Connector) -> Self {
+    pub fn new(store: Arc<Store>, secrets: Arc<dyn SecretStore>, connector: Connector) -> Self {
         Self {
             store,
-            secrets: Arc::from(secrets),
+            secrets,
             connector,
         }
     }

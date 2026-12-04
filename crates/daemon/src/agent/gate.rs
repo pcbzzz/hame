@@ -1,12 +1,11 @@
 //! The permission check before a tool call runs: the session's rules (config and stored
 //! grants), mode and folders, decided by `hame_permissions`.
 
-use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::Arc;
 
-use hame_permissions::{Anchors, Context, Decision, Request, Rule, RuleSet};
+use futures_util::future::BoxFuture;
+use hame_permissions::{Anchors, Context, Decision, Rule, RuleSet};
 use hame_platform::paths::Paths;
 use hame_proto::control::config::{Level, Sourced};
 use hame_proto::control::session::{GrantScope, Remember, SessionId};
@@ -17,8 +16,6 @@ use tracing::warn;
 use crate::config::ConfigService;
 use crate::tools::Access;
 
-pub(crate) type GateFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
 /// Decides tool calls. An interface so tests can use fixed rules.
 pub(crate) trait Gate: Send + Sync {
     fn check<'a>(
@@ -27,7 +24,7 @@ pub(crate) trait Gate: Send + Sync {
         working_dir: &'a str,
         tool: &'a str,
         access: &'a Access,
-    ) -> GateFuture<'a, Decision>;
+    ) -> BoxFuture<'a, Decision>;
 
     /// Stores rules the user chose to allow from now on.
     fn remember<'a>(
@@ -35,25 +32,7 @@ pub(crate) trait Gate: Send + Sync {
         session: SessionId,
         working_dir: &'a str,
         remember: &'a Remember,
-    ) -> GateFuture<'a, Result<(), String>>;
-}
-
-/// Turns an access into the permission crate's request and decides it.
-pub(crate) fn decide_access(tool: &str, access: &Access, ctx: &Context) -> Decision {
-    let request = match access {
-        Access::Command(command) => Request::Command(command),
-        Access::Read(path) => Request::Read(path),
-        Access::Write(path) => Request::Write(path),
-        Access::Other {
-            needs_approval,
-            read_only,
-        } => Request::Tool {
-            name: tool,
-            needs_approval: *needs_approval,
-            read_only: *read_only,
-        },
-    };
-    ctx.decide(request)
+    ) -> BoxFuture<'a, Result<(), String>>;
 }
 
 /// The real gate: rules and mode from config, grants from the store.
@@ -91,7 +70,7 @@ impl Gate for ConfiguredGate {
         working_dir: &'a str,
         tool: &'a str,
         access: &'a Access,
-    ) -> GateFuture<'a, Decision> {
+    ) -> BoxFuture<'a, Decision> {
         Box::pin(async move {
             let resolution = match self.config.resolve(working_dir).await {
                 Ok((resolution, _)) => resolution,
@@ -172,7 +151,7 @@ impl Gate for ConfiguredGate {
                 forbidden: &forbidden,
                 session_dirs: &session_dirs,
             };
-            decide_access(tool, access, &ctx)
+            access.decide(tool, &ctx)
         })
     }
 
@@ -181,7 +160,7 @@ impl Gate for ConfiguredGate {
         session: SessionId,
         working_dir: &'a str,
         remember: &'a Remember,
-    ) -> GateFuture<'a, Result<(), String>> {
+    ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let (location, _) = self
                 .config

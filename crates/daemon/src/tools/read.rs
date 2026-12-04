@@ -1,6 +1,7 @@
 //! Read: a file's lines, numbered like `cat -n`; images as image blocks; notebooks as
 //! their cells.
 
+use futures_util::future::BoxFuture;
 use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
@@ -11,9 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::files::FileStates;
-use super::{
-    Access, Tool, ToolContext, ToolFuture, ToolOutput, absolute, blocking, def, input_path, parse,
-};
+use super::{Access, Tool, ToolContext, ToolOutput, absolute, blocking, def, input_path, parse};
 
 /// A read without `limit` can be at most this big.
 const MAX_BYTES: u64 = 256 * 1024;
@@ -73,7 +72,7 @@ impl Tool for Read {
         None
     }
 
-    fn run(&self, input: Value, ctx: ToolContext) -> ToolFuture<'_> {
+    fn run(&self, input: Value, ctx: ToolContext) -> BoxFuture<'_, ToolOutput> {
         let files = Arc::clone(&self.files);
         let blobs = self.blobs.clone();
         Box::pin(blocking(move || match read(&files, &blobs, input, &ctx) {

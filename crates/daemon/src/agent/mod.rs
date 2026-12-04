@@ -17,6 +17,7 @@ use hame_proto::control::session::{
     AbortReason, Answer, InboxItem, InputId, InputMode, PromptId, SendMode, SessionEvent,
     SessionId, SessionState, TurnOutcome,
 };
+use hame_proto::conversation::Block;
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
 use hame_store::{Blobs, Store, StoreError};
 use tracing::info;
@@ -221,55 +222,47 @@ impl Agents {
     /// aborted, unfinished tool calls get an "interrupted" result, and the turn ends as
     /// interrupted. Waiting messages stay in the inbox.
     pub(crate) async fn recover(&self) -> Result<(), StoreError> {
-        for info in self.store.read(move |r| r.sessions().list(true)).await? {
-            if !matches!(
-                info.state,
-                SessionState::Running | SessionState::WaitingForApproval
-            ) {
-                continue;
-            }
-            let events = runner::all_events(&self.store, info.id).await?;
-            let open = history::unfinished(events.iter().map(|r| &r.event));
-            if open.response {
-                self.store
-                    .write(move |w| {
-                        w.sessions().append(
-                            info.id,
-                            SessionEvent::ResponseAborted {
-                                reason: AbortReason::Restart,
-                            },
-                        )
-                    })
-                    .await?;
-            }
-            for id in open.tool_calls {
-                self.store
-                    .write(move |w| {
-                        w.sessions().append(
-                            info.id,
-                            SessionEvent::ToolResult {
-                                tool_use_id: id,
-                                content: vec![hame_proto::conversation::Block::text(
-                                    history::INTERRUPTED_TOOL,
-                                )],
-                                is_error: true,
-                            },
-                        )
-                    })
-                    .await?;
-            }
-            self.store
-                .write(move |w| {
-                    w.sessions().append(
-                        info.id,
-                        SessionEvent::TurnEnded {
-                            outcome: TurnOutcome::Interrupted,
-                        },
-                    )
-                })
-                .await?;
-            info!(session = %info.id, "ended a turn the last daemon left running");
+        let recovered = self
+            .store
+            .write(|tx| {
+                let mut recovered = Vec::new();
+                for info in tx.sessions().list(true)? {
+                    if !matches!(
+                        info.state,
+                        SessionState::Running | SessionState::WaitingForApproval
+                    ) {
+                        continue;
+                    }
+                    let events = tx.sessions().log(info.id)?;
+                    let open = history::Unfinished::of(events.iter().map(|r| &r.event));
+
+                    if open.response {
+                        let reason = AbortReason::Restart;
+                        tx.sessions()
+                            .append(info.id, SessionEvent::ResponseAborted { reason })?;
+                    }
+                    for tool_use_id in open.tool_calls {
+                        let result = SessionEvent::ToolResult {
+                            tool_use_id,
+                            content: vec![Block::text(history::INTERRUPTED_TOOL)],
+                            is_error: true,
+                        };
+                        tx.sessions().append(info.id, result)?;
+                    }
+                    let outcome = TurnOutcome::Interrupted;
+                    tx.sessions()
+                        .append(info.id, SessionEvent::TurnEnded { outcome })?;
+                    recovered.push(info.id);
+                }
+
+                Ok(recovered)
+            })
+            .await?;
+
+        for session in recovered {
+            info!(%session, "ended a turn the last daemon left running");
         }
+
         Ok(())
     }
 }

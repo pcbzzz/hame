@@ -289,10 +289,7 @@ async fn concurrent_appends_get_gapless_seqs() {
         task.await.unwrap();
     }
 
-    let events = store
-        .read(move |r| r.sessions().events_after(id, 0, 10_000))
-        .await
-        .unwrap();
+    let events = store.read(move |r| r.sessions().log(id)).await.unwrap();
     let seqs: Vec<Seq> = events.iter().map(|e| e.seq).collect();
     assert_eq!(seqs, (1..=1001).collect::<Vec<_>>());
     assert_eq!(
@@ -303,34 +300,6 @@ async fn concurrent_appends_get_gapless_seqs() {
             .unwrap()
             .last_seq,
         1001
-    );
-}
-
-#[tokio::test]
-async fn events_after_pages_in_order() {
-    let (_dir, path) = temp_db();
-    let store = Store::open(&path).unwrap();
-    let id = new_session(&store).await;
-    for i in 0..9 {
-        store
-            .write(move |w| w.sessions().append(id, rename(&i.to_string())))
-            .await
-            .unwrap();
-    }
-    let page: Vec<Seq> = store
-        .read(move |r| r.sessions().events_after(id, 3, 4))
-        .await
-        .unwrap()
-        .iter()
-        .map(|e| e.seq)
-        .collect();
-    assert_eq!(page, vec![4, 5, 6, 7]);
-    assert!(
-        store
-            .read(move |r| r.sessions().events_after(id, 10, 4))
-            .await
-            .unwrap()
-            .is_empty()
     );
 }
 
@@ -359,10 +328,7 @@ async fn sessions_table_matches_the_events() {
         .await
         .unwrap();
 
-    let events = store
-        .read(move |r| r.sessions().events_after(id, 0, 100))
-        .await
-        .unwrap();
+    let events = store.read(move |r| r.sessions().log(id)).await.unwrap();
     let info = store
         .read(move |r| r.sessions().get(id))
         .await
@@ -443,7 +409,10 @@ async fn a_subscriber_gets_history_then_live_events() {
         .unwrap();
 
     let mut sub = store.subscribe(id, 0).await.unwrap();
-    assert_eq!(catch_up(&mut sub).await, start(&[(1, false)], &[1, 2, 3], 3));
+    assert_eq!(
+        catch_up(&mut sub).await,
+        start(&[(1, false)], &[1, 2, 3], 3)
+    );
 
     store
         .write(move |w| w.sessions().append(id, rename("live")))
@@ -459,7 +428,10 @@ async fn a_subscriber_gets_history_then_live_events() {
 
     // Starting from a cursor skips what came before it.
     let mut from_cursor = store.subscribe(id, 3).await.unwrap();
-    assert_eq!(catch_up(&mut from_cursor).await, start(&[(4, false)], &[4], 4));
+    assert_eq!(
+        catch_up(&mut from_cursor).await,
+        start(&[(4, false)], &[4], 4)
+    );
 }
 
 #[tokio::test]
@@ -618,7 +590,11 @@ async fn a_long_absence_opens_at_the_newest_page_and_pages_back_to_the_cursor() 
     .unwrap();
     let id = new_session(&store).await;
     for i in 2..=100 {
-        let title = if i == 50 { "x".repeat(500) } else { i.to_string() };
+        let title = if i == 50 {
+            "x".repeat(500)
+        } else {
+            i.to_string()
+        };
         store
             .write(move |w| w.sessions().append(id, rename(&title)))
             .await
@@ -650,6 +626,9 @@ async fn a_long_absence_opens_at_the_newest_page_and_pages_back_to_the_cursor() 
     let fetched: Vec<Seq> = pages.concat();
 
     assert!(pages.iter().any(|page| page.len() > 1), "{pages:?}");
-    assert!(pages.contains(&vec![50]), "the large event shares a page: {pages:?}");
+    assert!(
+        pages.contains(&vec![50]),
+        "the large event shares a page: {pages:?}"
+    );
     assert_eq!(fetched, (11..from).rev().collect::<Vec<_>>());
 }

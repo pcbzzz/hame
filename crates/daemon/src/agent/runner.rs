@@ -185,7 +185,7 @@ pub(crate) struct Runner {
     pub gate: Arc<dyn Gate>,
     pub options: LoopOptions,
     /// Where this session's large tool results are saved.
-    pub results_dir: std::path::PathBuf,
+    pub results_dir: PathBuf,
     /// Attachments, read into each request that refers to them.
     pub blobs: Blobs,
     /// The wake count when the runner last decided what to do.
@@ -235,8 +235,8 @@ impl Runner {
             .store
             .read(move |r| r.sessions().get(session))
             .await?
-            .map(|s| s.working_dir)
-            .unwrap_or_default();
+            .ok_or(StoreError::NotFound(session))?
+            .working_dir;
         let choice = self.models.choose(&working_dir).await;
         let (model, reasoning) = match &choice {
             Ok(c) => (c.name.clone(), c.reasoning.clone()),
@@ -490,7 +490,7 @@ impl Runner {
         let delay = error
             .retry_after
             .unwrap_or_else(|| self.options.retry_base * 2u32.saturating_pow(attempt - 1));
-        let retry_at = hame_now_ms() + i64::try_from(delay.as_millis()).unwrap_or(i64::MAX);
+        let retry_at = now_ms() + i64::try_from(delay.as_millis()).unwrap_or(i64::MAX);
         debug!(session = %self.session, attempt, ?delay, error = %error, "retrying model request");
         self.live
             .retrying(attempt, self.options.max_retries, retry_at, &error.message);
@@ -694,11 +694,9 @@ impl Runner {
         }
         ToolOutput {
             content: vec![Block::text(format!(
-                "The output was too large to show ({} KB), so it was saved to {}. Read it in                  pieces with Read's `offset` and `limit`, or search it with Grep.
-
-The first                  2 KB:
-{}
-…",
+                "The output was too large to show ({} KB), so it was saved to {}. Read it in \
+                 pieces with Read's `offset` and `limit`, or search it with Grep.\n\n\
+                 The first 2 KB:\n{}\n…",
                 text.len() / 1024,
                 path.display(),
                 &text[..cut]
@@ -844,27 +842,9 @@ The first                  2 KB:
     }
 
     async fn events(&self) -> Result<Vec<EventRecord>, StoreError> {
-        all_events(&self.store, self.session).await
-    }
-}
+        let session = self.session;
 
-/// Every stored event of a session, oldest first.
-pub(crate) async fn all_events(
-    store: &Arc<Store>,
-    session: SessionId,
-) -> Result<Vec<EventRecord>, StoreError> {
-    const PAGE: usize = 1000;
-    let mut events = Vec::new();
-    loop {
-        let after = events.last().map_or(0, |r: &EventRecord| r.seq);
-        let page = store
-            .read(move |r| r.sessions().events_after(session, after, PAGE))
-            .await?;
-        let done = page.len() < PAGE;
-        events.extend(page);
-        if done {
-            return Ok(events);
-        }
+        self.store.read(move |r| r.sessions().log(session)).await
     }
 }
 
@@ -880,7 +860,7 @@ async fn interrupted(rx: &mut watch::Receiver<u64>, since: u64) {
     }
 }
 
-fn hame_now_ms() -> i64 {
+fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
