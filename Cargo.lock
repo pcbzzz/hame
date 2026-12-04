@@ -1046,6 +1046,7 @@ dependencies = [
  "hame-supervisor",
  "interprocess",
  "rpassword",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

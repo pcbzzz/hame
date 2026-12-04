@@ -12,15 +12,6 @@ use hame_proto::control::provider::{ProviderInfo, ProviderType};
 const KEY_A: &str = "sk-ant-test-key-A-1234WXYZ";
 const KEY_B: &str = "sk-ant-test-key-B-9999ABCD";
 
-fn start_daemon(home: &Home) {
-    let out = home.cmd(&["status"]).output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
 /// `hame provider add anthropic <extra>` with `key` piped in.
 fn add(home: &Home, key: &str, extra: &[&str]) -> Output {
     let mut args = vec!["provider", "add", "anthropic"];
@@ -142,7 +133,7 @@ fn secrets_never_leak_into_output_logs_or_the_database() {
 fn keys_are_checked_with_the_free_models_call() {
     let home = Home::new();
     let api = FakeHttp::start(200, r#"{"data":[],"has_more":false}"#);
-    start_daemon(&home);
+    home.status();
 
     let out = add(&home, KEY_A, &["--url", &api.base_url]);
     assert!(out.status.success(), "{}", stderr(&out));
@@ -173,7 +164,7 @@ fn rejected_keys_are_not_stored() {
         401,
         r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#,
     );
-    start_daemon(&home);
+    home.status();
 
     let out = add(&home, KEY_A, &["--url", &api.base_url]);
     assert!(!out.status.success());
@@ -192,7 +183,7 @@ fn unreachable_provider_is_not_a_rejection() {
     let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", closed.local_addr().unwrap());
     drop(closed);
-    start_daemon(&home);
+    home.status();
 
     let out = add(&home, KEY_A, &["--url", &url]);
     assert!(!out.status.success());

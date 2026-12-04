@@ -68,6 +68,12 @@ fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     let paths = Paths::from_env().context("resolving hame folders")?;
+    // The daemon and supervisor log their work; commands only warnings, out of the way.
+    init_logging(match cli.command {
+        Some(Command::Daemon { action: None } | Command::Supervisor) => "info",
+        _ => "warn",
+    });
+
     match cli.command {
         None => {
             use clap::CommandFactory;
@@ -81,11 +87,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }) => stop_daemon(paths).await,
         Some(Command::Status { json }) => status(paths, json).await,
         Some(Command::Supervisor) => run_supervisor(paths).await,
-        Some(Command::Provider { action }) => {
-            init_logging("warn");
-            let client = connect(paths).await?;
-            provider::run(&client, action).await
-        }
+        Some(Command::Provider { action }) => provider::run(&connect(paths).await?, action).await,
     }
 }
 
@@ -97,7 +99,6 @@ async fn connect(paths: Paths) -> anyhow::Result<Client> {
 }
 
 async fn run_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
-    init_logging("info");
     match hame_daemon::run(paths, stop_signal()).await {
         Ok(()) => Ok(ExitCode::SUCCESS),
         Err(e @ hame_daemon::RunError::AlreadyRunning) => {
@@ -109,7 +110,6 @@ async fn run_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
 }
 
 async fn run_supervisor(paths: Paths) -> anyhow::Result<ExitCode> {
-    init_logging("info");
     let mut options = hame_supervisor::Options::default();
     if let Some(secs) = std::env::var("HAME_SUPERVISOR_IDLE_SECS")
         .ok()
@@ -128,7 +128,6 @@ async fn run_supervisor(paths: Paths) -> anyhow::Result<ExitCode> {
 }
 
 async fn stop_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
-    init_logging("warn");
     match Client::connect(ConnectOptions::new(paths, "cli")).await {
         Ok(client) => {
             client
@@ -147,7 +146,6 @@ async fn stop_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
 }
 
 async fn status(paths: Paths, json: bool) -> anyhow::Result<ExitCode> {
-    init_logging("warn");
     let client = connect(paths).await?;
     let status = client.call(DaemonStatus {}).await?;
     if json {
@@ -159,6 +157,7 @@ async fn status(paths: Paths, json: bool) -> anyhow::Result<ExitCode> {
         println!("  uptime    {}", format_uptime(status.uptime_secs));
         println!("  protocol  {}", status.protocol_version);
     }
+
     Ok(ExitCode::SUCCESS)
 }
 

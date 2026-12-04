@@ -4,8 +4,8 @@ mod common;
 
 use std::time::Duration;
 
-use common::Home;
-use hame_client::{Client, ConnectOptions, Subscription};
+use common::{Home, next};
+use hame_client::Client;
 use hame_proto::control::DaemonStatus;
 use hame_proto::control::config::ProjectAdd;
 use hame_proto::control::session::{
@@ -14,13 +14,6 @@ use hame_proto::control::session::{
 use hame_proto::control::session::{SessionEvent, SessionInfo, SubscriptionItem};
 use hame_proto::rpc::client;
 use hame_proto::rpc::message::ErrorCode;
-
-async fn client(home: &Home) -> Client {
-    home.status(); // starts the daemon
-    Client::connect(ConnectOptions::new(home.paths(), "test"))
-        .await
-        .unwrap()
-}
 
 /// Adds a project and creates a session in it.
 async fn new_session(home: &Home, client: &Client, title: Option<&str>) -> SessionInfo {
@@ -40,14 +33,6 @@ async fn new_session(home: &Home, client: &Client, title: Option<&str>) -> Sessi
         .unwrap()
 }
 
-async fn next(sub: &mut Subscription<SubscriptionItem>) -> SubscriptionItem {
-    tokio::time::timeout(Duration::from_secs(10), sub.next())
-        .await
-        .expect("subscription stalled")
-        .expect("stream ended")
-        .expect("stream failed")
-}
-
 /// Returns (seq, event) for an event item; panics on anything else.
 fn event(item: SubscriptionItem) -> (u64, SessionEvent) {
     match item {
@@ -59,7 +44,7 @@ fn event(item: SubscriptionItem) -> (u64, SessionEvent) {
 #[tokio::test]
 async fn sessions_are_created_renamed_and_archived() {
     let home = Home::new();
-    let client = client(&home).await;
+    let client = home.client().await;
     let session = new_session(&home, &client, Some("first")).await;
     assert_eq!(session.title.as_deref(), Some("first"));
     assert_eq!(
@@ -124,7 +109,7 @@ async fn sessions_are_created_renamed_and_archived() {
 async fn history_survives_a_daemon_restart() {
     let home = Home::new();
     let id = {
-        let client = client(&home).await;
+        let client = home.client().await;
         let session = new_session(&home, &client, Some("kept")).await;
         client
             .call(SessionRename {
@@ -138,7 +123,7 @@ async fn history_survives_a_daemon_restart() {
     assert!(home.run(&["daemon", "stop"]).status.success());
     common::wait_until(Duration::from_secs(5), || !home.socket().exists());
 
-    let client = client(&home).await; // auto-starts a fresh daemon
+    let client = home.client().await; // auto-starts a fresh daemon
     let sessions = client
         .call(SessionList {
             include_archived: false,
@@ -177,11 +162,11 @@ async fn history_survives_a_daemon_restart() {
 #[tokio::test]
 async fn subscriptions_from_several_clients_see_the_same_live_events() {
     let home = Home::new();
-    let writer = client(&home).await;
+    let writer = home.client().await;
     let session = new_session(&home, &writer, None).await;
 
-    let a = client(&home).await;
-    let b = client(&home).await;
+    let a = home.client().await;
+    let b = home.client().await;
     let mut sub_a = a
         .stream(SessionSubscribe {
             session: session.id,
@@ -231,7 +216,7 @@ async fn subscriptions_from_several_clients_see_the_same_live_events() {
 #[tokio::test]
 async fn subscribing_to_a_missing_session_fails() {
     let home = Home::new();
-    let client = client(&home).await;
+    let client = home.client().await;
     let mut sub = client
         .stream(SessionSubscribe {
             session: uuid::Uuid::now_v7(),
@@ -254,7 +239,7 @@ async fn subscribing_to_a_missing_session_fails() {
 #[tokio::test]
 async fn dropping_a_subscription_leaves_the_connection_usable() {
     let home = Home::new();
-    let client = client(&home).await;
+    let client = home.client().await;
     let session = new_session(&home, &client, None).await;
     {
         let mut sub = client
@@ -299,7 +284,7 @@ async fn cancel_ends_the_stream_on_the_daemon() {
     use interprocess::local_socket::{GenericFilePath, tokio::Stream, tokio::prelude::*};
 
     let home = Home::new();
-    let session = new_session(&home, &client(&home).await, None).await;
+    let session = new_session(&home, &home.client().await, None).await;
 
     let name = home
         .socket()

@@ -21,16 +21,6 @@ use hame_proto::conversation::{Block, StopReason};
 /// A real Anthropic response, recorded by `crates/llm/examples/record.rs`.
 const RECORDED_TEXT: &str = include_str!("../../llm/tests/fixtures/anthropic/text.sse");
 
-/// Starts the daemon pointed at `api` instead of Anthropic.
-fn start_daemon(home: &Home) {
-    let out = home.cmd(&["status"]).output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
 /// Adds an `anthropic` provider pointed at the fake API.
 fn add_provider(home: &Home, api: &FakeHttp) {
     let mut child = home
@@ -111,7 +101,7 @@ fn events(items: &[SubscriptionItem]) -> Vec<SessionEvent> {
 async fn a_message_streams_a_reply_from_the_provider() {
     let home = Home::new();
     let api = FakeHttp::start(200, RECORDED_TEXT);
-    start_daemon(&home);
+    home.status();
     add_provider(&home, &api);
     let (client, session) = session(&home).await;
     let mut sub = client
@@ -175,7 +165,7 @@ async fn a_message_streams_a_reply_from_the_provider() {
 #[tokio::test]
 async fn without_a_provider_the_turn_fails_with_how_to_fix_it() {
     let home = Home::new();
-    start_daemon(&home);
+    home.status();
     let (client, session) = session(&home).await;
     let mut sub = client
         .stream(SessionSubscribe {
@@ -218,7 +208,7 @@ async fn without_a_provider_the_turn_fails_with_how_to_fix_it() {
 #[tokio::test]
 async fn interrupt_and_inbox_calls_reach_the_daemon() {
     let home = Home::new();
-    start_daemon(&home);
+    home.status();
     let (client, session) = session(&home).await;
 
     // Interrupting an idle session is harmless.

@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use hame_client::{Client, ConnectOptions, Subscription};
 use hame_platform::paths::Paths;
 use hame_proto::control::Status;
+use serde::de::DeserializeOwned;
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_hame");
 
@@ -68,6 +70,14 @@ impl Home {
         serde_json::from_slice(&out.stdout).expect("status json")
     }
 
+    /// A client of the daemon, started by `hame status` if it isn't running.
+    pub async fn client(&self) -> Client {
+        self.status();
+        Client::connect(ConnectOptions::new(self.paths(), "test"))
+            .await
+            .unwrap()
+    }
+
     /// Starts `hame daemon` in the foreground and waits until its socket exists. The socket
     /// is only created after the lock is taken, so this child is then the running daemon.
     pub fn spawn_foreground_daemon(&self) -> Child {
@@ -97,6 +107,15 @@ pub fn wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// The next item on a subscription, failing the test if none arrives within 10 seconds.
+pub async fn next<T: DeserializeOwned>(sub: &mut Subscription<T>) -> T {
+    tokio::time::timeout(Duration::from_secs(10), sub.next())
+        .await
+        .expect("subscription stalled")
+        .expect("stream ended")
+        .expect("stream failed")
 }
 
 /// A tiny HTTP server that answers every request with one canned response and records

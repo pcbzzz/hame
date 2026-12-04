@@ -3,25 +3,17 @@
 mod common;
 
 use std::path::Path;
-use std::time::Duration;
 
-use common::Home;
-use hame_client::{Client, ConnectOptions, Subscription};
+use common::{Home, next};
+
 use hame_proto::control::config::{
     ConfigResolve, ConfigSubscribe, ProjectAdd, ProjectList, ProjectRemove, WorkspaceAdd,
     WorkspaceList, WorkspaceRemove,
 };
-use hame_proto::control::config::{Level, PermissionMode, ProblemKind, Resolution};
+use hame_proto::control::config::{Level, PermissionMode, ProblemKind};
 use hame_proto::control::session::SessionCreate;
 use hame_proto::rpc::client;
 use hame_proto::rpc::message::ErrorCode;
-
-async fn client(home: &Home) -> Client {
-    home.status(); // starts the daemon
-    Client::connect(ConnectOptions::new(home.paths(), "test"))
-        .await
-        .unwrap()
-}
 
 fn s(path: &Path) -> String {
     path.display().to_string()
@@ -32,18 +24,10 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-async fn next(sub: &mut Subscription<Resolution>) -> Resolution {
-    tokio::time::timeout(Duration::from_secs(10), sub.next())
-        .await
-        .expect("no config update arrived")
-        .expect("stream ended")
-        .expect("stream failed")
-}
-
 #[tokio::test]
 async fn sessions_run_only_in_projects_you_have_added() {
     let home = Home::new();
-    let client = client(&home).await;
+    let client = home.client().await;
     let app = home.folder("app");
     let src = home.folder("app/src");
 
@@ -95,7 +79,7 @@ async fn sessions_run_only_in_projects_you_have_added() {
 #[tokio::test]
 async fn workspaces_name_the_project_to_trust_and_keep_your_comments() {
     let home = Home::new();
-    let client = client(&home).await;
+    let client = home.client().await;
     let global = home.paths().config.join("config.toml");
     write(&global, "# mine\n[model]\ndefault = \"m\" # pinned\n");
     let projects = home.folder("Projects");
@@ -160,7 +144,7 @@ async fn workspaces_name_the_project_to_trust_and_keep_your_comments() {
 #[tokio::test]
 async fn nothing_in_an_untrusted_folder_is_read() {
     let home = Home::new();
-    let client = client(&home).await;
+    let client = home.client().await;
     let repo = home.folder("cloned");
     write(
         &repo.join(".hame/config.toml"),
@@ -187,7 +171,7 @@ async fn nothing_in_an_untrusted_folder_is_read() {
 #[tokio::test]
 async fn repo_files_can_restrict_but_not_grant() {
     let home = Home::new();
-    let client = client(&home).await;
+    let client = home.client().await;
     let app = home.folder("app");
     client.call(ProjectAdd { path: s(&app) }).await.unwrap();
     write(
@@ -221,7 +205,7 @@ async fn repo_files_can_restrict_but_not_grant() {
 #[tokio::test]
 async fn config_updates_arrive_live() {
     let home = Home::new();
-    let client = client(&home).await;
+    let client = home.client().await;
     let app = home.folder("app");
     client.call(ProjectAdd { path: s(&app) }).await.unwrap();
 
