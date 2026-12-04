@@ -210,6 +210,7 @@ async fn every_recording_assembles_whatever_its_chunking() {
         "followup",
         "document",
         "max_tokens",
+        "caching",
     ] {
         let whole = replay(name, 64 * 1024).await;
         let dribbled = replay(name, 7).await;
@@ -264,6 +265,33 @@ async fn a_recorded_reply_cut_off_by_the_output_limit_says_so() {
     let events = replay("max_tokens", 64).await;
 
     assert_eq!(completion(&events).stop, StopReason::MaxTokens);
+}
+
+/// A reply that read its prompt from the cache: OpenAI's input count includes the cached
+/// tokens, and hame's doesn't, so they must be counted once.
+#[tokio::test]
+async fn a_recorded_cache_hit_counts_cached_input_once() {
+    let body = fixture("caching", "sse");
+    let reported = String::from_utf8(body)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(|data| serde_json::from_str::<Value>(data).unwrap())
+        .find(|event| event["type"] == "response.completed")
+        .unwrap()["response"]["usage"]
+        .clone();
+
+    let usage = completion(&replay("caching", 64 * 1024).await).usage;
+
+    assert!(usage.cache_read_tokens > 0, "{reported}");
+    assert_eq!(
+        usage.cache_read_tokens,
+        reported["input_tokens_details"]["cached_tokens"]
+    );
+    assert_eq!(
+        usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens,
+        reported["input_tokens"]
+    );
 }
 
 /// The recorder built the next turn of `reasoning_tool` with this crate, and the real API

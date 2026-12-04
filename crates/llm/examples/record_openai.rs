@@ -13,8 +13,14 @@
 //! built by this crate from the recorded reply (reasoning items included) plus a tool result
 //! and sent to the real API. Its request is saved as `followup.request.json`, so the tests
 //! can check the adapter still builds exactly the request the API accepted.
+//!
+//! Recording `caching` sends a system prompt long enough to be cached (over 1,024 tokens)
+//! twice and saves the second reply, whose usage reads from the cache. Naming
+//! `compare_instructions` sends the same prompt in top-level `instructions` instead and
+//! prints both runs' cached tokens; it saves nothing and only runs when named.
 
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use hame_llm::Request;
@@ -188,6 +194,79 @@ async fn followup_request(
     Ok(followup)
 }
 
+/// A system prompt of about 2,500 tokens, starting with `nonce` so earlier runs can't have
+/// cached it.
+fn long_system_prompt(nonce: u128) -> String {
+    let rules: String = (1..=120)
+        .map(|n| {
+            format!(
+                "Rule {n}: when a question concerns topic number {n}, answer in at most {n} \
+                 words and mention the number {n} once.\n"
+            )
+        })
+        .collect();
+
+    format!("Run {nonce}. Be brief, and follow these rules.\n{rules}")
+}
+
+/// Sends `body` twice and returns the second reply, after checking it read from the cache.
+async fn send_twice(
+    client: &reqwest::Client,
+    key: &str,
+    name: &str,
+    body: &Value,
+) -> Result<(u64, Vec<u8>), Box<dyn std::error::Error>> {
+    send(client, key, name, body).await?;
+    let second = send(client, key, name, body).await?;
+    let cached = openai::assemble(&second, MODEL, PROVIDER)
+        .await?
+        .usage
+        .cache_read_tokens;
+
+    Ok((cached, second))
+}
+
+/// Records `caching`, and with `compare` also measures the same prompt sent in
+/// `instructions`.
+async fn record_caching(
+    client: &reqwest::Client,
+    key: &str,
+    out: &Path,
+    record: bool,
+    compare: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let mut request = request(
+        vec![Block::text("What does rule 7 say?")],
+        vec![],
+        "low",
+        2_000,
+    );
+
+    if record {
+        request.system = Some(long_system_prompt(nonce));
+        let body = serde_json::to_value(ResponsesRequest::new(&request, PROVIDER)?)?;
+        let (cached, bytes) = send_twice(client, key, "caching", &body).await?;
+        println!("developer message: {cached} cached input tokens on the second request");
+        if cached == 0 {
+            return Err("the second request read nothing from the cache; record it again".into());
+        }
+        save(out, "caching.sse", &bytes)?;
+    }
+
+    if compare {
+        // A different nonce, so this prompt starts uncached too.
+        let system = long_system_prompt(nonce + 1);
+        request.system = None;
+        let mut body = serde_json::to_value(ResponsesRequest::new(&request, PROVIDER)?)?;
+        body["instructions"] = Value::String(system);
+        let (cached, _) = send_twice(client, key, "compare_instructions", &body).await?;
+        println!("instructions: {cached} cached input tokens on the second request");
+    }
+
+    Ok(())
+}
+
 async fn send(
     client: &reqwest::Client,
     key: &str,
@@ -226,6 +305,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/openai");
     std::fs::create_dir_all(&out)?;
     let client = reqwest::Client::new();
+
+    let compare = only.iter().any(|n| n == "compare_instructions");
+    if wanted("caching") || compare {
+        record_caching(&client, &key, &out, wanted("caching"), compare).await?;
+    }
 
     for (name, request) in scenarios() {
         // The follow-up depends on reasoning_tool, so recording either records both.
