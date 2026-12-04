@@ -37,6 +37,69 @@ A **provider** is one account hame sends model requests to: your Anthropic API k
 - With no provider added, the TUI asks you to add one.
 - With one provider, its type's default model is everyone's default. Config comes in only to choose differently: a global default model, or a workspace using another provider's models ([config.md](config.md)).
 
+## Quota
+
+**Decided:** a provider reports what's left of its account's allowance, where it can, and clients show it: plan windows, credits and spend limits.
+
+```rust
+// Sketch.
+/// What a provider last reported about its account's allowance.
+pub struct Quota {
+    pub windows: Vec<Window>,
+    pub balances: Vec<Balance>,
+    pub observed_at: i64,
+}
+
+/// A usage window of a plan: 5-hour, weekly, or a per-model limit.
+pub struct Window {
+    pub id: String,              // stable: "5h", "weekly", "spark-weekly"
+    pub label: String,           // "Weekly"
+    pub used_percent: f32,
+    pub resets_at: Option<i64>,
+    pub model: Option<String>,   // set for a per-model limit
+}
+
+/// One pot of money or credits: prepaid credit, a spending limit, or both
+/// (e.g. Claude's extra usage). At least one is set.
+pub struct Balance {
+    pub label: String,            // "Extra usage"
+    pub unit: String,             // "USD", "credits"
+    pub remaining: Option<f64>,   // prepaid credit left
+    pub spend: Option<Spend>,     // spending against a limit
+}
+
+pub struct Spend {
+    pub spent: f64,
+    pub limit: f64,
+    pub resets_at: Option<i64>,   // e.g. monthly
+}
+```
+
+- **One pot, shown together:** "$42.10 left", "$20 of $100 this month", or both: "Extra usage: $40.00 left · $20 of $100 this month".
+- **Used up when either part is:** no credit left (exhausted, since no reset comes on its own) or the limit reached (limited until `resets_at`).
+
+- **Allowance only.** Throughput limits (an API's requests and tokens per minute, a bucket that refills in seconds) aren't quota: retries handle them through `retry-after` ([agent-loop.md](agent-loop.md)).
+- **Display amounts.** Balances are `f64`: they're shown, never used for accounting.
+
+### Where it comes from
+
+Providers report allowance differently, so a provider (built-in or plugin) can supply it three ways:
+
+| Source | Examples | Cost |
+|---|---|---|
+| **In passing:** a response's headers or stream carry it, and the adapter emits it as an event | subscription windows in response headers; a usage event in the stream | nothing |
+| **On request:** the provider has an endpoint for it | OpenRouter's key and credits endpoints, DeepSeek's balance endpoint (to verify) | one request |
+| **On a limit error:** the error carries a reset time, when there is one | a spend cap; ChatGPT token sharing's `usage_limit_exceeded` | nothing |
+
+A provider that offers none of these (a plain API key, whose remaining credit no API reports; a local server) has no quota, and clients show none.
+
+### What the daemon does with it
+
+- **Keeps the latest per provider,** merging what arrives, in memory only: the next response or poll fills it again after a restart. It isn't session history, so it never enters the event log.
+- **Shares it over gossip,** with fallback's entry states, so every node sees the same numbers.
+- **Polls only while it's shown:** while a client is displaying usage, and once after a limit error. Responses keep it current otherwise.
+- **Clients** read it with `provider.quota` and get live updates; the TUI shows windows with their resets, balances and spend limits.
+
 ## Fallback
 
 **Decided:** an optional, ordered list of models to use when one runs out. One mechanism covers all of these:
@@ -62,12 +125,13 @@ Each entry has a state:
 | State | Meaning |
 |---|---|
 | available | usable now |
-| limited until T | hit a rate or usage limit; T comes from the provider's reset or retry-after information |
-| exhausted | quota used up for the billing period |
+| limited until T | a window or spend limit is used up, or a limit error arrived; T is its reset, or a back-off when the provider gives none |
+| exhausted | prepaid credit used up; no reset comes on its own |
 | broken | invalid key, expired login, revoked |
 
 - **Sticky per session.** A session stays on one entry as long as it works; switching has a real cost (below), so it doesn't rotate on every request.
-- **Move on at limits.** On a rate-limit or quota error, the session moves to the next available entry and continues. If none is available, it pauses until the earliest reset and notifies the user.
+- **Skip what's known to be used up.** An entry whose [quota](#quota) shows a window at 100%, a spend limit reached or no credit left is skipped until it resets, so no request is spent finding out. Entries never switch early at a threshold.
+- **Move on at limits.** On a usage-limit or quota error, the session moves to the next available entry and continues. If none is available, it pauses until the earliest reset and notifies the user.
 - **Move back on reset.** When an earlier entry resets, sessions return to it at the next turn boundary, since a later one usually costs more (e.g. API credits after a subscription). That costs one cache miss.
 - **Shared state.** Entry states spread over gossip, so when one node learns an account is limited, other nodes skip it instead of hitting the same error.
 

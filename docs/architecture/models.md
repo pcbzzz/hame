@@ -63,7 +63,7 @@ One event enum for all providers:
 ```
 MessageStart · BlockStart{index, kind} · TextDelta · ReasoningDelta
 ToolInputDelta{partial_json} · BlockStop · Usage{input, output, cache_read, cache_write}
-Stop{ EndTurn | ToolUse | MaxTokens | Refusal{category} | Paused | Other } · Error
+Stop{ EndTurn | ToolUse | MaxTokens | Refusal{category} | Paused | Other } · Quota · Error
 ```
 
 - Tool inputs stream as partial JSON, so a large file write shows up as it's generated. The agent loop **validates the final input against the tool's schema** before running anything, because a truncated stream can parse into an incomplete input.
@@ -81,8 +81,15 @@ trait Provider: Send + Sync {
     fn stream(&self, req: &Request) -> BoxFuture<'_, Result<BoxStream<'static, Result<Event, LlmError>>, LlmError>>;
     /// Checks a credential with a call that costs nothing.
     fn verify(&self) -> BoxFuture<'_, Result<(), LlmError>>;
+    /// The models the account can use.
+    fn models(&self) -> BoxFuture<'_, Result<Vec<ModelInfo>, LlmError>>;
+    /// What's left of the account's allowance, for providers with an endpoint for it.
+    /// Decided, not built.
+    fn quota(&self) -> BoxFuture<'_, Result<Option<Quota>, LlmError>>;
 }
 ```
+
+- **Quota** ([providers.md](providers.md#quota)) also arrives in passing: an adapter that finds allowance numbers in a response's headers or stream emits them as a `Quota` event, and a limit error carries its reset time when the provider sends one.
 
 - **The caller drives the stream.** Each event is read and parsed from the HTTP response when the agent loop asks for it: no background task or channel between them. When the loop stops asking, reading stops; dropping the stream closes the connection and cancels the request.
 - The trait is object-safe, so the loop holds `Arc<dyn Provider>`.

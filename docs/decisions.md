@@ -281,3 +281,7 @@ The canonical conversation types stay in `proto`, since session events store the
 ### D83. Models come from the providers' APIs, cached by the daemon
 Each provider lists its models (limits and reasoning levels included); the daemon caches the list per provider and refreshes it when the provider is added, daily, and when a session names a model it lacks. The only model id in code is each provider type's default. See [models.md](architecture/models.md#model-catalog).
 **Why:** a hardcoded list goes stale with every release and can't cover providers like OpenRouter or a local server; the providers already report what their models can do.
+
+### D84. Providers report quota: plan windows, credits and spend limits
+A provider reports what's left of its account's allowance from response headers or stream events, from an optional endpoint call, or as a reset time on a limit error; plugins get the same three hooks. The daemon keeps the latest per provider in memory, shares it over gossip, polls only while a client shows it, and fallback skips entries known to be used up. Throughput limits aren't quota. See [providers.md](architecture/providers.md#quota).
+**Why:** providers expose allowance in different places (headers, endpoints, only errors), and users with several accounts need to see what's left and have fallback avoid spending a request to find out an account is out.

@@ -79,6 +79,19 @@ end
 At every level, a provider plugin also:
 
 - declares its models for the catalog: context window, reasoning levels, capabilities, pricing
+- can report its account's [quota](providers.md#quota) (plan windows, credits, spend limits) the same three ways a built-in adapter does: from a response's headers or stream, from an optional `quota` function the daemon calls for an endpoint, and as a reset time on a limit error
+
+  ```lua
+  -- Sketch, not the final API.
+  quota = function(ctx, cred)
+    local key = ctx.http.get_json("https://example.com/api/key", { authorization = "Bearer " .. cred.key })
+    return { balances = { { label = "Credits", unit = "USD", spend = { spent = key.usage, limit = key.limit } } } }
+  end,
+  on_response = function(ctx, res)           -- headers of every response
+    return { windows = { { id = "weekly", label = "Weekly", used_percent = tonumber(res.headers["x-weekly-used"]) } } }
+  end,
+  ```
+
 - hands back raw provider payloads, so the event log can rebuild requests byte-for-byte
 - stores secrets only through the `credential` host API, so its providers sync and fall back like built-in ones ([providers.md](providers.md))
 
