@@ -26,7 +26,16 @@ impl<'a> ResponsesRequest<'a> {
                 strict: false,
             })
             .collect();
-        let mut input = Vec::new();
+        let mut input: Vec<_> = request
+            .system
+            .iter()
+            .map(|system| {
+                InputItem::Item(ItemParam::Message {
+                    role: ApiRole::Developer,
+                    content: MessageContent::Text(system.clone()),
+                })
+            })
+            .collect();
         for message in &request.messages {
             InputItem::push_message(&mut input, message, request, provider)?;
         }
@@ -35,7 +44,6 @@ impl<'a> ResponsesRequest<'a> {
             model: &request.model,
             stream: true,
             store: false,
-            instructions: request.system.as_deref(),
             input,
             tools,
             reasoning: Reasoning {
@@ -192,7 +200,7 @@ mod tests {
     fn request(messages: Vec<Message>) -> Request {
         Request {
             model: "gpt-6.2-astra".into(),
-            system: Some("Be brief.".into()),
+            system: None,
             messages,
             tools: vec![],
             reasoning: None,

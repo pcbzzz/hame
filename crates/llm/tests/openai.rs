@@ -87,7 +87,6 @@ async fn a_streamed_reply_arrives_from_a_stateless_request() {
         "history is sent each time, never stored"
     );
     assert_eq!(sent["stream"], true);
-    assert_eq!(sent["instructions"], "Be brief.");
     assert_eq!(
         sent["reasoning"],
         json!({"effort": "high", "summary": "auto"})
@@ -318,7 +317,8 @@ async fn the_adapter_still_replays_the_reply_the_real_api_accepted() {
     let rebuilt =
         serde_json::to_value(ResponsesRequest::new(&history, RECORDED_PROVIDER).unwrap()).unwrap();
 
-    let tail = |body: &Value| body["input"].as_array().unwrap()[1..].to_vec();
+    // Past the system prompt and the opening user message, which this test doesn't rebuild.
+    let tail = |body: &Value| body["input"].as_array().unwrap()[2..].to_vec();
     assert_eq!(
         tail(&rebuilt),
         tail(&accepted),

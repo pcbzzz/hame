@@ -134,7 +134,7 @@ More providers and login types can be added by plugins, which reuse these wire f
 
 ### The OpenAI adapter (built)
 
-- **Responses API, stateless:** `store: false`, so nothing is kept on OpenAI's side and each request carries the whole history. The system prompt goes in `instructions`; mid-conversation system messages become `developer` messages.
+- **Responses API, stateless:** `store: false`, so nothing is kept on OpenAI's side and each request carries the whole history. The system prompt leads `input` as a `developer` message, since GPT-6.2 models never cache top-level `instructions` (measured by opencode, anomalyco/opencode#64544); mid-conversation system messages become `developer` messages too.
 - **Reasoning** uses `reasoning.effort` (left out when no level is chosen) with `summary: "auto"`, so clients can show summaries.
 - **Each output item is one block,** built from the finished item in `response.output_item.done` (reasoning's `encrypted_content` is only complete there) and kept raw: a message becomes text, a function call a tool call, reasoning becomes reasoning. Tool results go back as `function_call_output` items, in place.
 - **Replay:** OpenAI's own items go back unchanged; reasoning only to the provider that produced it. Another format's text and tool calls are rewritten into OpenAI's shapes, and its reasoning is left out; the Anthropic adapter does the same in the other direction.

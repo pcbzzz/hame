@@ -12,8 +12,8 @@ pub struct ResponsesRequest<'a> {
     pub model: &'a str,
     pub stream: bool,
     pub store: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub instructions: Option<&'a str>,
+    /// The system prompt leads `input` as a developer message rather than going in
+    /// `instructions`, which GPT-6.2 models never cache.
     pub input: Vec<InputItem>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<FunctionTool<'a>>,
