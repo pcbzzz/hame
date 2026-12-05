@@ -66,7 +66,8 @@ impl Drop for ConfigSubscription {
 }
 
 impl ConfigService {
-    pub(crate) fn start(paths: &Paths, store: Arc<Store>) -> Arc<Self> {
+    /// Starts the service; `home` is what `~` means in workspace paths.
+    pub(crate) fn start(paths: &Paths, home: PathBuf, store: Arc<Store>) -> Arc<Self> {
         let global_dir = paths.config.clone();
         if let Err(e) = std::fs::create_dir_all(&global_dir) {
             warn!(error = %e, "can't create the config folder");
@@ -78,9 +79,7 @@ impl ConfigService {
         let service = Arc::new(Self {
             global: global_dir.join("config.toml"),
             global_dir,
-            home: std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("/")),
+            home,
             store,
             cache: Mutex::default(),
             watches: Mutex::new(watches),
@@ -394,7 +393,7 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         let paths = Paths::in_folder(&root.join("home"));
         let store = Store::open(&paths.database()).unwrap();
-        let service = ConfigService::start(&paths, store);
+        let service = ConfigService::start(&paths, root.join("user"), store);
         Env {
             _dir: dir,
             root,

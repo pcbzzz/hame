@@ -226,7 +226,7 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         let paths = Paths::in_folder(&root.join("home"));
         let store = Store::open(&paths.database()).unwrap();
-        let config = ConfigService::start(&paths, store.clone());
+        let config = ConfigService::start(&paths, root.join("user"), store.clone());
         let gate = ConfiguredGate {
             config,
             store: store.clone(),

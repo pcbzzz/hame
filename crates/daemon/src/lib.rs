@@ -32,6 +32,8 @@ use tracing::{info, warn};
 pub enum RunError {
     #[error("a daemon is already running")]
     AlreadyRunning,
+    #[error("cannot find your home folder, which `~` in permission rules and workspaces means")]
+    NoHome,
     #[error("socket path {0} is too long for this OS (max {max} bytes); set HAME_HOME to a shorter folder", max = hame_platform::socket::MAX_PATH_LEN)]
     SocketPathTooLong(PathBuf),
     #[error("opening the session store: {0}")]
@@ -92,6 +94,8 @@ pub(crate) struct Shared {
 
 /// Runs the daemon until `stop` completes or a client calls `daemon.shutdown`.
 pub async fn run(paths: Paths, stop: impl Future<Output = ()>) -> Result<(), RunError> {
+    // `HOME` on Unix, falling back to the account's entry; the user profile on Windows.
+    let home = std::env::home_dir().ok_or(RunError::NoHome)?;
     paths
         .runtime
         .create_private_dir()
@@ -128,7 +132,7 @@ pub async fn run(paths: Paths, stop: impl Future<Output = ()>) -> Result<(), Run
         secrets,
         connector,
     ));
-    let config = config::ConfigService::start(&paths, store.clone());
+    let config = config::ConfigService::start(&paths, home.clone(), store.clone());
     let agents = agent::Agents::new(
         store.clone(),
         Arc::new(agent::models::ConfiguredModels {
@@ -140,7 +144,7 @@ pub async fn run(paths: Paths, stop: impl Future<Output = ()>) -> Result<(), Run
             config: Arc::clone(&config),
             store: store.clone(),
             paths: paths.clone(),
-            home: std::env::var_os("HOME").map_or_else(|| "/".into(), Into::into),
+            home,
             shell: std::env::var("SHELL")
                 .ok()
                 .and_then(|shell| hame_shell::Shell::from_path(&shell)),
