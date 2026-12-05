@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use hame_platform::fs::PrivatePath;
 use hame_platform::paths::Paths;
 use hame_proto::control::session::{
     AbortReason, Answer, InboxItem, InputId, InputMode, PromptId, SendMode, SessionEvent,
@@ -257,9 +258,7 @@ impl Agents {
             .collect();
 
         let json = serde_json::to_vec(&paused).expect("session ids serialize");
-        let tmp = self.paused_file.with_extension("json.tmp");
-        std::fs::write(&tmp, json)?;
-        std::fs::rename(&tmp, &self.paused_file)?;
+        self.paused_file.write_private_atomic(&json)?;
         info!(sessions = paused.len(), "paused for a restart");
 
         Ok(())

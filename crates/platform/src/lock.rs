@@ -56,9 +56,8 @@ mod tests {
     /// free.
     #[test]
     fn a_second_process_is_refused_until_the_first_is_gone() {
-        let dir = std::env::temp_dir().join(format!("hame-lock-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("test.lock");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.lock");
 
         {
             let _first = SingletonLock::acquire(&path).unwrap();
@@ -67,7 +66,5 @@ mod tests {
             assert!(matches!(second, Err(LockError::Held)), "{second:?}");
         }
         SingletonLock::acquire(&path).expect("free again once the holder is gone");
-
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

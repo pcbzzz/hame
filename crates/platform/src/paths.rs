@@ -175,10 +175,6 @@ impl Paths {
         self.runtime.join("supervisor.lock")
     }
 
-    pub fn supervisor_log(&self) -> PathBuf {
-        self.state.join("supervisor.log")
-    }
-
     /// One folder per command the supervisor runs: its output, metadata and exit status.
     pub fn processes(&self) -> PathBuf {
         self.state.join("processes")
