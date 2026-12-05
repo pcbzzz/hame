@@ -50,52 +50,16 @@ pub trait Handler: Send + Sync + Sized + 'static {
         async move {
             let (reader, writer) = tokio::io::split(stream);
             let (mut reader, mut writer) = (FrameReader::new(reader), FrameWriter::new(writer));
-
-            let hello: Hello = match tokio::time::timeout(HELLO_TIMEOUT, reader.read()).await {
-                Ok(Ok(hello)) => hello,
-                Ok(Err(e)) => return debug!(error = %e, "connection closed before its hello"),
-                Err(_) => return debug!("caller sent no hello in time"),
+            let Some(protocol_version) =
+                accept::<Self::Service, _, _>(&mut reader, &mut writer).await
+            else {
+                return;
             };
-            let reply = hello.negotiate::<Self::Service>();
-            if let Err(e) = writer.write(&reply).await {
-                return debug!(error = %e, "could not send the handshake reply");
-            }
-            let protocol_version = match reply {
-                HelloReply::Welcome(welcome) => welcome.protocol_version,
-                HelloReply::Rejected(rejected) => {
-                    return info!(caller = %hello.client.kind, "rejected: {}", rejected.message);
-                }
-            };
-            debug!(caller = %hello.client.kind, version = %hello.client.version, protocol_version, "connected");
 
-            let (out, mut out_rx) = mpsc::channel::<Outgoing>(OUTGOING_BUFFER);
-            let writer_task = tokio::spawn(async move {
-                while let Some((message, written)) = out_rx.recv().await {
-                    if let Err(e) = writer.write(&message).await {
-                        debug!(error = %e, "caller went away");
-                        break;
-                    }
-                    let _ = written.send(());
-                }
-            });
+            let (out, out_rx) = mpsc::channel::<Outgoing>(OUTGOING_BUFFER);
             let (in_tx, in_rx) = mpsc::channel::<ClientMessage>(64);
-            let reader_task = tokio::spawn(async move {
-                loop {
-                    match reader.read::<ClientMessage>().await {
-                        Ok(message) => {
-                            if in_tx.send(message).await.is_err() {
-                                break;
-                            }
-                        }
-                        Err(FrameError::Closed) => break,
-                        Err(e) => {
-                            warn!(error = %e, "dropping the connection after an unreadable frame");
-                            break;
-                        }
-                    }
-                }
-            });
-
+            let writer_task = tokio::spawn(write_all(writer, out_rx));
+            let reader_task = tokio::spawn(read_all(reader, in_tx));
             Connection {
                 handler: self,
                 protocol_version,
@@ -103,8 +67,82 @@ pub trait Handler: Send + Sync + Sized + 'static {
             }
             .run(in_rx)
             .await;
+
             reader_task.abort();
             let _ = writer_task.await;
+        }
+    }
+}
+
+/// The handshake: reads the caller's hello and answers it. The agreed protocol version, or
+/// `None` if the caller is gone or was rejected.
+async fn accept<S, R, W>(reader: &mut FrameReader<R>, writer: &mut FrameWriter<W>) -> Option<u32>
+where
+    S: Service,
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let hello: Hello = match tokio::time::timeout(HELLO_TIMEOUT, reader.read()).await {
+        Ok(Ok(hello)) => hello,
+        Ok(Err(e)) => {
+            debug!(error = %e, "connection closed before its hello");
+            return None;
+        }
+        Err(_) => {
+            debug!("caller sent no hello in time");
+            return None;
+        }
+    };
+    let reply = hello.negotiate::<S>();
+    if let Err(e) = writer.write(&reply).await {
+        debug!(error = %e, "could not send the handshake reply");
+        return None;
+    }
+
+    match reply {
+        HelloReply::Welcome(welcome) => {
+            debug!(caller = %hello.client.kind, version = %hello.client.version, protocol_version = welcome.protocol_version, "connected");
+            Some(welcome.protocol_version)
+        }
+        HelloReply::Rejected(rejected) => {
+            info!(caller = %hello.client.kind, "rejected: {}", rejected.message);
+            None
+        }
+    }
+}
+
+/// Writes outgoing messages until the connection closes; the only writer to the stream.
+async fn write_all<W: AsyncWrite + Unpin>(
+    mut writer: FrameWriter<W>,
+    mut out_rx: mpsc::Receiver<Outgoing>,
+) {
+    while let Some((message, written)) = out_rx.recv().await {
+        if let Err(e) = writer.write(&message).await {
+            debug!(error = %e, "caller went away");
+            break;
+        }
+        let _ = written.send(());
+    }
+}
+
+/// Reads the caller's messages until it goes away. Reads happen here rather than in a
+/// `select!`, where a cancelled read could lose half a frame.
+async fn read_all<R: AsyncRead + Unpin>(
+    mut reader: FrameReader<R>,
+    in_tx: mpsc::Sender<ClientMessage>,
+) {
+    loop {
+        match reader.read::<ClientMessage>().await {
+            Ok(message) => {
+                if in_tx.send(message).await.is_err() {
+                    break;
+                }
+            }
+            Err(FrameError::Closed) => break,
+            Err(e) => {
+                warn!(error = %e, "dropping the connection after an unreadable frame");
+                break;
+            }
         }
     }
 }

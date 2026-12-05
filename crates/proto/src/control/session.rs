@@ -93,7 +93,8 @@ pub struct Remember {
 pub enum AbortReason {
     /// The user interrupted. Completed blocks stay in the conversation.
     Interrupted,
-    /// The daemon stopped mid-response. Completed blocks stay in the conversation.
+    /// The daemon shut down or crashed mid-response. Completed blocks stay in the
+    /// conversation.
     Restart,
     /// The request failed; the response is left out of later requests.
     Error,
@@ -105,7 +106,7 @@ pub enum AbortReason {
 pub enum TurnOutcome {
     /// The model finished.
     Done,
-    /// The user interrupted it, or the daemon stopped during it.
+    /// The user interrupted it, or the daemon shut down or crashed during it.
     Interrupted,
     /// It couldn't continue; `message` says why.
     Failed { message: String },
@@ -244,7 +245,6 @@ impl SessionEvent {
             .as_object_mut()
             .and_then(|object| object.remove("type"))
             .expect("events serialize to objects tagged with their type");
-
         let kind = kind.as_str().expect("event types are strings").to_string();
 
         Some((kind, EVENT_VERSION, payload))

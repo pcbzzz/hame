@@ -33,11 +33,7 @@ pub struct FrameWriter<W>(FramedWrite<W, LengthDelimitedCodec>);
 
 impl<R: AsyncRead + Unpin> FrameReader<R> {
     pub fn new(reader: R) -> Self {
-        let codec = LengthDelimitedCodec::builder()
-            .max_frame_length(MAX_FRAME_LEN)
-            .new_codec();
-
-        Self(FramedRead::new(reader, codec))
+        Self(FramedRead::new(reader, codec()))
     }
 
     /// Reads and decodes one message. [`FrameError::Closed`] when the stream ends cleanly
@@ -51,11 +47,7 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
 
 impl<W: AsyncWrite + Unpin> FrameWriter<W> {
     pub fn new(writer: W) -> Self {
-        let codec = LengthDelimitedCodec::builder()
-            .max_frame_length(MAX_FRAME_LEN)
-            .new_codec();
-
-        Self(FramedWrite::new(writer, codec))
+        Self(FramedWrite::new(writer, codec()))
     }
 
     /// Writes one message as a frame and flushes.
@@ -65,6 +57,13 @@ impl<W: AsyncWrite + Unpin> FrameWriter<W> {
 
         Ok(())
     }
+}
+
+/// The length-delimited codec both directions use.
+fn codec() -> LengthDelimitedCodec {
+    LengthDelimitedCodec::builder()
+        .max_frame_length(MAX_FRAME_LEN)
+        .new_codec()
 }
 
 #[cfg(test)]
