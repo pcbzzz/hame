@@ -2,11 +2,13 @@
 //! (docs/architecture/tools.md). Names, inputs, limits and result shapes follow Claude
 //! Code's tools (D75); descriptions and messages are our own wording.
 
+mod bash;
 mod edit;
 mod files;
 mod glob;
 mod grep;
 mod read;
+mod task_stop;
 mod write;
 
 use std::collections::BTreeMap;
@@ -20,6 +22,9 @@ use hame_proto::conversation::{Block, ToolDef};
 use hame_store::Blobs;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use tokio::sync::watch;
+
+use crate::commands::CommandService;
 
 pub(crate) use files::FileStates;
 
@@ -46,18 +51,32 @@ impl ToolOutput {
     }
 }
 
-/// Where a call runs.
+/// Which call it is and where it runs.
 #[derive(Debug, Clone)]
 pub(crate) struct ToolContext {
     pub session: SessionId,
+    /// The tool call's id.
+    pub call: String,
+    /// The session's current folder.
     pub working_dir: PathBuf,
+    /// Set for a restart: a command left running is picked up by the next daemon.
+    pub pause: watch::Receiver<bool>,
+}
+
+impl ToolContext {
+    /// The context for one call of a batch.
+    pub(crate) fn for_call(&self, id: &str) -> Self {
+        Self {
+            call: id.to_string(),
+            ..self.clone()
+        }
+    }
 }
 
 /// What a call would touch, for the permission check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Access {
     /// Run a shell command.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the Bash tool"))]
     Command(String),
     /// Read a file or folder (absolute).
     Read(PathBuf),
@@ -103,6 +122,10 @@ impl Access {
     }
 }
 
+/// The result recorded for a tool call that was stopped or never ran because the user
+/// interrupted.
+pub(crate) const INTERRUPTED_TOOL: &str = "[The user interrupted this tool call]";
+
 /// Results longer than this (in characters) are saved to a file, and the agent gets a
 /// preview with the path.
 pub(crate) const DEFAULT_RESULT_LIMIT: usize = 50_000;
@@ -126,6 +149,23 @@ pub(crate) trait Tool: Send + Sync {
     }
 
     fn run(&self, input: Value, ctx: ToolContext) -> BoxFuture<'_, ToolOutput>;
+
+    /// The result for a call an interrupt stopped.
+    fn interrupted(&self, _ctx: &ToolContext) -> ToolOutput {
+        ToolOutput::error(INTERRUPTED_TOOL)
+    }
+
+    /// Whether a running call is left for the next daemon at a restart, instead of being
+    /// waited for.
+    fn outlives_restart(&self) -> bool {
+        false
+    }
+
+    /// Whether a call a restart paused had already started, so it's picked up rather than
+    /// checked and run again.
+    fn started<'a>(&'a self, _ctx: &'a ToolContext) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
 }
 
 /// The tools a session can use, by name.
@@ -148,8 +188,16 @@ impl Tools {
     }
 
     /// The built-in tools. `files` remembers what each session has read.
-    pub(crate) fn builtin(files: Arc<FileStates>, blobs: Blobs) -> Self {
+    pub(crate) fn builtin(
+        files: Arc<FileStates>,
+        blobs: Blobs,
+        commands: Arc<CommandService>,
+    ) -> Self {
         Self::with(vec![
+            Arc::new(bash::Bash {
+                commands: Arc::clone(&commands),
+            }),
+            Arc::new(task_stop::TaskStop { commands }),
             Arc::new(read::Read {
                 files: Arc::clone(&files),
                 blobs,

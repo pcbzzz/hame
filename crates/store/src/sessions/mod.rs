@@ -25,7 +25,8 @@ pub struct Written {
 }
 
 /// The `sessions` columns [`SessionInfo::from_row`] reads.
-const COLUMNS: &str = "id, title, working_dir, created_at, archived_at, last_seq, state";
+const COLUMNS: &str =
+    "id, title, working_dir, current_dir, created_at, archived_at, last_seq, state";
 
 /// Sessions and their event logs.
 #[derive(Debug)]
@@ -136,8 +137,9 @@ impl Sessions<'_> {
     ) -> Result<Written, StoreError> {
         let session = self.0.conn.query_row(
             &format!(
-                "INSERT INTO sessions (id, title, working_dir, created_at, archived_at, last_seq)
-                 VALUES (?1, ?2, ?3, ?4, NULL, 0)
+                "INSERT INTO sessions
+                 (id, title, working_dir, current_dir, created_at, archived_at, last_seq)
+                 VALUES (?1, ?2, ?3, ?3, ?4, NULL, 0)
                  RETURNING {COLUMNS}"
             ),
             params![Uuid::now_v7(), title, working_dir, self.0.now],
@@ -250,6 +252,12 @@ impl Sessions<'_> {
             SessionEvent::Unarchived => {
                 conn.execute("UPDATE sessions SET archived_at = NULL WHERE id = ?1", [id])?;
             }
+            SessionEvent::CurrentDirChanged { dir } => {
+                conn.execute(
+                    "UPDATE sessions SET current_dir = ?2 WHERE id = ?1",
+                    params![id, dir],
+                )?;
+            }
             SessionEvent::TurnStarted { .. } | SessionEvent::PermissionAnswered { .. } => {
                 self.set_state(id, SessionState::Running)?;
             }
@@ -300,6 +308,7 @@ impl FromRow for SessionInfo {
             id: row.get("id")?,
             title: row.get("title")?,
             working_dir: row.get("working_dir")?,
+            current_dir: row.get("current_dir")?,
             created_at: row.get("created_at")?,
             archived: row.get::<_, Option<i64>>("archived_at")?.is_some(),
             last_seq: row.get("last_seq")?,

@@ -3,6 +3,7 @@
 //! until told to stop.
 
 mod agent;
+mod commands;
 mod config;
 mod connection;
 mod providers;
@@ -18,13 +19,14 @@ use hame_platform::fs::PrivatePath;
 use hame_platform::lock::{LockError, SingletonLock};
 use hame_platform::paths::Paths;
 use hame_platform::socket;
-use hame_shell::{SearchPath, Shell};
+use hame_shell::SearchPath;
 use hame_store::{Blobs, Store, StoreError};
 use interprocess::local_socket::tokio::Listener;
 use interprocess::local_socket::tokio::prelude::*;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
+pub use commands::shell::LoginShell;
 pub use secrets::SecretStoreKind;
 
 /// What a daemon is configured by, read from the environment by the binary.
@@ -33,11 +35,14 @@ pub struct Options {
     pub paths: Paths,
     /// What `~` means in permission rules and workspace paths.
     pub home: PathBuf,
-    /// The login shell commands run in; `None` for a shell we don't know.
-    pub shell: Option<Shell>,
-    /// Where commands find programs: the daemon's `PATH`, from whoever started it.
+    /// The shell commands run in.
+    pub shell: LoginShell,
+    /// Where commands find programs when a session has no snapshot of the user's shell:
+    /// the daemon's `PATH`, from whoever started it.
     pub search_path: SearchPath,
     pub secret_store: SecretStoreKind,
+    /// The `hame` binary, started as `hame supervisor` to run commands.
+    pub program: PathBuf,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -46,11 +51,13 @@ pub enum OptionsError {
     NoHome,
     #[error("unknown HAME_SECRET_STORE value `{0}` (use keychain, file or auto)")]
     UnknownSecretStore(String),
+    #[error("cannot find the hame binary, which runs the process supervisor: {0}")]
+    NoProgram(std::io::Error),
 }
 
 impl Options {
     /// Options from the process environment: `HOME` (the user profile on Windows), `SHELL`,
-    /// `PATH` and `HAME_SECRET_STORE`.
+    /// `PATH` and `HAME_SECRET_STORE`, and the running binary.
     pub fn from_env(paths: Paths) -> Result<Self, OptionsError> {
         // Falls back to the account's entry on Unix when `HOME` isn't set.
         let home = std::env::home_dir().ok_or(OptionsError::NoHome)?;
@@ -64,11 +71,10 @@ impl Options {
         Ok(Self {
             paths,
             home,
-            shell: std::env::var("SHELL")
-                .ok()
-                .and_then(|shell| Shell::from_path(&shell)),
+            shell: LoginShell::from_env(std::env::var("SHELL").ok().as_deref()),
             search_path: SearchPath::new(&std::env::var_os("PATH").unwrap_or_default()),
             secret_store,
+            program: std::env::current_exe().map_err(OptionsError::NoProgram)?,
         })
     }
 }
@@ -130,6 +136,7 @@ pub(crate) struct Shared {
     pub providers: Arc<providers::ProviderService>,
     pub config: Arc<config::ConfigService>,
     pub agents: Arc<agent::Agents>,
+    pub commands: Arc<commands::CommandService>,
     pub blobs: Blobs,
 }
 
@@ -182,8 +189,10 @@ impl Daemon {
 
         let (shutdown_tx, shutdown) = watch::channel(false);
         let shared = Arc::new(Shared::new(options, store, blobs, shutdown_tx)?);
-        // Turns the last daemon was in the middle of end as interrupted (D73).
-        shared.agents.recover().await?;
+        // Turns the last daemon was in the middle of end as interrupted, and their commands
+        // are stopped; paused ones continue (D73).
+        let interrupted = shared.agents.recover().await?;
+        shared.commands.recover(&interrupted).await?;
 
         let listener = socket_path.bind()?;
         info!(pid = std::process::id(), socket = %socket_path.as_path().display(), "daemon started");
@@ -236,8 +245,23 @@ impl Shared {
             shell,
             search_path,
             secret_store,
+            program,
         } = options;
         let connector = Connector::new().map_err(RunError::Http)?;
+        let shells = Arc::new(commands::shell::Shells::new(
+            shell,
+            paths.clone(),
+            home.clone(),
+            search_path,
+        ));
+        let (wake, mut notices) = tokio::sync::mpsc::unbounded_channel();
+        let commands = commands::CommandService::new(
+            paths.clone(),
+            program,
+            store.clone(),
+            Arc::clone(&shells),
+            wake,
+        );
 
         let providers = Arc::new(providers::ProviderService::new(
             store.clone(),
@@ -251,19 +275,30 @@ impl Shared {
                 config: Arc::clone(&config),
                 providers: Arc::clone(&providers),
             }),
-            tools::Tools::builtin(Arc::new(tools::FileStates::default()), blobs.clone()),
+            tools::Tools::builtin(
+                Arc::new(tools::FileStates::default()),
+                blobs.clone(),
+                Arc::clone(&commands),
+            ),
             Arc::new(agent::gate::ConfiguredGate {
                 config: Arc::clone(&config),
                 store: store.clone(),
                 paths: paths.clone(),
                 home,
-                shell,
-                search_path,
+                shells,
             }),
             agent::LoopOptions::default(),
             &paths,
             blobs.clone(),
         );
+
+        // A background command's notice starts a turn in an idle session.
+        let woken = Arc::clone(&agents);
+        tokio::spawn(async move {
+            while let Some(session) = notices.recv().await {
+                woken.wake(session);
+            }
+        });
 
         Ok(Self {
             started: Instant::now(),
@@ -273,6 +308,7 @@ impl Shared {
             providers,
             config,
             agents,
+            commands,
             blobs,
         })
     }

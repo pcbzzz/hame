@@ -1097,6 +1097,7 @@ dependencies = [
  "hame-proto",
  "hame-shell",
  "hame-store",
+ "hame-supervisor",
  "ignore",
  "image",
  "interprocess",

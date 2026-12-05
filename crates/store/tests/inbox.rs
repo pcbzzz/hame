@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use hame_proto::control::session::{
-    InboxItem, InputMode, SessionEvent, SessionId, SessionState, TurnOutcome,
+    InboxItem, InputKind, InputMode, SessionEvent, SessionId, SessionState, TurnOutcome,
 };
 use hame_store::{Store, StoreError};
 use uuid::Uuid;
@@ -29,7 +29,12 @@ async fn add(store: &Arc<Store>, session: SessionId, text: &str, mode: InputMode
             w.sessions().append(
                 session,
                 SessionEvent::InputAdded {
-                    item: InboxItem { id, text, mode },
+                    item: InboxItem {
+                        id,
+                        text,
+                        mode,
+                        kind: InputKind::Message,
+                    },
                 },
             )
         })
@@ -78,12 +83,14 @@ async fn items_wait_in_order_and_can_be_changed() {
             InboxItem {
                 id: a,
                 text: "first, edited".into(),
-                mode: InputMode::Queue
+                mode: InputMode::Queue,
+                kind: InputKind::Message,
             },
             InboxItem {
                 id: b,
                 text: "second".into(),
-                mode: InputMode::Steer
+                mode: InputMode::Steer,
+                kind: InputKind::Message,
             },
         ]
     );
@@ -131,7 +138,8 @@ async fn delivery_takes_the_current_text_and_ends_waiting() {
         SessionEvent::InputDelivered {
             id,
             text: "final".into(),
-            mode: InputMode::Steer
+            mode: InputMode::Steer,
+            kind: InputKind::Message,
         }
     );
     assert!(
@@ -171,7 +179,8 @@ async fn delivery_takes_the_current_text_and_ends_waiting() {
                 SessionEvent::InputDelivered {
                     id,
                     text: "x".into(),
-                    mode: InputMode::Queue
+                    mode: InputMode::Queue,
+                    kind: InputKind::Message,
                 }
             ))
             .await,

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use hame_platform::paths::Paths;
 use hame_platform::socket::ConnectError;
+use hame_platform::spawn::Background;
 use interprocess::local_socket::tokio::Stream;
 use tracing::debug;
 
@@ -34,13 +35,13 @@ impl AutoStart {
     /// If several clients do this at once, the daemon's lock lets exactly one start; the
     /// others exit with "already running" and every client connects to the winner.
     pub(crate) async fn start_and_connect(&self, paths: &Paths) -> Result<Stream, ClientError> {
-        let log = paths.daemon_log();
-        let pid = hame_platform::spawn::start_daemon(&self.program, paths).map_err(|source| {
-            ClientError::StartFailed {
+        let log = Background::Daemon.log(paths);
+        let pid = Background::Daemon
+            .start(&self.program, paths)
+            .map_err(|source| ClientError::StartFailed {
                 log: log.clone(),
                 source,
-            }
-        })?;
+            })?;
         debug!(pid, "started daemon");
 
         let deadline = Instant::now() + START_TIMEOUT;

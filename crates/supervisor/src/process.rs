@@ -2,7 +2,8 @@
 //! to one file (so output survives even a supervisor crash), and its exit recorded on disk.
 //!
 //! Each command has a folder `processes/<id>/` holding `meta.json` (what was run, pid,
-//! start marker), `output`, and, once it has ended, `exit.json`.
+//! start marker, where its output goes) and, once it has ended, `exit.json`. The output
+//! file is wherever the daemon asked.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -78,6 +79,7 @@ pub(crate) struct Meta {
     pub start_marker: Option<String>,
     pub argv: Vec<String>,
     pub cwd: Option<String>,
+    pub output: String,
 }
 
 /// Every command this supervisor knows about, running or ended.
@@ -155,9 +157,13 @@ impl Registry {
 
         dir.create_private_dir()
             .map_err(ProcessError::io(format!("creating {}", dir.display())))?;
-        let output_path = dir.join("output");
-        let output = open_private_append(&output_path)
-            .map_err(ProcessError::io("creating the output file"))?;
+        let output = open_private_append(Path::new(&spec.output)).map_err(|source| {
+            let _ = std::fs::remove_dir_all(&dir);
+            ProcessError::Io {
+                context: format!("creating {}", spec.output),
+                source,
+            }
+        })?;
         let stderr = output
             .try_clone()
             .map_err(ProcessError::io("sharing the output file"))?;
@@ -196,6 +202,7 @@ impl Registry {
                 .expect("looking up a start marker doesn't panic"),
             argv: spec.argv.clone(),
             cwd: spec.cwd.clone(),
+            output: spec.output.clone(),
         };
         write_json(&dir.join("meta.json"), &meta)?;
 
@@ -204,7 +211,7 @@ impl Registry {
             pid,
             started_at: meta.started_at,
             state: ProcessState::Running,
-            output: output_path.display().to_string(),
+            output: spec.output,
         };
         self.lock().processes.insert(spec.id.clone(), info.clone());
         info!(id = %spec.id, pid, "started command");

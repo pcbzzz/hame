@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex};
 use hame_platform::fs::PrivatePath;
 use hame_platform::paths::Paths;
 use hame_proto::control::session::{
-    AbortReason, Answer, InboxItem, InputId, InputMode, PromptId, SendMode, SessionEvent,
-    SessionId, SessionState, TurnOutcome,
+    AbortReason, Answer, InboxItem, InputId, InputKind, InputMode, PromptId, SendMode,
+    SessionEvent, SessionId, SessionState, TurnOutcome,
 };
 use hame_proto::conversation::Block;
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
@@ -27,7 +27,7 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::tools::Tools;
+use crate::tools::{INTERRUPTED_TOOL, Tools};
 use gate::Gate;
 pub(crate) use live::Live;
 use models::ModelSource;
@@ -136,6 +136,7 @@ impl Agents {
                 SendMode::Steer => InputMode::Steer,
                 SendMode::Queue | SendMode::Now => InputMode::Queue,
             },
+            kind: InputKind::Message,
         };
         self.store
             .write(move |w| {
@@ -192,7 +193,7 @@ impl Agents {
 
     /// Starts the session's runner unless one is going; a going one notices the wake.
     /// During a restart nothing starts: the next daemon delivers the message.
-    fn wake(self: &Arc<Self>, session: SessionId) {
+    pub(crate) fn wake(self: &Arc<Self>, session: SessionId) {
         let mut slots = self.slots();
         let slot = slots.entry(session).or_insert_with(Slot::new);
         slot.control.wake();
@@ -272,8 +273,9 @@ impl Agents {
     /// never stopped; turns a shutdown or crash left running end as interrupted (the open
     /// response is marked aborted and unfinished tool calls get an "interrupted" result),
     /// and their waiting messages wait for the next send. Messages sent to a session with
-    /// no turn running as the last daemon stopped are delivered.
-    pub(crate) async fn recover(self: &Arc<Self>) -> Result<(), StoreError> {
+    /// no turn running as the last daemon stopped are delivered. Returns the sessions whose
+    /// turns ended as interrupted.
+    pub(crate) async fn recover(self: &Arc<Self>) -> Result<Vec<SessionId>, StoreError> {
         let paused = take_paused(&self.paused_file);
 
         let (interrupted, waiting) = {
@@ -319,7 +321,7 @@ impl Agents {
                         for tool_use_id in open.tool_calls {
                             let result = SessionEvent::ToolResult {
                                 tool_use_id,
-                                content: vec![Block::text(history::INTERRUPTED_TOOL)],
+                                content: vec![Block::text(INTERRUPTED_TOOL)],
                                 is_error: true,
                             };
                             tx.sessions().append(info.id, result)?;
@@ -334,7 +336,7 @@ impl Agents {
                 })
                 .await?
         };
-        for session in interrupted {
+        for session in &interrupted {
             info!(%session, "ended a turn the last daemon left running");
         }
 
@@ -350,7 +352,7 @@ impl Agents {
             self.start(slot, session, false);
         }
 
-        Ok(())
+        Ok(interrupted)
     }
 }
 

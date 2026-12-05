@@ -1,9 +1,13 @@
-//! The daemon's side of the supervisor connection: connect, then typed supervisor calls.
+//! The daemon's side of the supervisor connection: connect (starting the supervisor when
+//! none answers), then typed supervisor calls.
 
 use std::ops::Deref;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use hame_platform::paths::Paths;
 use hame_platform::socket::ConnectError;
+use hame_platform::spawn::Background;
 use hame_proto::rpc::client::{self, Client};
 use hame_proto::rpc::handshake::Hello;
 use hame_proto::supervisor::Supervisor;
@@ -14,6 +18,10 @@ pub enum ClientError {
     NotRunning,
     #[error("could not connect to the supervisor: {0}")]
     Connect(std::io::Error),
+    #[error("could not start the supervisor: {0}")]
+    Start(std::io::Error),
+    #[error("the supervisor didn't start within {0:?}")]
+    StartTimedOut(Duration),
     #[error("supervisor: {0}")]
     Rpc(#[from] client::Error),
 }
@@ -34,7 +42,39 @@ impl SupervisorClient {
 
         Ok(Self(Client::connect(stream, &hello).await?))
     }
+
+    /// Connects to the running supervisor, first starting `program supervisor` detached if
+    /// none answers. Its lock lets exactly one of several started at once run.
+    pub async fn connect_or_start(paths: &Paths, program: &Path) -> Result<Self, ClientError> {
+        match Self::connect(paths).await {
+            Err(ClientError::NotRunning) => {}
+            connected => return connected,
+        }
+        Background::Supervisor
+            .start(program, paths)
+            .map_err(ClientError::Start)?;
+
+        let deadline = Instant::now() + START_TIMEOUT;
+        let mut delay = Duration::from_millis(10);
+        loop {
+            match Self::connect(paths).await {
+                Err(ClientError::NotRunning) if Instant::now() < deadline => {
+                    tokio::time::sleep(delay).await;
+                    delay = (delay * 2).min(MAX_RETRY_DELAY);
+                }
+                Err(ClientError::NotRunning) => {
+                    return Err(ClientError::StartTimedOut(START_TIMEOUT));
+                }
+                connected => return connected,
+            }
+        }
+    }
 }
+
+/// How long a started supervisor gets to come up.
+const START_TIMEOUT: Duration = Duration::from_secs(5);
+/// The longest wait between connection attempts while it starts.
+const MAX_RETRY_DELAY: Duration = Duration::from_millis(200);
 
 impl Deref for SupervisorClient {
     type Target = Client<Supervisor>;

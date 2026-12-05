@@ -19,6 +19,9 @@ pub enum StoreError {
     /// The inbox item was already delivered or cancelled (or never existed).
     #[error("message {0} is no longer waiting")]
     InputNotWaiting(InputId),
+    /// The inbox item is a notice from the daemon, which can't be edited or switched.
+    #[error("{0} is a notice; it can be cancelled but not changed")]
+    NotChangeable(InputId),
     #[error("invalid event: {0}")]
     InvalidEvent(String),
     #[error(
@@ -52,6 +55,7 @@ impl From<StoreError> for ErrorBody {
             | StoreError::ProviderNotFound(_)
             | StoreError::ProjectNotFound(_) => ErrorCode::NotFound,
             StoreError::InputNotWaiting(_)
+            | StoreError::NotChangeable(_)
             | StoreError::InvalidEvent(_)
             | StoreError::ProviderExists(_) => ErrorCode::InvalidParams,
             StoreError::Closed => ErrorCode::ShuttingDown,

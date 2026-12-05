@@ -14,6 +14,7 @@
 //! See docs/architecture/event-log.md.
 
 mod blobs;
+mod commands;
 mod db;
 mod error;
 mod grants;
@@ -24,6 +25,7 @@ mod sessions;
 mod store;
 
 pub use blobs::Blobs;
+pub use commands::{Command, Commands};
 pub use db::SCHEMA_VERSION;
 pub use error::StoreError;
 pub use grants::{Grant, Grants};

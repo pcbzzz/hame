@@ -1,6 +1,7 @@
 //! The supervisor run in-process against a temporary folder, driven through its client.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use hame_platform::paths::Paths;
@@ -56,12 +57,16 @@ async fn start() -> Running {
     }
 }
 
+/// Where the tests' commands write their output, as the daemon would name it.
+static OUTPUTS: LazyLock<tempfile::TempDir> = LazyLock::new(|| tempfile::tempdir().unwrap());
+
 fn spec(id: &str, argv: &[&str]) -> Spawn {
     Spawn {
         id: id.into(),
         argv: argv.iter().map(|s| s.to_string()).collect(),
         cwd: None,
         env: vec![],
+        output: OUTPUTS.path().join(id).display().to_string(),
     }
 }
 
@@ -113,7 +118,7 @@ async fn a_commands_output_and_exit_code_are_kept() {
     let failed = run_to_exit(&client, spec("fail", &["sh", "-c", "exit 3"])).await;
     assert_eq!(code(&failed), Some(3));
     // The exit is also recorded on disk, for daemons that weren't connected.
-    let exit = Path::new(&failed.output).with_file_name("exit.json");
+    let exit = s.paths.processes().join("fail").join("exit.json");
     assert!(
         std::fs::read_to_string(exit)
             .unwrap()

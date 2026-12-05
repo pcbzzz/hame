@@ -47,12 +47,26 @@ pub enum InputMode {
     Steer,
 }
 
+/// Who an inbox item is from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputKind {
+    /// A person's message: editable and switchable until delivered.
+    #[default]
+    Message,
+    /// The daemon telling the agent something happened, such as a background command
+    /// ending. Delivered like a steer; can be cancelled but not changed.
+    Notice,
+}
+
 /// A message waiting in a session's inbox.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboxItem {
     pub id: InputId,
     pub text: String,
     pub mode: InputMode,
+    #[serde(default)]
+    pub kind: InputKind,
 }
 
 /// Where a "don't ask again" grant applies.
@@ -118,6 +132,8 @@ pub struct SessionInfo {
     pub id: SessionId,
     pub title: Option<String>,
     pub working_dir: String,
+    /// Where the next command starts: `working_dir` unless a command left it elsewhere.
+    pub current_dir: String,
     /// Milliseconds since the Unix epoch.
     pub created_at: i64,
     pub archived: bool,
@@ -167,7 +183,13 @@ pub enum SessionEvent {
         id: InputId,
         text: String,
         mode: InputMode,
+        #[serde(default)]
+        kind: InputKind,
     },
+    /// The folder the session's next command starts in, after a command ended somewhere
+    /// else (or back in the session's working directory).
+    #[serde(rename = "session.current_dir_changed")]
+    CurrentDirChanged { dir: String },
     #[serde(rename = "turn.started")]
     TurnStarted {
         model: String,
@@ -578,6 +600,7 @@ mod tests {
                     id: Uuid::nil(),
                     text: "hi".into(),
                     mode: InputMode::Steer,
+                    kind: InputKind::Notice,
                 },
             },
             SessionEvent::InputEdited {
@@ -593,6 +616,10 @@ mod tests {
                 id: Uuid::nil(),
                 text: "hello".into(),
                 mode: InputMode::Queue,
+                kind: InputKind::Message,
+            },
+            SessionEvent::CurrentDirChanged {
+                dir: "/w/src".into(),
             },
             SessionEvent::TurnStarted {
                 model: "m".into(),

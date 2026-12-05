@@ -79,6 +79,12 @@ async fn a_new_supervisor_cleans_up_after_a_killed_one() {
             ],
             cwd: None,
             env: vec![],
+            output: home
+                .paths()
+                .state
+                .join("orphan.output")
+                .display()
+                .to_string(),
         })
         .await
         .unwrap();

@@ -8,9 +8,11 @@
 use std::collections::{HashMap, HashSet};
 
 use hame_proto::control::session::{
-    AbortReason, Answer, InputMode, PromptId, SessionEvent, TurnOutcome,
+    AbortReason, Answer, InputKind, InputMode, PromptId, SessionEvent, TurnOutcome,
 };
 use hame_proto::conversation::{Block, Message, Role, StopReason};
+
+use crate::tools::INTERRUPTED_TOOL;
 
 /// Wraps a message the user sent while the agent was working.
 pub(crate) fn steer_text(text: &str) -> String {
@@ -20,10 +22,6 @@ pub(crate) fn steer_text(text: &str) -> String {
          rather than as a new turn. Take it into account as you continue."
     )
 }
-
-/// The result recorded for a tool call that was stopped or never ran because the user
-/// interrupted.
-pub(crate) const INTERRUPTED_TOOL: &str = "[The user interrupted this tool call]";
 
 /// The note added after an interrupted turn.
 const INTERRUPTED_TURN: &str = "[The user interrupted the request]";
@@ -62,10 +60,12 @@ struct Builder {
 impl Builder {
     fn event(&mut self, event: &SessionEvent) {
         match event {
-            SessionEvent::InputDelivered { text, mode, .. } => {
-                let text = match mode {
-                    InputMode::Steer if self.in_turn => steer_text(text),
-                    InputMode::Steer | InputMode::Queue => text.clone(),
+            SessionEvent::InputDelivered {
+                text, mode, kind, ..
+            } => {
+                let text = match (kind, mode) {
+                    (InputKind::Message, InputMode::Steer) if self.in_turn => steer_text(text),
+                    _ => text.clone(),
                 };
                 self.push(Role::User, vec![Block::text(text)]);
             }
@@ -134,6 +134,7 @@ impl Builder {
                 }
             }
             SessionEvent::Created { .. }
+            | SessionEvent::CurrentDirChanged { .. }
             | SessionEvent::Renamed { .. }
             | SessionEvent::Archived
             | SessionEvent::Unarchived
@@ -286,6 +287,8 @@ pub(crate) struct Paused {
 /// What's already settled in a paused batch of tool calls.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Prior {
+    /// Whether the batch is continuing after a restart; calls may have started already.
+    pub resumed: bool,
     /// Calls with a result.
     pub done: HashSet<String>,
     /// Calls a person allowed.
@@ -354,6 +357,7 @@ impl Paused {
             paused.batch = None;
         }
         paused.prior.prompt = prompts.into_iter().find(|(_, call)| !done.contains(call));
+        paused.prior.resumed = true;
 
         Some(paused)
     }
@@ -371,6 +375,7 @@ mod tests {
             id: Uuid::nil(),
             text: text.into(),
             mode,
+            kind: InputKind::Message,
         }
     }
 

@@ -14,13 +14,15 @@ const MIGRATIONS: &[M<'static>] = &[
     // 1: sessions with their event logs and inboxes; providers (secrets live in the keychain
     // or a private file) and the model lists their APIs last reported; trusted projects, by canonical path; "don't ask again" grants for a session,
     // project or workspace (keyed by the session id or the folder); and every attachment an
-    // event refers to, so attachment files nothing refers to can be swept.
+    // event refers to, so attachment files nothing refers to can be swept; and commands the
+    // supervisor runs for sessions, until their end is handled.
     M::up(
         r"
     CREATE TABLE sessions (
         id          BLOB PRIMARY KEY,
         title       TEXT,
         working_dir TEXT    NOT NULL,
+        current_dir TEXT    NOT NULL,
         created_at  INTEGER NOT NULL,
         archived_at INTEGER,
         last_seq    INTEGER NOT NULL,
@@ -44,7 +46,8 @@ const MIGRATIONS: &[M<'static>] = &[
         session  BLOB    NOT NULL REFERENCES sessions(id),
         position INTEGER NOT NULL,
         text     TEXT    NOT NULL,
-        mode     TEXT    NOT NULL
+        mode     TEXT    NOT NULL,
+        kind     TEXT    NOT NULL
     ) STRICT;
 
     CREATE INDEX inbox_by_session ON inbox (session, position);
@@ -84,6 +87,12 @@ const MIGRATIONS: &[M<'static>] = &[
 
     CREATE TABLE attachments (
         hash TEXT PRIMARY KEY
+    ) STRICT;
+
+    CREATE TABLE commands (
+        id         TEXT PRIMARY KEY,
+        session    BLOB    NOT NULL REFERENCES sessions(id),
+        background INTEGER NOT NULL
     ) STRICT;
     ",
     ),

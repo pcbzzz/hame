@@ -28,6 +28,9 @@ pub struct Spawn {
     /// Added to (or overriding) the supervisor's environment.
     #[serde(default)]
     pub env: Vec<(String, String)>,
+    /// The file stdout and stderr go to (absolute; its folder must exist). The daemon picks
+    /// it so agents can read it; the supervisor's own records stay in its folder.
+    pub output: String,
 }
 
 impl Method for Spawn {
@@ -185,6 +188,7 @@ mod tests {
             argv: vec!["echo".into(), "hi".into()],
             cwd: Some("/w".into()),
             env: vec![("A".into(), "1".into())],
+            output: "/t/bash-1.output".into(),
         });
         survives_the_wire(List {});
         survives_the_wire(Signal {
@@ -204,6 +208,7 @@ mod tests {
             argv: vec!["true".into()],
             cwd: None,
             env: vec![],
+            output: "/t/out".into(),
         };
 
         assert!(spawn("bash-01_a").has_valid_id());

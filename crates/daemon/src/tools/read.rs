@@ -377,7 +377,9 @@ pub(super) mod tests {
     pub(crate) fn ctx(dir: &Path) -> ToolContext {
         ToolContext {
             session: Uuid::nil(),
+            call: "call-1".into(),
             working_dir: dir.to_path_buf(),
+            pause: tokio::sync::watch::channel(false).1,
         }
     }
 

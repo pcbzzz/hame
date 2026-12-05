@@ -2,7 +2,9 @@
 //! change only while waiting, and delivery takes an item's current text in the same
 //! transaction that removes it.
 
-use hame_proto::control::session::{InboxItem, InputId, InputMode, Seq, SessionEvent, SessionId};
+use hame_proto::control::session::{
+    InboxItem, InputId, InputKind, InputMode, Seq, SessionEvent, SessionId,
+};
 use rusqlite::{OptionalExtension, Row, params};
 
 use super::Written;
@@ -18,7 +20,7 @@ impl Inbox<'_> {
     /// The messages waiting in a session's inbox, oldest first.
     pub fn waiting(&self, session: SessionId) -> Result<Vec<InboxItem>, StoreError> {
         let mut stmt = self.0.conn.prepare_cached(
-            "SELECT id, text, mode FROM inbox WHERE session = ?1 ORDER BY position",
+            "SELECT id, text, mode, kind FROM inbox WHERE session = ?1 ORDER BY position",
         )?;
         let rows = stmt.query_map([session], InboxItem::from_row)?;
 
@@ -38,6 +40,7 @@ impl Inbox<'_> {
             id: item,
             text: waiting.text,
             mode: waiting.mode,
+            kind: waiting.kind,
         };
 
         sessions.commit(info, event)
@@ -55,20 +58,27 @@ impl Inbox<'_> {
         match event {
             SessionEvent::InputAdded { item } => {
                 conn.execute(
-                    "INSERT INTO inbox (id, session, position, text, mode)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![item.id, session, seq, item.text, Named(item.mode)],
+                    "INSERT INTO inbox (id, session, position, text, mode, kind)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        item.id,
+                        session,
+                        seq,
+                        item.text,
+                        Named(item.mode),
+                        Named(item.kind)
+                    ],
                 )?;
             }
             SessionEvent::InputEdited { id, text } => {
-                self.still_waiting(session, *id)?;
+                self.changeable(session, *id)?;
                 conn.execute(
                     "UPDATE inbox SET text = ?2 WHERE id = ?1",
                     params![id, text],
                 )?;
             }
             SessionEvent::InputModeChanged { id, mode } => {
-                self.still_waiting(session, *id)?;
+                self.changeable(session, *id)?;
                 conn.execute(
                     "UPDATE inbox SET mode = ?2 WHERE id = ?1",
                     params![id, Named(*mode)],
@@ -84,11 +94,22 @@ impl Inbox<'_> {
         Ok(())
     }
 
+    /// Fails unless the item is a message still waiting in this session: notices can't be
+    /// changed.
+    fn changeable(&self, session: SessionId, id: InputId) -> Result<(), StoreError> {
+        match self.still_waiting(session, id)?.kind {
+            InputKind::Message => Ok(()),
+            InputKind::Notice => Err(StoreError::NotChangeable(id)),
+        }
+    }
+
     /// The item, if it's still waiting in this session.
     fn still_waiting(&self, session: SessionId, id: InputId) -> Result<InboxItem, StoreError> {
         self.0
             .conn
-            .prepare_cached("SELECT id, text, mode FROM inbox WHERE id = ?1 AND session = ?2")?
+            .prepare_cached(
+                "SELECT id, text, mode, kind FROM inbox WHERE id = ?1 AND session = ?2",
+            )?
             .query_row([id, session], InboxItem::from_row)
             .optional()?
             .ok_or(StoreError::InputNotWaiting(id))
@@ -101,6 +122,7 @@ impl FromRow for InboxItem {
             id: row.get("id")?,
             text: row.get("text")?,
             mode: row.get::<_, Named<InputMode>>("mode")?.0,
+            kind: row.get::<_, Named<InputKind>>("kind")?.0,
         })
     }
 }

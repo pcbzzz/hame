@@ -29,10 +29,10 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 use super::gate::Gate;
-use super::history::{self, INTERRUPTED_TOOL, Paused, Prior};
+use super::history::{self, Paused, Prior};
 use super::live::Live;
 use super::models::{ModelChoice, ModelSource};
-use crate::tools::{Tool, ToolContext, ToolOutput, Tools};
+use crate::tools::{INTERRUPTED_TOOL, Tool, ToolContext, ToolOutput, Tools};
 
 /// Limits for retries and continuations.
 #[derive(Debug, Clone, Copy)]
@@ -271,14 +271,25 @@ impl Runner {
             Ok(choice) => choice,
             Err(message) => return self.end(TurnOutcome::Failed { message }).await.map(Some),
         };
-        let ctx = ToolContext {
-            session: self.session,
-            working_dir: PathBuf::from(&working_dir),
-        };
 
-        self.work(&choice, &ctx, since, Some(paused))
-            .await
-            .map(Some)
+        self.work(&choice, since, Some(paused)).await.map(Some)
+    }
+
+    /// Where the next batch of tool calls runs: the session's current folder.
+    async fn context(&self) -> Result<ToolContext, StoreError> {
+        let session = self.session;
+        let info = self
+            .store
+            .read(move |r| r.sessions().get(session))
+            .await?
+            .ok_or(StoreError::NotFound(session))?;
+
+        Ok(ToolContext {
+            session,
+            call: String::new(),
+            working_dir: PathBuf::from(info.current_dir),
+            pause: self.pause.clone(),
+        })
     }
 
     async fn working_dir(&self) -> Result<String, StoreError> {
@@ -320,12 +331,8 @@ impl Runner {
             Ok(choice) => choice,
             Err(message) => return self.end(TurnOutcome::Failed { message }).await,
         };
-        let ctx = ToolContext {
-            session: self.session,
-            working_dir: PathBuf::from(&working_dir),
-        };
 
-        self.work(&choice, &ctx, since, None).await
+        self.work(&choice, since, None).await
     }
 
     /// The turn's loop: request, run the tools asked for, deliver steers, until the model
@@ -333,7 +340,6 @@ impl Runner {
     async fn work(
         &self,
         choice: &ModelChoice,
-        ctx: &ToolContext,
         since: u64,
         mut paused: Option<Paused>,
     ) -> Result<End, StoreError> {
@@ -386,7 +392,8 @@ impl Runner {
                     if self.paused() {
                         return Ok(End::Paused);
                     }
-                    match self.run_tools(&blocks, ctx, since, &prior).await? {
+                    let ctx = self.context().await?;
+                    match self.run_tools(&blocks, &ctx, since, &prior).await? {
                         ToolsEnd::Continue => {
                             self.deliver_steers().await?;
                         }
@@ -647,11 +654,12 @@ impl Runner {
                 }
                 (Some(tool), true) => tool,
             };
-            if prior.allowed.contains(id) {
+            let call = ctx.for_call(id);
+            if prior.allowed.contains(id) || (prior.resumed && tool.started(&call).await) {
                 approved.push((id.clone(), tool, input.clone()));
                 continue;
             }
-            let access = tool.access(input, ctx);
+            let access = tool.access(input, &call);
             let asked = match &prior.prompt {
                 Some((prompt, call)) if call == id => self.answer(*prompt, since).await?,
                 _ => match self
@@ -730,7 +738,8 @@ impl Runner {
     }
 
     /// Runs approved calls in parallel and records each result. On an interrupt, the
-    /// calls still running are stopped and get an "interrupted" result.
+    /// calls still running are stopped and get an "interrupted" result. On a restart's
+    /// pause, calls that outlive restarts are left for the next daemon; the rest finish.
     async fn run_approved(
         &self,
         approved: Vec<(String, Arc<dyn Tool>, Value)>,
@@ -740,25 +749,40 @@ impl Runner {
         let mut running = JoinSet::new();
         let mut calls = HashMap::new();
         for (id, tool, input) in approved {
-            let ctx = ctx.clone();
-            let limit = tool.result_limit();
-            let handle = running.spawn(async move { tool.run(input, ctx).await });
-            calls.insert(handle.id(), (id, limit));
+            let call = ctx.for_call(&id);
+            let running_tool = Arc::clone(&tool);
+            let run = call.clone();
+            let handle = running.spawn(async move { running_tool.run(input, run).await });
+            calls.insert(handle.id(), (id, tool, call, handle));
         }
         let mut interrupt = self.control.interrupt.subscribe();
+        let mut pause = self.pause.clone();
+        let mut left_running = false;
         loop {
             let joined = tokio::select! {
                 joined = running.join_next_with_id() => joined,
                 () = interrupted(&mut interrupt, since) => {
                     // Dropping the futures stops the tools.
                     running.abort_all();
-                    for (id, _) in calls.into_values() {
-                        self.interrupted_result(id).await?;
+                    for (id, tool, call, _) in calls.into_values() {
+                        self.tool_result(id, tool.interrupted(&call)).await?;
                     }
                     return Ok(ToolsEnd::Interrupted);
                 }
+                () = paused(&mut pause), if !left_running => {
+                    left_running = true;
+                    calls.retain(|_, (_, tool, _, handle)| {
+                        let leave = tool.outlives_restart();
+                        if leave {
+                            handle.abort();
+                        }
+                        !leave
+                    });
+                    continue;
+                }
             };
             let (task, output) = match joined {
+                None if left_running => return Ok(ToolsEnd::Paused),
                 None => return Ok(ToolsEnd::Continue),
                 Some(Ok((task, output))) => (task, output),
                 Some(Err(e)) => (
@@ -766,8 +790,8 @@ impl Runner {
                     ToolOutput::error(format!("The tool failed unexpectedly: {e}")),
                 ),
             };
-            if let Some((id, limit)) = calls.remove(&task) {
-                let output = match limit {
+            if let Some((id, tool, _, _)) = calls.remove(&task) {
+                let output = match tool.result_limit() {
                     Some(limit) => self.fit(&id, output, limit).await,
                     None => output,
                 };

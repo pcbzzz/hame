@@ -129,6 +129,17 @@ impl Paths {
         self.temp.join(session)
     }
 
+    /// Where a session's commands write their output, one file per command.
+    pub fn session_tasks(&self, session: &str) -> PathBuf {
+        self.session_temp(session).join("tasks")
+    }
+
+    /// A session's private state, out of agents' reach: its shell snapshot and the folder
+    /// each command ended in.
+    pub fn session_state(&self, session: &str) -> PathBuf {
+        self.state.join("sessions").join(session)
+    }
+
     /// The sessions a daemon paused for a restart, for the next one to continue.
     pub fn paused_sessions(&self) -> PathBuf {
         self.data.join("paused-sessions.json")
@@ -173,6 +184,10 @@ impl Paths {
 
     pub fn supervisor_lock(&self) -> PathBuf {
         self.runtime.join("supervisor.lock")
+    }
+
+    pub fn supervisor_log(&self) -> PathBuf {
+        self.state.join("supervisor.log")
     }
 
     /// One folder per command the supervisor runs: its output, metadata and exit status.

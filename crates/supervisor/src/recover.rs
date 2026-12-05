@@ -67,7 +67,7 @@ async fn recover(path: &Path) -> Option<ProcessInfo> {
         pid: meta.pid,
         started_at: meta.started_at,
         state,
-        output: path.join("output").display().to_string(),
+        output: meta.output,
     })
 }
 

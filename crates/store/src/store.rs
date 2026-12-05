@@ -9,6 +9,7 @@ use hame_proto::control::session::{EventRecord, Seq, SessionId};
 use rusqlite::Connection;
 
 use crate::StoreError;
+use crate::commands::Commands;
 use crate::db::{Readers, Writer};
 use crate::grants::Grants;
 use crate::models::Models;
@@ -189,6 +190,10 @@ impl<'c> Tx<'c> {
 
     pub fn grants(&self) -> Grants<'_> {
         Grants(self)
+    }
+
+    pub fn commands(&self) -> Commands<'_> {
+        Commands(self)
     }
 
     /// Queues an appended event for broadcast after the commit.

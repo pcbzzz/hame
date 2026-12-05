@@ -9,10 +9,10 @@ use hame_permissions::{Anchors, Context, Decision, Rule, RuleSet};
 use hame_platform::paths::Paths;
 use hame_proto::control::config::{Level, Sourced};
 use hame_proto::control::session::{GrantScope, Remember, SessionId};
-use hame_shell::{SearchPath, Shell};
 use hame_store::{Grant, Store};
 use tracing::warn;
 
+use crate::commands::shell::Shells;
 use crate::config::ConfigService;
 use crate::tools::Access;
 
@@ -41,11 +41,9 @@ pub(crate) struct ConfiguredGate {
     pub store: Arc<Store>,
     pub paths: Paths,
     pub home: PathBuf,
-    /// The login shell commands run in.
-    pub shell: Option<Shell>,
-    /// Where commands find programs: the daemon's `PATH`, from whoever started it. A login
-    /// shell's profile can change it.
-    pub search_path: SearchPath,
+    /// The shell commands run in, and each session's snapshot of it, whose `PATH` says
+    /// where commands find programs.
+    pub shells: Arc<Shells>,
 }
 
 impl ConfiguredGate {
@@ -140,13 +138,20 @@ impl Gate for ConfiguredGate {
             ];
             let roots = vec![project_root.clone()];
             let forbidden = self.forbidden();
+            // Only commands need the session's shell, and the first one takes its snapshot.
+            let search_path = match access {
+                Access::Command(_) => Some(self.shells.session(session).await),
+                _ => None,
+            };
             let ctx = Context {
                 mode: settings.mode.value,
                 cwd: &cwd,
                 roots: &roots,
                 home: &self.home,
-                shell: self.shell,
-                search_path: &self.search_path,
+                shell: Some(self.shells.login.kind),
+                search_path: search_path
+                    .as_ref()
+                    .map_or(&self.shells.fallback, |shell| &shell.search_path),
                 rules: &rules,
                 forbidden: &forbidden,
                 session_dirs: &session_dirs,
@@ -211,6 +216,7 @@ fn parse_rule(text: &str, root: &Path, cwd: &Path, home: &Path) -> Option<Rule> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::shell::LoginShell;
     use uuid::Uuid;
 
     struct Env {
@@ -232,8 +238,15 @@ mod tests {
             store: store.clone(),
             paths: paths.clone(),
             home: root.join("user"),
-            shell: Some(Shell::Zsh),
-            search_path: SearchPath::new("/usr/bin:/bin".as_ref()),
+            shells: Arc::new(Shells::new(
+                LoginShell {
+                    path: "/bin/zsh".into(),
+                    kind: hame_shell::Shell::Zsh,
+                },
+                paths.clone(),
+                root.join("user"),
+                hame_shell::SearchPath::new("/usr/bin:/bin".as_ref()),
+            )),
         };
         Env {
             _dir: dir,

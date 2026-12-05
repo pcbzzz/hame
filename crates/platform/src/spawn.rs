@@ -1,27 +1,56 @@
-//! Starting the daemon in the background, detached from whoever started it.
+//! Starting the daemon or the supervisor in the background, detached from whoever started
+//! it.
 
-use std::fs::OpenOptions;
-use std::path::Path;
+use std::fs::{File, OpenOptions};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::fs::PrivatePath;
 use crate::paths::Paths;
 
-/// Starts `program daemon` detached from the caller: in a session of its own with no
-/// controlling terminal, working in the data folder, stdout and stderr appended to the
-/// daemon log. It inherits the caller's environment, so it works out the same folders.
-/// Returns its pid.
-pub fn start_daemon(program: &Path, paths: &Paths) -> std::io::Result<u32> {
-    let log = paths.daemon_log();
-    if let Some(dir) = log.parent() {
-        dir.create_private_dir()?;
-    }
-    paths.data.create_private_dir()?;
-    let log = OpenOptions::new().create(true).append(true).open(&log)?;
+/// A hame process that runs in the background: clients start the daemon, the daemon starts
+/// the supervisor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Background {
+    Daemon,
+    Supervisor,
+}
 
+impl Background {
+    fn subcommand(self) -> &'static str {
+        match self {
+            Background::Daemon => "daemon",
+            Background::Supervisor => "supervisor",
+        }
+    }
+
+    pub fn log(self, paths: &Paths) -> PathBuf {
+        match self {
+            Background::Daemon => paths.daemon_log(),
+            Background::Supervisor => paths.supervisor_log(),
+        }
+    }
+
+    /// Starts `program <subcommand>` detached from the caller: in a session of its own with
+    /// no controlling terminal, working in the data folder, stdout and stderr appended to
+    /// its log. It inherits the caller's environment, so it works out the same folders.
+    /// Returns its pid.
+    pub fn start(self, program: &Path, paths: &Paths) -> std::io::Result<u32> {
+        let log = self.log(paths);
+        if let Some(dir) = log.parent() {
+            dir.create_private_dir()?;
+        }
+        paths.data.create_private_dir()?;
+        let log = OpenOptions::new().create(true).append(true).open(&log)?;
+
+        detached(program, self.subcommand(), paths, log)
+    }
+}
+
+fn detached(program: &Path, subcommand: &str, paths: &Paths, log: File) -> std::io::Result<u32> {
     let mut command = Command::new(program);
     command
-        .arg("daemon")
+        .arg(subcommand)
         .current_dir(&paths.data)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
