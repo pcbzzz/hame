@@ -126,13 +126,24 @@ The conversion happens when a request is built for a model, from what the model 
 - **Shell state doesn't carry over.** Environment variables, aliases and functions set in one call are gone in the next, as in Claude Code.
 - **Output** is stdout and stderr interleaved (one file, D64), cut at 30,000 characters with a note of how many lines were left out; the full output stays in its file and the note gives the path.
 - **A foreground command that hits its timeout moves to the background** instead of being killed, and the agent is told its id and output file.
+- **The command's id is the tool call's id**, which is unique and lets a restarted daemon find the command again.
+
+**How a command runs (decided):**
+
+- **A shell snapshot, taken once per session**, like Codex and Claude Code. On a session's first Bash call the daemon runs your shell as a login shell (`-l`, not interactive) with a script that sources your rc file (`.zshrc`, `.bashrc`) and prints your shell options, functions, aliases and whole exported environment. It runs with stdin from `/dev/null`, in a session of its own with no terminal, under a 10-second timeout; the result is checked by sourcing it once, then kept in the daemon's state folder, where agents can't change it. An interactive startup with oh-my-zsh measured 891 ms here and a login shell without the rc file 30 ms, against 6 ms for a plain shell; paying that on every command is what the snapshot avoids, and it runs profile side effects (an ssh-agent, say) once.
+- **If your profile fails or hangs,** commands run without a snapshot, in the daemon's environment, and the result says so.
+- **Each command** runs under the supervisor as a plain `$SHELL -c` (neither login nor interactive) with a wrapper: source the snapshot, `cd` into the session's current folder, `eval` the command, write `pwd -P` to a file beside the snapshot, and exit with the command's status. zsh still reads `.zshenv`, as in Codex and Claude Code.
+- **The snapshot's `PATH` is the one permission checks use** to find programs, so a check sees the program the command will run.
+- **The current folder is a session event**, recorded when a command leaves it somewhere new, so it survives restarts and replays from the log.
+- **Interrupting** a turn during a foreground command stops its process group: SIGTERM, then SIGKILL if it's still running 5 seconds later. The result says it was interrupted and includes the output so far.
+- **A restart doesn't wait for a foreground command.** The new daemon sees the call has no result, finds the command by its id and waits on it again, with its timeout still counted from when it started. It never asks permission again and never runs the command twice. A shutdown or crash ends the turn as interrupted and stops its foreground commands; background commands keep running.
 
 ### Background commands
 
 **Decided**, like Claude Code today (its separate output-reading tools are retired):
 
 - A background command's output goes to a file in the session's temp folder (below); the agent reads it with Read or `tail` when it wants.
-- **When it exits, the agent is told**: a notice with its id, exit status and output file is delivered at the next safe point of a running turn, like a steer. If the session is idle, the notice starts a turn, the way a sent message does.
+- **When it exits, the agent is told**: a notice with its id, exit status and output file is delivered at the next safe point of a running turn, like a steer. If the session is idle, the notice starts a turn, the way a sent message does. Notices are their own kind of inbox item, so every client sees them; unlike messages they can't be edited or switched to queue.
 - **TaskStop** takes `task_id` and stops the command's whole process group.
 - Commands run under the process supervisor, so they survive daemon restarts; a notice for one that exited while the daemon was down is delivered when it comes back.
 
@@ -199,7 +210,7 @@ Reads and writes outside the project ask by default in every mode except Allow a
 
 **Shell commands are matched by their parts**, as in Claude Code:
 
-- **Commands run in your login shell, like Claude Code, and are parsed with that shell's tree-sitter grammar**: `tree-sitter-bash` for bash, `tree-sitter-zsh` for zsh (it understands zsh's glob qualifiers and expansion flags, which can run code). Commands for any other shell always ask. Unquoted characters some shell expands specially (globs, `~`, `=`, `^`, `#`) keep a word from matching allow rules whatever the grammar.
+- **Commands run in your shell, like Claude Code, and are parsed with that shell's tree-sitter grammar**: `tree-sitter-bash` for bash, `tree-sitter-zsh` for zsh (it understands zsh's glob qualifiers and expansion flags, which can run code). Commands for any other shell always ask. Unquoted characters some shell expands specially (globs, `~`, `=`, `^`, `#`) keep a word from matching allow rules whatever the grammar.
 - `&&`, `||`, `;`, `|`, `&` and newlines separate parts; **every part must be allowed** (by a rule or as read-only, below) for the command to run without asking, and a deny or ask rule matching **any** part applies, including parts nested in `$(...)`, subshells and loops.
 - A command that can't be parsed, or contains something that can't be checked before it runs, always asks; so do commands over 10,000 characters.
 - Harmless environment variables in front (`RUST_LOG=debug cargo test`) and wrappers (`timeout`, `time`, `nice`, `nohup`, `stdbuf`, `command`, `env`, `exec`, `caffeinate`, `ionice`, `setsid`, ...) are looked past when matching allow rules, with their options read the way the real tool reads them; any other variable, including one `env` sets, stops allow rules from matching. A wrapper named by path counts only when the path is in a folder on the shell's `PATH` (relative entries left out), the same trust a bare name gets: `/usr/bin/nice` is `nice`, while `/tmp/nice` is just some program whose arguments aren't read. `sudo`, `doas` and `pkexec` are read through and their command is marked as running with raised privileges: deny and ask rules see it, allow rules never approve it. A wrapper spelling that can't be read (an unknown option, or one that changes the working folder like `env -C`) keeps the command from matching allow rules. Launchers that run another command in a way a prefix can't vouch for (`watch`, `xargs`, `parallel`, `su`, `chroot`, `at`, `coproc`, `strace`, `flock`, `screen`, `tmux`, `find -exec`, ...) never match an allow rule.

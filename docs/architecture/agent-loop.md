@@ -69,7 +69,7 @@ The loop that runs a session's turns: call the model, run the tools it asks for,
 
 ## Restarts
 
-**Decided:** a restart pauses each turn at a safe point and the next daemon continues it as if nothing happened: before the next model request, before a response's tool calls are checked, at an open permission prompt or during a retry's back-off ([daemon.md](daemon.md#restarts-and-upgrades-drain-then-resume)). After a shutdown or a crash, the next daemon treats a turn that was running as interrupted when it starts: whatever was partial is recorded as aborted, each open tool call gets an "interrupted" result, and the inbox is untouched.
+**Decided:** a restart pauses each turn at a safe point and the next daemon continues it as if nothing happened: before the next model request, before a response's tool calls are checked, at an open permission prompt, during a retry's back-off or while a command runs under the supervisor ([daemon.md](daemon.md#restarts-and-upgrades-drain-then-resume)). After a shutdown or a crash, the next daemon treats a turn that was running as interrupted when it starts: whatever was partial is recorded as aborted, each open tool call gets an "interrupted" result, and the inbox is untouched.
 
 ## Stop reasons
 

@@ -285,3 +285,11 @@ Each provider lists its models (limits and reasoning levels included); the daemo
 ### D84. Providers report quota: plan windows, credits and spend limits
 A provider reports what's left of its account's allowance from response headers or stream events, from an optional endpoint call, or as a reset time on a limit error; plugins get the same three hooks. The daemon keeps the latest per provider in memory, shares it over gossip, polls only while a client shows it, and fallback skips entries known to be used up. Throughput limits aren't quota. See [providers.md](architecture/providers.md#quota).
 **Why:** providers expose allowance in different places (headers, endpoints, only errors), and users with several accounts need to see what's left and have fallback avoid spending a request to find out an account is out.
+
+### D85. Commands run from a per-session snapshot of the user's shell
+On a session's first Bash call the daemon sources the user's rc file in a login shell, once, and keeps the shell options, functions, aliases and whole exported environment in the state folder; each command is a plain `$SHELL -c` that sources the snapshot first. Permission checks use the snapshot's `PATH`. See [tools.md](architecture/tools.md#bash).
+**Why:** an interactive startup measured 891 ms here (oh-my-zsh), too slow for every command, and a non-interactive login shell alone skips `.zshrc`, where most PATH changes, aliases and functions live. Codex and Claude Code both snapshot the same way. The whole environment is kept, not just `PATH` as in Claude Code, because the daemon's own environment depends on whoever started it.
+
+### D86. A command's id is its tool call's id, and the daemon starts the supervisor
+The daemon starts `hame supervisor` when none answers, as clients start the daemon, and names each command's output file in the session's tasks folder. A restart doesn't wait for foreground commands: the next daemon finds a call without a result by its id and waits on it again, never running it twice.
+**Why:** the id ties a running command to its call across restarts without another mapping, and output in the tasks folder is readable by agents, unlike the supervisor's own records.
