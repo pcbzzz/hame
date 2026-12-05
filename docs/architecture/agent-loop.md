@@ -116,7 +116,7 @@ Idle, running, waiting for approval and error are stored as events, so a client 
 ## How it runs
 
 - **One runner per active session** in the daemon. It owns the session's conversation events; clients only add to and change the inbox.
-- **Turns start** when a message is sent to an idle session. After an interrupt, a failure or a shutdown, waiting items stay in the inbox until the next message is sent (or one is sent "now").
+- **Turns start** when a message is sent to an idle session. After an interrupt, a failure or a shutdown that cut off a turn, waiting items stay in the inbox until the next message is sent (or one is sent "now"). Items sent as the daemon stopped, to a session with no turn running, are delivered when the next daemon starts.
 - **Before a tool call runs** it's checked ([tools.md](tools.md)): the calls of a response are checked in order, one prompt at a time, then the allowed ones run in parallel. A call declined without a message stops the turn; nothing else in that batch runs.
 - **Providers, tools and the permission check are interfaces,** so tests drive the loop with a scripted model, fake tools and fixed rules.
 - **Calls:** `input.send` (queue, steer or now; returns the item id), `input.edit`, `input.set_mode`, `input.cancel`, `session.interrupt` ([protocol.md](protocol.md)).

@@ -67,7 +67,7 @@ struct Slot {
     control: Arc<Control>,
     /// Whether a runner task is going.
     running: bool,
-    /// Stopped, or kept from starting, by a restart.
+    /// Stopped at a safe point by a restart.
     paused: bool,
 }
 
@@ -190,16 +190,12 @@ impl Agents {
     }
 
     /// Starts the session's runner unless one is going; a going one notices the wake.
-    /// During a restart nothing starts: the next daemon picks the session up.
+    /// During a restart nothing starts: the next daemon delivers the message.
     fn wake(self: &Arc<Self>, session: SessionId) {
         let mut slots = self.slots();
         let slot = slots.entry(session).or_insert_with(Slot::new);
         slot.control.wake();
-        if slot.running {
-            return;
-        }
-        if *self.pause.borrow() {
-            slot.paused = true;
+        if slot.running || *self.pause.borrow() {
             return;
         }
         self.start(slot, session, false);
@@ -248,8 +244,8 @@ impl Agents {
         }
     }
 
-    /// Brings every session to a safe point for a restart and lists the paused ones, and
-    /// those sent messages meanwhile, for the next daemon. Nothing starts afterwards.
+    /// Brings every session to a safe point for a restart and lists the paused ones for the
+    /// next daemon. Nothing starts afterwards.
     pub(crate) async fn pause(&self) -> std::io::Result<()> {
         self.pause.send_replace(true);
         let _ = self.running.subscribe().wait_for(|n| *n == 0).await;
@@ -275,27 +271,47 @@ impl Agents {
 
     /// Picks up after the last daemon (D73): sessions a restart paused continue as if it
     /// never stopped; turns a shutdown or crash left running end as interrupted (the open
-    /// response is marked aborted and unfinished tool calls get an "interrupted" result).
-    /// Waiting messages stay in the inbox.
+    /// response is marked aborted and unfinished tool calls get an "interrupted" result),
+    /// and their waiting messages wait for the next send. Messages sent to a session with
+    /// no turn running as the last daemon stopped are delivered.
     pub(crate) async fn recover(self: &Arc<Self>) -> Result<(), StoreError> {
         let paused = take_paused(&self.paused_file);
 
-        let interrupted = {
+        let (interrupted, waiting) = {
             let paused = paused.clone();
             self.store
                 .write(move |tx| {
                     let mut interrupted = Vec::new();
+                    let mut waiting = Vec::new();
                     for info in tx.sessions().list(true)? {
-                        let running = matches!(
-                            info.state,
-                            SessionState::Running | SessionState::WaitingForApproval
-                        );
-                        if !running || paused.contains(&info.id) {
+                        if paused.contains(&info.id) {
                             continue;
                         }
+                        if info.state == SessionState::Idle {
+                            if tx.inbox().waiting(info.id)?.is_empty() {
+                                continue;
+                            }
+                            // Messages left by an interrupted or failed turn wait for the
+                            // next send.
+                            let events = tx.sessions().log(info.id)?;
+                            let last = events.iter().rev().find_map(|r| match &r.event {
+                                SessionEvent::TurnEnded { outcome } => Some(outcome),
+                                _ => None,
+                            });
+                            if matches!(last, None | Some(TurnOutcome::Done)) {
+                                waiting.push(info.id);
+                            }
+                            continue;
+                        }
+                        if !matches!(
+                            info.state,
+                            SessionState::Running | SessionState::WaitingForApproval
+                        ) {
+                            continue;
+                        }
+
                         let events = tx.sessions().log(info.id)?;
                         let open = history::Unfinished::of(events.iter().map(|r| &r.event));
-
                         if open.response {
                             let reason = AbortReason::Restart;
                             tx.sessions()
@@ -315,7 +331,7 @@ impl Agents {
                         interrupted.push(info.id);
                     }
 
-                    Ok(interrupted)
+                    Ok((interrupted, waiting))
                 })
                 .await?
         };
@@ -328,6 +344,11 @@ impl Agents {
             info!(%session, "resuming a session paused by the restart");
             let slot = slots.entry(session).or_insert_with(Slot::new);
             self.start(slot, session, true);
+        }
+        for session in waiting {
+            info!(%session, "delivering messages sent as the last daemon stopped");
+            let slot = slots.entry(session).or_insert_with(Slot::new);
+            self.start(slot, session, false);
         }
 
         Ok(())

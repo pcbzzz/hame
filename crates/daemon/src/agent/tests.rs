@@ -441,11 +441,20 @@ struct Fixture {
     store: Arc<Store>,
     agents: Arc<Agents>,
     model: Arc<Scripted>,
+    models: Arc<Models>,
+    tools: Tools,
+    blobs: Blobs,
     session: SessionId,
     started: Arc<Notify>,
     release: Arc<Notify>,
     gate: Arc<FixedGate>,
 }
+
+const OPTIONS: LoopOptions = LoopOptions {
+    max_retries: 3,
+    retry_base: Duration::from_millis(5),
+    max_continuations: 3,
+};
 
 /// A session where every call is allowed, for testing the loop itself.
 async fn fixture() -> Fixture {
@@ -473,6 +482,8 @@ async fn fixture_with(
         remembered: Mutex::new(Vec::new()),
     });
     let dir = tempfile::tempdir().unwrap();
+    // The daemon creates its data folder before starting the agents.
+    std::fs::create_dir_all(Paths::in_folder(dir.path()).data).unwrap();
     let store = Store::open(&dir.path().join("hame.db")).unwrap();
     let model = Arc::new(Scripted::default());
     let started = Arc::new(Notify::new());
@@ -492,21 +503,18 @@ async fn fixture_with(
             release: Arc::clone(&release),
         }),
     ]);
+    let models = Arc::new(Models {
+        provider: Arc::clone(&model),
+        fail: fail.map(Into::into),
+    });
     let agents = Agents::new(
         store.clone(),
-        Arc::new(Models {
-            provider: Arc::clone(&model),
-            fail: fail.map(Into::into),
-        }),
-        tools,
+        Arc::clone(&models) as Arc<dyn ModelSource>,
+        tools.clone(),
         Arc::clone(&gate) as Arc<dyn Gate>,
-        LoopOptions {
-            max_retries: 3,
-            retry_base: Duration::from_millis(5),
-            max_continuations: 3,
-        },
+        OPTIONS,
         &Paths::in_folder(dir.path()),
-        blobs,
+        blobs.clone(),
     );
     let working_dir = dir.path().display().to_string();
     let session = store
@@ -520,6 +528,9 @@ async fn fixture_with(
         store,
         agents,
         model,
+        models,
+        tools,
+        blobs,
         session,
         started,
         release,
@@ -528,6 +539,22 @@ async fn fixture_with(
 }
 
 impl Fixture {
+    /// The next daemon, on the same store and folders, once this one has paused.
+    async fn next_daemon(self) -> Self {
+        let agents = Agents::new(
+            self.store.clone(),
+            Arc::clone(&self.models) as Arc<dyn ModelSource>,
+            self.tools.clone(),
+            Arc::clone(&self.gate) as Arc<dyn Gate>,
+            OPTIONS,
+            &Paths::in_folder(self._dir.path()),
+            self.blobs.clone(),
+        );
+        agents.recover().await.unwrap();
+
+        Self { agents, ..self }
+    }
+
     async fn send(&self, text: &str, mode: SendMode) {
         self.agents
             .send(self.session, text.into(), mode)
@@ -1458,4 +1485,91 @@ async fn large_results_are_saved_with_a_preview() {
     assert!(text.contains(&saved.display().to_string()), "{text}");
     assert!(text.len() < 3000);
     assert_eq!(std::fs::read_to_string(&saved).unwrap().len(), 60_000);
+}
+
+// ---- restarts ----
+
+#[tokio::test]
+async fn a_restart_during_a_tool_call_lets_it_finish_and_the_next_daemon_continues_the_turn() {
+    let f = fixture().await;
+    f.model.push(calls(&[("w", "Wait")]));
+    f.model.push(answer("Done waiting."));
+    f.send("go", SendMode::Queue).await;
+    f.started.notified().await;
+
+    // Pausing starts first, so the runner can only stop after the tool.
+    let (paused, ()) = tokio::join!(f.agents.pause(), async { f.release.notify_one() });
+    paused.unwrap();
+    let events = f.events().await;
+    assert_eq!(
+        Fixture::results(&events),
+        [("w".into(), false, "waited".into())]
+    );
+    assert_eq!(outcomes(&events), []);
+    assert_eq!(f.model.requests().len(), 1);
+
+    let f = f.next_daemon().await;
+    let events = f.turns_ended(1).await;
+    assert_eq!(outcomes(&events), [TurnOutcome::Done]);
+    assert_eq!(Fixture::results(&events).len(), 1);
+    assert_eq!(
+        last_user_texts(&f.model.requests()[1]),
+        ["result w: waited"]
+    );
+}
+
+#[tokio::test]
+async fn a_prompt_open_at_a_restart_is_asked_again_under_the_same_id() {
+    let f = gated(PermissionMode::Ask, &[], &[], &[]).await;
+    let mut items = shell_call("a", "cargo build");
+    items.push(done(StopReason::ToolUse));
+    f.model.push(Step::Stream(items));
+    f.model.push(answer("Built."));
+    f.send("build it", SendMode::Queue).await;
+    let (id, ..) = f.prompt(0).await;
+
+    f.agents.pause().await.unwrap();
+    let f = f.next_daemon().await;
+    // The next daemon waits on the prompt once its runner is going.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while f
+        .agents
+        .answer(f.session, id, Answer::Allow { remember: None })
+        .is_err()
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the prompt wasn't asked again"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    let events = f.turns_ended(1).await;
+    assert_eq!(outcomes(&events), [TurnOutcome::Done]);
+    assert_eq!(
+        Fixture::results(&events),
+        [("a".into(), false, "ran \"cargo build\"".into())]
+    );
+    let prompts = events
+        .iter()
+        .filter(|e| matches!(e, SessionEvent::PermissionRequested { .. }))
+        .count();
+    assert_eq!(prompts, 1);
+}
+
+#[tokio::test]
+async fn a_message_sent_during_a_restart_is_delivered_by_the_next_daemon() {
+    let f = fixture().await;
+    f.agents.pause().await.unwrap();
+    f.model.push(answer("Hello from the next daemon."));
+    f.send("hi", SendMode::Queue).await;
+    assert!(f.model.requests().is_empty());
+
+    let f = f.next_daemon().await;
+    let events = f.turns_ended(1).await;
+    assert_eq!(outcomes(&events), [TurnOutcome::Done]);
+    assert_eq!(
+        f.model.requests()[0].messages,
+        vec![Message::user_text("hi")]
+    );
 }
