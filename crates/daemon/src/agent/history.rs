@@ -5,9 +5,11 @@
 //! docs/architecture/agent-loop.md). The same events always build the same messages, so a
 //! growing conversation keeps an identical prefix for the prompt cache.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use hame_proto::control::session::{AbortReason, InputMode, SessionEvent, TurnOutcome};
+use hame_proto::control::session::{
+    AbortReason, Answer, InputMode, PromptId, SessionEvent, TurnOutcome,
+};
 use hame_proto::conversation::{Block, Message, Role, StopReason};
 
 /// Wraps a message the user sent while the agent was working.
@@ -270,6 +272,90 @@ impl Unfinished {
             .filter(|id| !answered.contains(id))
             .collect();
         open
+    }
+}
+
+/// Where a turn paused by a restart stands, for continuing it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Paused {
+    /// The last response's blocks, when some of its tool calls haven't run yet.
+    pub batch: Option<Vec<Block>>,
+    pub prior: Prior,
+}
+
+/// What's already settled in a paused batch of tool calls.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Prior {
+    /// Calls with a result.
+    pub done: HashSet<String>,
+    /// Calls a person allowed.
+    pub allowed: HashSet<String>,
+    /// The prompt left waiting for an answer, and its call.
+    pub prompt: Option<(PromptId, String)>,
+}
+
+impl Paused {
+    /// `None` when no turn is open.
+    pub(crate) fn of<'a>(events: impl IntoIterator<Item = &'a SessionEvent>) -> Option<Self> {
+        let mut open = false;
+        let mut paused = Self::default();
+        let mut blocks = Vec::new();
+        let mut prompts = HashMap::new();
+        for event in events {
+            match event {
+                SessionEvent::TurnStarted { .. } => {
+                    open = true;
+                    paused = Self::default();
+                    prompts.clear();
+                }
+                SessionEvent::TurnEnded { .. } => open = false,
+                SessionEvent::ResponseStarted { .. } => {
+                    blocks.clear();
+                    paused.batch = None;
+                }
+                SessionEvent::BlockCompleted { block, .. } => blocks.push(block.clone()),
+                SessionEvent::ResponseCompleted {
+                    stop: StopReason::ToolUse,
+                    ..
+                } => paused.batch = Some(std::mem::take(&mut blocks)),
+                SessionEvent::ResponseCompleted { .. } | SessionEvent::ResponseAborted { .. } => {
+                    paused.batch = None;
+                }
+                SessionEvent::ToolResult { tool_use_id, .. } => {
+                    paused.prior.done.insert(tool_use_id.clone());
+                }
+                SessionEvent::PermissionRequested {
+                    id, tool_use_id, ..
+                } => {
+                    prompts.insert(*id, tool_use_id.clone());
+                }
+                SessionEvent::PermissionAnswered { id, answer } => {
+                    if let Some(call) = prompts.remove(id)
+                        && matches!(answer, Answer::Allow { .. })
+                    {
+                        paused.prior.allowed.insert(call);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !open {
+            return None;
+        }
+
+        let done = &paused.prior.done;
+        let ran_all = paused.batch.as_ref().is_some_and(|blocks| {
+            blocks.iter().all(|b| match b {
+                Block::ToolUse { id, .. } => done.contains(id),
+                _ => true,
+            })
+        });
+        if ran_all {
+            paused.batch = None;
+        }
+        paused.prior.prompt = prompts.into_iter().find(|(_, call)| !done.contains(call));
+
+        Some(paused)
     }
 }
 

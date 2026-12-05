@@ -96,7 +96,7 @@ If a subscriber falls behind the broadcast buffer, it gets a fresh newest page a
 ## Crashes
 
 - Optionally write a `BlockCheckpoint` every few seconds or KB of output, and delete checkpoints once the block completes.
-- On restart, an unfinished message becomes `MessageAborted`. Provider streams can't be resumed, and a partial reasoning block without its signature can't be sent back anyway.
+- After a shutdown or crash, an unfinished message becomes `MessageAborted`. Provider streams can't be resumed, and a partial reasoning block without its signature can't be sent back anyway.
 
 ## Forks and compaction
 

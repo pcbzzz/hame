@@ -261,7 +261,7 @@ impl Shared {
                 search_path,
             }),
             agent::LoopOptions::default(),
-            paths.results(),
+            &paths,
             blobs.clone(),
         );
 

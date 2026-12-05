@@ -97,7 +97,7 @@ The first exchange on every connection, the same for every service:
 - **Caller → server:** the versions of the service's protocol it supports, its kind and version, and capabilities.
 - **Server → caller:** the chosen version, its own version, and capabilities.
 - A connection carries one service: each has its own socket locally (the daemon's and the supervisor's), and its own ALPN on iroh.
-- If the client's binary is newer than the daemon, it can request an upgrade, which starts the in-place handover ([daemon.md](daemon.md)).
+- If the client's binary is newer than the daemon, it can ask the daemon to restart, which drains and resumes running turns ([daemon.md](daemon.md#restarts-and-upgrades-drain-then-resume)).
 
 Who's connecting:
 

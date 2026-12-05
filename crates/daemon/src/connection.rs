@@ -16,7 +16,7 @@ use hame_proto::control::session::{
     SessionArchive, SessionCreate, SessionEvent, SessionHistory, SessionInfo, SessionInterrupt,
     SessionList, SessionRename, SessionSubscribe, SessionUnarchive, Sessions, SubscriptionItem,
 };
-use hame_proto::control::{Control, DaemonShutdown, DaemonStatus, Status};
+use hame_proto::control::{Control, DaemonRestart, DaemonShutdown, DaemonStatus, Status};
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
 use hame_proto::rpc::server::{Handler, Incoming, Items};
 use hame_proto::rpc::{Done, Method};
@@ -77,6 +77,21 @@ impl Handler for ControlHandler {
             }
             DaemonShutdown::NAME => {
                 let answered = call.run(async |_: DaemonShutdown| Ok(Done {}));
+                let _ = tokio::time::timeout(SHUTDOWN_ANSWER_TIMEOUT, answered).await;
+                let _ = shared.shutdown.send(true);
+            }
+            DaemonRestart::NAME => {
+                // A failed list still stops the daemon: the next one then interrupts the
+                // paused turns, as after a shutdown.
+                let paused = shared.agents.pause().await;
+                let answered = call.run(async |_: DaemonRestart| {
+                    paused.map(|()| Done {}).map_err(|e| {
+                        ErrorBody::new(
+                            ErrorCode::Internal,
+                            format!("listing the paused sessions: {e}"),
+                        )
+                    })
+                });
                 let _ = tokio::time::timeout(SHUTDOWN_ANSWER_TIMEOUT, answered).await;
                 let _ = shared.shutdown.send(true);
             }

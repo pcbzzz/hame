@@ -4,13 +4,15 @@
 mod provider;
 
 use std::process::ExitCode;
+use std::time::Duration;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use hame_client::{AutoStart, Client, ClientError, ConnectOptions};
 use hame_daemon::{Daemon, Options, RunError};
 use hame_platform::paths::Paths;
-use hame_proto::control::{DaemonShutdown, DaemonStatus};
+use hame_platform::socket::ConnectError;
+use hame_proto::control::{DaemonRestart, DaemonShutdown, DaemonStatus};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
@@ -45,8 +47,10 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum DaemonAction {
-    /// Stop the running daemon.
+    /// Stop the running daemon. Turns it was running end as interrupted.
     Stop,
+    /// Restart the daemon, continuing running turns where they paused.
+    Restart,
 }
 
 fn main() -> ExitCode {
@@ -86,6 +90,9 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Some(Command::Daemon {
             action: Some(DaemonAction::Stop),
         }) => stop_daemon(paths).await,
+        Some(Command::Daemon {
+            action: Some(DaemonAction::Restart),
+        }) => restart_daemon(paths).await,
         Some(Command::Status { json }) => status(paths, json).await,
         Some(Command::Supervisor) => run_supervisor(paths).await,
         Some(Command::Provider { action }) => provider::run(&connect(paths).await?, action).await,
@@ -147,6 +154,42 @@ async fn stop_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Err(e) => Err(e.into()),
+    }
+}
+
+/// How long the old daemon gets to exit once it has paused every session.
+const RESTART_EXIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+async fn restart_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
+    match Client::connect(ConnectOptions::new(paths.clone(), "cli")).await {
+        Ok(client) => {
+            client
+                .call(DaemonRestart {})
+                .await
+                .context("asking the daemon to restart")?;
+            wait_until_gone(&paths).await?;
+        }
+        Err(ClientError::NotRunning) => {}
+        Err(e) => return Err(e.into()),
+    }
+    connect(paths).await?;
+    println!("daemon restarted");
+
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Waits until nothing listens on the daemon's socket, which it stops doing as it exits.
+async fn wait_until_gone(paths: &Paths) -> anyhow::Result<()> {
+    let deadline = tokio::time::Instant::now() + RESTART_EXIT_TIMEOUT;
+    loop {
+        match paths.socket().connect().await {
+            Err(ConnectError::Absent) => return Ok(()),
+            Err(ConnectError::Io(e)) => return Err(e).context("waiting for the daemon to exit"),
+            Ok(_) if tokio::time::Instant::now() >= deadline => {
+                anyhow::bail!("the daemon didn't exit within {RESTART_EXIT_TIMEOUT:?}")
+            }
+            Ok(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
     }
 }
 

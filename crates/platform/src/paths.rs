@@ -129,6 +129,11 @@ impl Paths {
         self.temp.join(session)
     }
 
+    /// The sessions a daemon paused for a restart, for the next one to continue.
+    pub fn paused_sessions(&self) -> PathBuf {
+        self.data.join("paused-sessions.json")
+    }
+
     /// Where sessions' large tool results are kept, one folder per session.
     pub fn results(&self) -> PathBuf {
         self.data.join("sessions")

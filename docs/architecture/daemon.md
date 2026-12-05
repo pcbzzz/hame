@@ -21,36 +21,19 @@ Socket paths are limited to about 104 bytes on macOS (108 on Linux); a daemon wh
 - **Clients start it when needed.** A client connects; if nothing answers, it starts the daemon detached (a session of its own with no controlling terminal, working in the data folder, output to the daemon log) and retries with a short backoff. The daemon keeps the client's environment and umask: commands run in a login shell, which rebuilds the environment, and files agents write should get the user's usual permissions.
 - **Optionally as a service.** Register with launchd (macOS) or systemd (Linux user service) so the node stays reachable from other devices when no local client is open. Headless nodes (servers, the x86 box) always run this way.
 
-### Upgrades: in-place handover
+### Restarts and upgrades: drain, then resume
 
-**Decided:** updating never stops running sessions. The new daemon starts alongside the old one and takes sessions over.
+**Decided:** restarting the daemon, for an update or by hand, never interrupts a turn. The old daemon brings every session to a safe point and exits; the new one picks each turn up as if it had never stopped.
 
-- Clients and daemon exchange versions when connecting. If a client is newer than the running daemon, it can ask for an upgrade, which starts a handover.
+- **A restart is asked for explicitly**, with `daemon.restart` (`hame daemon restart`; later also self-update, and a client newer than the daemon). A stop (`hame daemon stop`, ctrl+c, SIGTERM from launchd or systemd) is a shutdown, and a crash is neither: after both, the next daemon ends the turns that were running as interrupted ([agent-loop.md](agent-loop.md#restarts)).
+- **Draining:** no new model request, tool batch or turn starts. Responses already streaming finish and are recorded; tools already running finish and record their results. A session waiting for a permission answer, or backing off before a retry, is already at a safe point. Messages sent meanwhile wait in the inbox. No timeout: a stalled stream already fails on the HTTP read timeout (300 s), and a live one ends at its output limit.
+- **Handing over:** once nothing is in flight, the old daemon writes the sessions it paused (and those sent messages while draining) to a file in the data folder, answers the restart call and exits, releasing the lock. The client that asked starts the new daemon, from its own binary, the way it auto-starts one.
+- **Resuming:** the new daemon reads and deletes that file before anything else, then continues each listed session from its event log: tool calls from the last response without results are checked and run (an open permission prompt is asked again under the same id, and calls already allowed in the batch run without asking again); otherwise the next request is sent; with no turn open, the inbox is delivered as usual.
+- **Client connections** drop with the old daemon; the `client` crate resumes each subscription from its cursor, so there are no gaps.
+- **Running commands** are owned by the process supervisor (below), which outlives the daemon: draining doesn't wait for them, and the new daemon reattaches.
 - Protocol versions are negotiated, so an older client keeps working against a newer daemon within a supported range.
 
-What moves, and how:
-
-| State | How it moves |
-|---|---|
-| History, inbox, open prompts, idle sessions | Already in the event log and database; the new daemon loads them |
-| Client connections | The old daemon passes its listening socket to the new one, so new connections land there. Existing clients reconnect; the `client` crate resumes from its cursor with no gaps, so this is invisible |
-| Running commands | Owned by the process supervisor (below), which outlives the daemon; the new daemon reattaches |
-| A model response mid-stream | Can't move: the HTTPS connection lives in the old process. The old daemon finishes that response, then hands the session over |
-
-The handover:
-
-1. The new daemon starts and takes over the listening socket.
-2. Sessions at a safe point (idle, waiting on the user, or running commands) move immediately.
-3. A session in the middle of a model response stays with the old daemon until that response finishes, then moves. **Each session has exactly one owner at any moment**, so event sequence numbers never collide.
-4. The old daemon exits once it owns nothing. A timeout is the safety net: a stuck response is aborted and retried in the new daemon.
-
-Requirements this puts on us:
-
-- A small, versioned handover protocol between old and new daemons.
-- The new daemon reads the old database (schema migrations).
-- Everything a session needs is reconstructable from the event log and inbox, which the event-sourced design already gives.
-
-If a handover fails, the new daemon recovers the same way it would after a crash: from the event log, marking unfinished responses as aborted and reattaching to the supervisor.
+If the daemon crashes mid-drain, the file is never written, and the next daemon ends the running turns as interrupted.
 
 ## Process supervisor
 

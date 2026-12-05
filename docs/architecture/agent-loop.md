@@ -69,7 +69,7 @@ The loop that runs a session's turns: call the model, run the tools it asks for,
 
 ## Restarts
 
-**Decided:** if the daemon stops in the middle of a turn, the next daemon treats that turn as interrupted when it starts: whatever was partial is recorded as aborted, each open tool call gets an "interrupted" result, and the inbox is untouched. Upgrading without stopping turns (handover) comes in phase 2 ([daemon.md](daemon.md)).
+**Decided:** a restart pauses each turn at a safe point and the next daemon continues it as if nothing happened: before the next model request, before a response's tool calls are checked, at an open permission prompt or during a retry's back-off ([daemon.md](daemon.md#restarts-and-upgrades-drain-then-resume)). After a shutdown or a crash, the next daemon treats a turn that was running as interrupted when it starts: whatever was partial is recorded as aborted, each open tool call gets an "interrupted" result, and the inbox is untouched.
 
 ## Stop reasons
 
@@ -116,7 +116,7 @@ Idle, running, waiting for approval and error are stored as events, so a client 
 ## How it runs
 
 - **One runner per active session** in the daemon. It owns the session's conversation events; clients only add to and change the inbox.
-- **Turns start** when a message is sent to an idle session. After an interrupt, a failure or a restart, waiting items stay in the inbox until the next message is sent (or one is sent "now").
+- **Turns start** when a message is sent to an idle session. After an interrupt, a failure or a shutdown, waiting items stay in the inbox until the next message is sent (or one is sent "now").
 - **Before a tool call runs** it's checked ([tools.md](tools.md)): the calls of a response are checked in order, one prompt at a time, then the allowed ones run in parallel. A call declined without a message stops the turn; nothing else in that batch runs.
 - **Providers, tools and the permission check are interfaces,** so tests drive the loop with a scripted model, fake tools and fixed rules.
 - **Calls:** `input.send` (queue, steer or now; returns the item id), `input.edit`, `input.set_mode`, `input.cancel`, `session.interrupt` ([protocol.md](protocol.md)).

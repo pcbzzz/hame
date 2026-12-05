@@ -238,9 +238,9 @@ The daemon watches the global config always and project and workspace config onl
 Deltas reach subscribers as live items without sequence numbers; a block is stored when it's complete. A client joining mid-response gets a snapshot of the partial response, then the remaining deltas. See [agent-loop.md](architecture/agent-loop.md).
 **Why:** the event log stays small and replayable, and late or reconnecting clients still see the response as it's written.
 
-### D73. A turn cut off by a daemon stop is treated as interrupted
-On startup the partial response is recorded as aborted, open tool calls get an "interrupted" result, and the inbox is left alone.
-**Why:** the history stays valid for the next request and nothing the user typed is lost; handover between versions comes later.
+### D73. A restart drains and resumes turns; a shutdown or crash interrupts them
+A restart (asked for with `daemon.restart`) stops starting new requests, tool batches and turns, lets what's in flight finish, records the paused sessions and exits; the next daemon continues each from its event log as if it had never stopped. After a shutdown or crash, the next daemon records the partial response as aborted, gives open tool calls an "interrupted" result and leaves the inbox alone. See [daemon.md](architecture/daemon.md#restarts-and-upgrades-drain-then-resume).
+**Why:** an update shouldn't cost anyone their turn, and a turn paused at a safe point continues exactly; one daemon at a time keeps a single writer and works the same on every platform. After a crash, a tool's effect is unknown, so the turn can't safely continue.
 
 ### D74. Tools load on demand, like Claude Code
 Core tools are loaded upfront; other built-ins and every MCP tool are deferred: the model sees their names and loads them with a ToolSearch tool we run ourselves, sent to Anthropic as `defer_loading` definitions and `tool_reference` results. Tools appearing or going away mid-session are added or removed with system messages, so the cached prefix never changes. See [tools.md](architecture/tools.md).

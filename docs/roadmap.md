@@ -13,7 +13,7 @@ Some things are cheap now and painful to retrofit, so phase 1 gets their shape r
 - **Envelope format:** defined in `proto` before anything is sent between nodes.
 - **Append-only history** in the agent loop ([models.md](architecture/models.md)).
 - **Transport-independent control protocol:** local clients use the same protocol remote clients will.
-- **Reconstructable sessions:** everything a session needs comes from the event log and inbox, so in-place upgrades (handover between daemon versions, [daemon.md](architecture/daemon.md)) can be added without redesign. The handover itself comes in phase 2.
+- **Reconstructable sessions:** everything a session needs comes from the event log and inbox, so a restarted daemon continues paused turns ([daemon.md](architecture/daemon.md#restarts-and-upgrades-drain-then-resume)).
 
 ## Phase 1: local basics
 
@@ -39,7 +39,7 @@ Done when: you can open two terminals on the same session, chat with an agent th
 - Retries, fallbacks, usage and cost accounting
 - More provider types, and fallback across providers and models (single node)
 - MCP servers
-- In-place upgrades: handover between daemon versions
+- Self-update, restarting the daemon onto the new version
 - Plugin system (Luau): provider and login plugins, hooks, commands ([plugins.md](architecture/plugins.md))
 
 ## Phase 3: identity and remote clients

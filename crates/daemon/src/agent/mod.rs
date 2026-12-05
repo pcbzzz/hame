@@ -10,9 +10,11 @@ mod runner;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use hame_platform::paths::Paths;
 use hame_proto::control::session::{
     AbortReason, Answer, InboxItem, InputId, InputMode, PromptId, SendMode, SessionEvent,
     SessionId, SessionState, TurnOutcome,
@@ -20,7 +22,8 @@ use hame_proto::control::session::{
 use hame_proto::conversation::Block;
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
 use hame_store::{Blobs, Store, StoreError};
-use tracing::info;
+use tokio::sync::watch;
+use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::tools::Tools;
@@ -38,10 +41,17 @@ pub(crate) struct Agents {
     gate: Arc<dyn Gate>,
     options: LoopOptions,
     /// Large tool results are saved under here, one folder per session.
-    results_root: std::path::PathBuf,
+    results_root: PathBuf,
     /// Attachments, read into each model request that refers to them.
     blobs: Blobs,
     sessions: Mutex<HashMap<SessionId, Slot>>,
+
+    /// Set by a restart: runners stop at their next safe point, and none start.
+    pause: watch::Sender<bool>,
+    /// How many runners are going.
+    running: watch::Sender<usize>,
+    /// Where a restart lists the sessions the next daemon continues.
+    paused_file: PathBuf,
 }
 
 impl std::fmt::Debug for Agents {
@@ -57,6 +67,8 @@ struct Slot {
     control: Arc<Control>,
     /// Whether a runner task is going.
     running: bool,
+    /// Stopped, or kept from starting, by a restart.
+    paused: bool,
 }
 
 impl Slot {
@@ -65,6 +77,7 @@ impl Slot {
             live: Arc::new(Live::new()),
             control: Arc::new(Control::new()),
             running: false,
+            paused: false,
         }
     }
 }
@@ -76,7 +89,7 @@ impl Agents {
         tools: Tools,
         gate: Arc<dyn Gate>,
         options: LoopOptions,
-        results_root: std::path::PathBuf,
+        paths: &Paths,
         blobs: Blobs,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -85,9 +98,12 @@ impl Agents {
             tools,
             gate,
             options,
-            results_root,
+            results_root: paths.results(),
             blobs,
             sessions: Mutex::new(HashMap::new()),
+            pause: watch::channel(false).0,
+            running: watch::channel(0).0,
+            paused_file: paths.paused_sessions(),
         })
     }
 
@@ -174,6 +190,7 @@ impl Agents {
     }
 
     /// Starts the session's runner unless one is going; a going one notices the wake.
+    /// During a restart nothing starts: the next daemon picks the session up.
     fn wake(self: &Arc<Self>, session: SessionId) {
         let mut slots = self.slots();
         let slot = slots.entry(session).or_insert_with(Slot::new);
@@ -181,7 +198,17 @@ impl Agents {
         if slot.running {
             return;
         }
+        if *self.pause.borrow() {
+            slot.paused = true;
+            return;
+        }
+        self.start(slot, session, false);
+    }
+
+    /// Starts a runner for `session`, continuing a turn a restart paused if `resume`.
+    fn start(self: &Arc<Self>, slot: &mut Slot, session: SessionId, resume: bool) {
         slot.running = true;
+        self.running.send_modify(|n| *n += 1);
         let runner = Runner {
             session,
             store: self.store.clone(),
@@ -194,77 +221,138 @@ impl Agents {
             results_dir: self.results_root.join(session.to_string()),
             blobs: self.blobs.clone(),
             seen_wakes: 0,
+            pause: self.pause.subscribe(),
         };
         let agents = Arc::clone(self);
-        tokio::spawn(agents.run(runner));
+        tokio::spawn(agents.run(runner, resume));
     }
 
-    async fn run(self: Arc<Self>, mut runner: Runner) {
+    async fn run(self: Arc<Self>, mut runner: Runner, mut resume: bool) {
         loop {
-            runner.drain().await;
+            let paused = if std::mem::take(&mut resume) {
+                runner.resume().await
+            } else {
+                runner.drain().await
+            };
             // Stop only if no message arrived since the runner last looked; the check and
             // the stop happen under the lock `wake` takes, so no wake is lost.
             let mut slots = self.slots();
             let slot = slots.get_mut(&runner.session).expect("slot exists");
-            if slot.control.wakes() != runner.seen_wakes {
+            if !paused && slot.control.wakes() != runner.seen_wakes {
                 continue;
             }
             slot.running = false;
+            slot.paused = paused;
+            self.running.send_modify(|n| *n -= 1);
             return;
         }
+    }
+
+    /// Brings every session to a safe point for a restart and lists the paused ones, and
+    /// those sent messages meanwhile, for the next daemon. Nothing starts afterwards.
+    pub(crate) async fn pause(&self) -> std::io::Result<()> {
+        self.pause.send_replace(true);
+        let _ = self.running.subscribe().wait_for(|n| *n == 0).await;
+        let paused: Vec<SessionId> = self
+            .slots()
+            .iter()
+            .filter(|(_, slot)| slot.paused)
+            .map(|(id, _)| *id)
+            .collect();
+
+        let json = serde_json::to_vec(&paused).expect("session ids serialize");
+        let tmp = self.paused_file.with_extension("json.tmp");
+        std::fs::write(&tmp, json)?;
+        std::fs::rename(&tmp, &self.paused_file)?;
+        info!(sessions = paused.len(), "paused for a restart");
+
+        Ok(())
     }
 
     fn slots(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Slot>> {
         self.sessions.lock().expect("agent sessions poisoned")
     }
 
-    /// Finishes turns a stopped daemon left running (D73): the open response is marked
-    /// aborted, unfinished tool calls get an "interrupted" result, and the turn ends as
-    /// interrupted. Waiting messages stay in the inbox.
-    pub(crate) async fn recover(&self) -> Result<(), StoreError> {
-        let recovered = self
-            .store
-            .write(|tx| {
-                let mut recovered = Vec::new();
-                for info in tx.sessions().list(true)? {
-                    if !matches!(
-                        info.state,
-                        SessionState::Running | SessionState::WaitingForApproval
-                    ) {
-                        continue;
-                    }
-                    let events = tx.sessions().log(info.id)?;
-                    let open = history::Unfinished::of(events.iter().map(|r| &r.event));
+    /// Picks up after the last daemon (D73): sessions a restart paused continue as if it
+    /// never stopped; turns a shutdown or crash left running end as interrupted (the open
+    /// response is marked aborted and unfinished tool calls get an "interrupted" result).
+    /// Waiting messages stay in the inbox.
+    pub(crate) async fn recover(self: &Arc<Self>) -> Result<(), StoreError> {
+        let paused = take_paused(&self.paused_file);
 
-                    if open.response {
-                        let reason = AbortReason::Restart;
+        let interrupted = {
+            let paused = paused.clone();
+            self.store
+                .write(move |tx| {
+                    let mut interrupted = Vec::new();
+                    for info in tx.sessions().list(true)? {
+                        let running = matches!(
+                            info.state,
+                            SessionState::Running | SessionState::WaitingForApproval
+                        );
+                        if !running || paused.contains(&info.id) {
+                            continue;
+                        }
+                        let events = tx.sessions().log(info.id)?;
+                        let open = history::Unfinished::of(events.iter().map(|r| &r.event));
+
+                        if open.response {
+                            let reason = AbortReason::Restart;
+                            tx.sessions()
+                                .append(info.id, SessionEvent::ResponseAborted { reason })?;
+                        }
+                        for tool_use_id in open.tool_calls {
+                            let result = SessionEvent::ToolResult {
+                                tool_use_id,
+                                content: vec![Block::text(history::INTERRUPTED_TOOL)],
+                                is_error: true,
+                            };
+                            tx.sessions().append(info.id, result)?;
+                        }
+                        let outcome = TurnOutcome::Interrupted;
                         tx.sessions()
-                            .append(info.id, SessionEvent::ResponseAborted { reason })?;
+                            .append(info.id, SessionEvent::TurnEnded { outcome })?;
+                        interrupted.push(info.id);
                     }
-                    for tool_use_id in open.tool_calls {
-                        let result = SessionEvent::ToolResult {
-                            tool_use_id,
-                            content: vec![Block::text(history::INTERRUPTED_TOOL)],
-                            is_error: true,
-                        };
-                        tx.sessions().append(info.id, result)?;
-                    }
-                    let outcome = TurnOutcome::Interrupted;
-                    tx.sessions()
-                        .append(info.id, SessionEvent::TurnEnded { outcome })?;
-                    recovered.push(info.id);
-                }
 
-                Ok(recovered)
-            })
-            .await?;
-
-        for session in recovered {
+                    Ok(interrupted)
+                })
+                .await?
+        };
+        for session in interrupted {
             info!(%session, "ended a turn the last daemon left running");
+        }
+
+        let mut slots = self.slots();
+        for session in paused {
+            info!(%session, "resuming a session paused by the restart");
+            let slot = slots.entry(session).or_insert_with(Slot::new);
+            self.start(slot, session, true);
         }
 
         Ok(())
     }
+}
+
+/// The sessions the last daemon paused for a restart, removing the list so a later start
+/// doesn't resume them again. Empty after a shutdown or crash, which write none.
+fn take_paused(path: &Path) -> HashSet<SessionId> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return HashSet::new(),
+        Err(e) => {
+            warn!(path = %path.display(), error = %e, "can't read the paused sessions");
+            return HashSet::new();
+        }
+    };
+    if let Err(e) = std::fs::remove_file(path) {
+        warn!(path = %path.display(), error = %e, "can't remove the paused sessions");
+    }
+
+    serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        warn!(path = %path.display(), error = %e, "the paused sessions list is unreadable");
+        HashSet::new()
+    })
 }
 
 fn not_found(session: SessionId) -> ErrorBody {

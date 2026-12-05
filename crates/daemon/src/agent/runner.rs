@@ -29,7 +29,7 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 use super::gate::Gate;
-use super::history::{self, INTERRUPTED_TOOL};
+use super::history::{self, INTERRUPTED_TOOL, Paused, Prior};
 use super::live::Live;
 use super::models::{ModelChoice, ModelSource};
 use crate::tools::{Tool, ToolContext, ToolOutput, Tools};
@@ -137,6 +137,8 @@ enum End {
     Done,
     Interrupted,
     Failed,
+    /// Stopped at a safe point for a restart; the next daemon continues it.
+    Paused,
 }
 
 /// How reading one stream ended.
@@ -159,6 +161,7 @@ enum ToolsEnd {
     Interrupted,
     /// The user declined a call without saying what to do instead: the agent stops.
     Stopped,
+    Paused,
 }
 
 /// How one model response went.
@@ -173,6 +176,14 @@ enum Responded {
         calls: Vec<String>,
     },
     Failed(String),
+    Paused,
+}
+
+/// How waiting on a person, or before a retry, ended.
+enum Waited<T> {
+    Done(T),
+    Interrupted,
+    Paused,
 }
 
 pub(crate) struct Runner {
@@ -190,14 +201,20 @@ pub(crate) struct Runner {
     pub blobs: Blobs,
     /// The wake count when the runner last decided what to do.
     pub seen_wakes: u64,
+    /// Set for a restart: the runner stops at the next safe point.
+    pub pause: watch::Receiver<bool>,
 }
 
 impl Runner {
     /// Runs turns while there are messages to deliver. Returns when the inbox is empty, or
     /// after an interrupted or failed turn (waiting messages then wait for the next send).
-    pub(crate) async fn drain(&mut self) {
+    /// True if it stopped for a restart.
+    pub(crate) async fn drain(&mut self) -> bool {
         let session = self.session;
         loop {
+            if self.paused() {
+                return true;
+            }
             self.seen_wakes = self.control.wakes();
             let next = match self.control.take_now() {
                 Some(id) => Some(id),
@@ -205,38 +222,80 @@ impl Runner {
                     Ok(inbox) => inbox.first().map(|item| item.id),
                     Err(e) => {
                         warn!(session = %self.session, error = %e, "can't read the inbox");
-                        return;
+                        return false;
                     }
                 },
             };
-            let Some(item) = next else { return };
+            let Some(item) = next else { return false };
             match self.turn(item).await {
                 Ok(End::Done) => {}
+                Ok(End::Paused) => return true,
                 Ok(End::Interrupted | End::Failed) => {
                     // Messages sent during this turn wait for the next send, unless one
                     // was sent "now".
                     self.seen_wakes = self.control.wakes();
                     if !self.control.has_now() {
-                        return;
+                        return false;
                     }
                 }
                 Err(e) => {
                     warn!(session = %self.session, error = %e, "turn stopped on a store error");
-                    return;
+                    return false;
                 }
             }
         }
     }
 
-    async fn turn(&mut self, first: InputId) -> Result<End, StoreError> {
-        let session = self.session;
+    /// Continues the turn a restart paused, if one is open, then delivers the inbox as
+    /// `drain` does. True if it stopped for a restart again.
+    pub(crate) async fn resume(&mut self) -> bool {
+        self.seen_wakes = self.control.wakes();
+        match self.resume_turn().await {
+            Ok(Some(End::Paused)) => true,
+            Ok(Some(End::Interrupted | End::Failed)) => false,
+            Ok(None | Some(End::Done)) => self.drain().await,
+            Err(e) => {
+                warn!(session = %self.session, error = %e, "couldn't resume the turn");
+                false
+            }
+        }
+    }
+
+    async fn resume_turn(&mut self) -> Result<Option<End>, StoreError> {
+        let Some(paused) = Paused::of(self.events().await?.iter().map(|r| &r.event)) else {
+            return Ok(None);
+        };
         let since = *self.control.interrupt.borrow();
-        let working_dir = self
+        let working_dir = self.working_dir().await?;
+        let choice = match self.models.choose(&working_dir).await {
+            Ok(choice) => choice,
+            Err(message) => return self.end(TurnOutcome::Failed { message }).await.map(Some),
+        };
+        let ctx = ToolContext {
+            session: self.session,
+            working_dir: PathBuf::from(&working_dir),
+        };
+
+        self.work(&choice, &ctx, since, Some(paused))
+            .await
+            .map(Some)
+    }
+
+    async fn working_dir(&self) -> Result<String, StoreError> {
+        let session = self.session;
+
+        Ok(self
             .store
             .read(move |r| r.sessions().get(session))
             .await?
             .ok_or(StoreError::NotFound(session))?
-            .working_dir;
+            .working_dir)
+    }
+
+    async fn turn(&mut self, first: InputId) -> Result<End, StoreError> {
+        let session = self.session;
+        let since = *self.control.interrupt.borrow();
+        let working_dir = self.working_dir().await?;
         let choice = self.models.choose(&working_dir).await;
         let (model, reasoning) = match &choice {
             Ok(c) => (c.name.clone(), c.reasoning.clone()),
@@ -259,75 +318,111 @@ impl Runner {
         .await?;
         let choice = match choice {
             Ok(choice) => choice,
-            Err(message) => return self.end(End::Failed, Some(message)).await,
+            Err(message) => return self.end(TurnOutcome::Failed { message }).await,
         };
         let ctx = ToolContext {
             session: self.session,
             working_dir: PathBuf::from(&working_dir),
         };
 
+        self.work(&choice, &ctx, since, None).await
+    }
+
+    /// The turn's loop: request, run the tools asked for, deliver steers, until the model
+    /// ends the turn. A turn paused by a restart starts with the batch it left, if any.
+    async fn work(
+        &self,
+        choice: &ModelChoice,
+        ctx: &ToolContext,
+        since: u64,
+        mut paused: Option<Paused>,
+    ) -> Result<End, StoreError> {
         let mut continuations = 0;
         let mut attachments = HashMap::new();
         loop {
             if self.interrupted(since) {
-                return self.end(End::Interrupted, None).await;
+                return self.end(TurnOutcome::Interrupted).await;
             }
-            let messages = history::messages(self.events().await?.iter().map(|r| &r.event));
-            if let Err(message) = self.load_attachments(&messages, &mut attachments).await {
-                return self.end(End::Failed, Some(message)).await;
-            }
-            let request = Request {
-                model: choice.model.clone(),
-                system: None,
-                messages,
-                tools: self.tools.defs(),
-                reasoning: choice.reasoning.clone(),
-                max_tokens: choice.max_tokens,
-                attachments: attachments.clone(),
-            };
-            match self.respond(&choice, &request, since).await? {
-                Responded::Interrupted { calls } => {
-                    for id in calls {
-                        self.interrupted_result(id).await?;
+            let (stop, blocks, prior) = match paused.take() {
+                Some(Paused {
+                    batch: Some(blocks),
+                    prior,
+                }) => (StopReason::ToolUse, blocks, prior),
+                _ => {
+                    if self.paused() {
+                        return Ok(End::Paused);
                     }
-                    return self.end(End::Interrupted, None).await;
+                    let messages = history::messages(self.events().await?.iter().map(|r| &r.event));
+                    if let Err(message) = self.load_attachments(&messages, &mut attachments).await {
+                        return self.end(TurnOutcome::Failed { message }).await;
+                    }
+                    let request = Request {
+                        model: choice.model.clone(),
+                        system: None,
+                        messages,
+                        tools: self.tools.defs(),
+                        reasoning: choice.reasoning.clone(),
+                        max_tokens: choice.max_tokens,
+                        attachments: attachments.clone(),
+                    };
+                    match self.respond(choice, &request, since).await? {
+                        Responded::Completed { stop, blocks } => (stop, blocks, Prior::default()),
+                        Responded::Interrupted { calls } => {
+                            for id in calls {
+                                self.interrupted_result(id).await?;
+                            }
+                            return self.end(TurnOutcome::Interrupted).await;
+                        }
+                        Responded::Failed(message) => {
+                            return self.end(TurnOutcome::Failed { message }).await;
+                        }
+                        Responded::Paused => return Ok(End::Paused),
+                    }
                 }
-                Responded::Failed(message) => return self.end(End::Failed, Some(message)).await,
-                Responded::Completed { stop, blocks } => match stop {
-                    StopReason::ToolUse => match self.run_tools(&blocks, &ctx, since).await? {
+            };
+
+            match stop {
+                StopReason::ToolUse => {
+                    if self.paused() {
+                        return Ok(End::Paused);
+                    }
+                    match self.run_tools(&blocks, ctx, since, &prior).await? {
                         ToolsEnd::Continue => {
                             self.deliver_steers().await?;
                         }
-                        ToolsEnd::Interrupted => return self.end(End::Interrupted, None).await,
-                        ToolsEnd::Stopped => return self.end(End::Done, None).await,
-                    },
-                    StopReason::EndTurn | StopReason::StopSequence | StopReason::Other { .. } => {
-                        // A steer that arrived as the model finished continues the turn.
-                        if self.deliver_steers().await? == 0 {
-                            return self.end(End::Done, None).await;
+                        ToolsEnd::Interrupted => {
+                            return self.end(TurnOutcome::Interrupted).await;
                         }
+                        ToolsEnd::Stopped => return self.end(TurnOutcome::Done).await,
+                        ToolsEnd::Paused => return Ok(End::Paused),
                     }
-                    StopReason::MaxTokens => {
-                        continuations += 1;
-                        if continuations > self.options.max_continuations {
-                            let message = "the model's responses kept hitting the output token \
+                }
+                StopReason::EndTurn | StopReason::StopSequence | StopReason::Other { .. } => {
+                    // A steer that arrived as the model finished continues the turn.
+                    if self.deliver_steers().await? == 0 {
+                        return self.end(TurnOutcome::Done).await;
+                    }
+                }
+                StopReason::MaxTokens => {
+                    continuations += 1;
+                    if continuations > self.options.max_continuations {
+                        let message = "the model's responses kept hitting the output token \
                                            limit"
-                                .to_string();
-                            return self.end(End::Failed, Some(message)).await;
+                            .to_string();
+                        return self.end(TurnOutcome::Failed { message }).await;
+                    }
+                }
+                // A provider-side tool needs another round trip.
+                StopReason::PauseTurn => {}
+                StopReason::Refusal { category } => {
+                    let message = match category {
+                        Some(category) => {
+                            format!("the model declined to continue ({category})")
                         }
-                    }
-                    // A provider-side tool needs another round trip.
-                    StopReason::PauseTurn => {}
-                    StopReason::Refusal { category } => {
-                        let message = match category {
-                            Some(category) => {
-                                format!("the model declined to continue ({category})")
-                            }
-                            None => "the model declined to continue".to_string(),
-                        };
-                        return self.end(End::Failed, Some(message)).await;
-                    }
-                },
+                        None => "the model declined to continue".to_string(),
+                    };
+                    return self.end(TurnOutcome::Failed { message }).await;
+                }
             }
         }
     }
@@ -353,10 +448,13 @@ impl Runner {
                 Err(e) => {
                     if e.retryable() && attempt < self.options.max_retries {
                         attempt += 1;
-                        if !self.back_off(attempt, &e, since).await {
-                            return Ok(Responded::Interrupted { calls: Vec::new() });
+                        match self.back_off(attempt, &e, since).await {
+                            Waited::Done(()) => continue,
+                            Waited::Interrupted => {
+                                return Ok(Responded::Interrupted { calls: Vec::new() });
+                            }
+                            Waited::Paused => return Ok(Responded::Paused),
                         }
-                        continue;
                     }
                     return Ok(Responded::Failed(e.message));
                 }
@@ -383,10 +481,11 @@ impl Runner {
             self.live.response_ended();
             if error.retryable() && attempt < self.options.max_retries {
                 attempt += 1;
-                if !self.back_off(attempt, &error, since).await {
-                    return Ok(Responded::Interrupted { calls: Vec::new() });
+                match self.back_off(attempt, &error, since).await {
+                    Waited::Done(()) => continue,
+                    Waited::Interrupted => return Ok(Responded::Interrupted { calls: Vec::new() }),
+                    Waited::Paused => return Ok(Responded::Paused),
                 }
-                continue;
             }
             return Ok(Responded::Failed(error.message));
         }
@@ -485,8 +584,8 @@ impl Runner {
         Ok(Responded::Interrupted { calls })
     }
 
-    /// Waits before a retry. Returns false if interrupted while waiting.
-    async fn back_off(&self, attempt: u32, error: &LlmError, since: u64) -> bool {
+    /// Waits before a retry.
+    async fn back_off(&self, attempt: u32, error: &LlmError, since: u64) -> Waited<()> {
         let delay = error
             .retry_after
             .unwrap_or_else(|| self.options.retry_base * 2u32.saturating_pow(attempt - 1));
@@ -495,19 +594,23 @@ impl Runner {
         self.live
             .retrying(attempt, self.options.max_retries, retry_at, &error.message);
         let mut interrupt = self.control.interrupt.subscribe();
+        let mut pause = self.pause.clone();
         tokio::select! {
-            () = tokio::time::sleep(delay) => true,
-            () = interrupted(&mut interrupt, since) => false,
+            () = tokio::time::sleep(delay) => Waited::Done(()),
+            () = interrupted(&mut interrupt, since) => Waited::Interrupted,
+            () = paused(&mut pause) => Waited::Paused,
         }
     }
 
     /// Checks each of a response's tool calls (asking a person when needed, one prompt at
     /// a time, in order), then runs the allowed ones in parallel and records every result.
+    /// `prior` is what a batch paused by a restart had already settled.
     async fn run_tools(
         &self,
         blocks: &[Block],
         ctx: &ToolContext,
         since: u64,
+        prior: &Prior,
     ) -> Result<ToolsEnd, StoreError> {
         let working_dir = ctx.working_dir.display().to_string();
         let mut approved = Vec::new();
@@ -519,7 +622,7 @@ impl Runner {
                 input,
                 complete,
                 ..
-            } => Some((id, name, input, *complete)),
+            } if !prior.done.contains(id) => Some((id, name, input, *complete)),
             _ => None,
         });
         let mut unchecked: Vec<String> = calls.clone().map(|(id, ..)| id.clone()).collect();
@@ -544,63 +647,75 @@ impl Runner {
                 }
                 (Some(tool), true) => tool,
             };
+            if prior.allowed.contains(id) {
+                approved.push((id.clone(), tool, input.clone()));
+                continue;
+            }
             let access = tool.access(input, ctx);
-            match self
-                .gate
-                .check(self.session, &working_dir, name, &access)
-                .await
-            {
-                Decision::Allow => approved.push((id.clone(), tool, input.clone())),
-                Decision::Deny { reason } => {
-                    let output = ToolOutput::error(format!("Permission denied: {reason}."));
-                    self.tool_result(id.clone(), output).await?;
-                }
-                Decision::Ask {
-                    reason,
-                    suggestions,
-                } => {
-                    let prompt = Prompt {
-                        tool_use_id: id.clone(),
-                        tool: name.clone(),
-                        detail: access.detail(input),
+            let asked = match &prior.prompt {
+                Some((prompt, call)) if call == id => self.answer(*prompt, since).await?,
+                _ => match self
+                    .gate
+                    .check(self.session, &working_dir, name, &access)
+                    .await
+                {
+                    Decision::Allow => {
+                        approved.push((id.clone(), tool, input.clone()));
+                        continue;
+                    }
+                    Decision::Deny { reason } => {
+                        let output = ToolOutput::error(format!("Permission denied: {reason}."));
+                        self.tool_result(id.clone(), output).await?;
+                        continue;
+                    }
+                    Decision::Ask {
                         reason,
                         suggestions,
-                    };
-                    match self.ask(prompt, since).await? {
-                        None => {
-                            // Interrupted while waiting: nothing in this batch runs.
-                            let pending = std::iter::once(id.clone())
-                                .chain(unchecked)
-                                .chain(approved.into_iter().map(|(id, ..)| id));
-                            for id in pending {
-                                self.interrupted_result(id).await?;
-                            }
-                            return Ok(ToolsEnd::Interrupted);
-                        }
-                        Some(Answer::Allow { remember }) => {
-                            if let Some(remember) = &remember
-                                && let Err(e) = self
-                                    .gate
-                                    .remember(self.session, &working_dir, remember)
-                                    .await
-                            {
-                                warn!(session = %self.session, error = %e, "couldn't store a grant");
-                            }
-                            approved.push((id.clone(), tool, input.clone()));
-                        }
-                        Some(Answer::Deny {
-                            message: Some(message),
-                        }) => {
-                            let output =
-                                ToolOutput::error(format!("{DECLINED} They said: {message}"));
-                            self.tool_result(id.clone(), output).await?;
-                        }
-                        Some(Answer::Deny { message: None }) => {
-                            let output = ToolOutput::error(format!("{DECLINED} {STOP}"));
-                            self.tool_result(id.clone(), output).await?;
-                            stopped = true;
-                        }
+                    } => {
+                        let prompt = Prompt {
+                            tool_use_id: id.clone(),
+                            tool: name.clone(),
+                            detail: access.detail(input),
+                            reason,
+                            suggestions,
+                        };
+                        self.ask(prompt, since).await?
                     }
+                },
+            };
+            match asked {
+                Waited::Interrupted => {
+                    // Nothing in this batch runs.
+                    let pending = std::iter::once(id.clone())
+                        .chain(unchecked)
+                        .chain(approved.into_iter().map(|(id, ..)| id));
+                    for id in pending {
+                        self.interrupted_result(id).await?;
+                    }
+                    return Ok(ToolsEnd::Interrupted);
+                }
+                Waited::Paused => return Ok(ToolsEnd::Paused),
+                Waited::Done(Answer::Allow { remember }) => {
+                    if let Some(remember) = &remember
+                        && let Err(e) = self
+                            .gate
+                            .remember(self.session, &working_dir, remember)
+                            .await
+                    {
+                        warn!(session = %self.session, error = %e, "couldn't store a grant");
+                    }
+                    approved.push((id.clone(), tool, input.clone()));
+                }
+                Waited::Done(Answer::Deny {
+                    message: Some(message),
+                }) => {
+                    let output = ToolOutput::error(format!("{DECLINED} They said: {message}"));
+                    self.tool_result(id.clone(), output).await?;
+                }
+                Waited::Done(Answer::Deny { message: None }) => {
+                    let output = ToolOutput::error(format!("{DECLINED} {STOP}"));
+                    self.tool_result(id.clone(), output).await?;
+                    stopped = true;
                 }
             }
         }
@@ -705,9 +820,8 @@ impl Runner {
         }
     }
 
-    /// Asks a person about a call and waits for the answer. `None` if the turn is
-    /// interrupted first.
-    async fn ask(&self, prompt: Prompt, since: u64) -> Result<Option<Answer>, StoreError> {
+    /// Asks a person about a call and waits for the answer.
+    async fn ask(&self, prompt: Prompt, since: u64) -> Result<Waited<Answer>, StoreError> {
         let id = Uuid::now_v7();
         let (tx, rx) = oneshot::channel();
         // Registered before the request is visible, so no answer can arrive unheard.
@@ -725,25 +839,51 @@ impl Runner {
             suggestions: prompt.suggestions,
         })
         .await?;
+
+        self.wait_for_answer(id, rx, since).await
+    }
+
+    /// Waits for the answer to prompt `id`, already recorded as requested (by a daemon
+    /// before a restart).
+    async fn answer(&self, id: PromptId, since: u64) -> Result<Waited<Answer>, StoreError> {
+        let (tx, rx) = oneshot::channel();
+        self.control
+            .prompts
+            .lock()
+            .expect("control poisoned")
+            .insert(id, tx);
+
+        self.wait_for_answer(id, rx, since).await
+    }
+
+    async fn wait_for_answer(
+        &self,
+        id: PromptId,
+        rx: oneshot::Receiver<Answer>,
+        since: u64,
+    ) -> Result<Waited<Answer>, StoreError> {
         let mut interrupt = self.control.interrupt.subscribe();
-        let answer = tokio::select! {
-            answer = rx => answer.ok(),
-            () = interrupted(&mut interrupt, since) => None,
+        let mut pause = self.pause.clone();
+        let waited = tokio::select! {
+            answer = rx => answer.map_or(Waited::Interrupted, Waited::Done),
+            () = interrupted(&mut interrupt, since) => Waited::Interrupted,
+            () = paused(&mut pause) => Waited::Paused,
         };
-        let Some(answer) = answer else {
+        let Waited::Done(answer) = waited else {
             self.control
                 .prompts
                 .lock()
                 .expect("control poisoned")
                 .remove(&id);
-            return Ok(None);
+            return Ok(waited);
         };
         self.append(SessionEvent::PermissionAnswered {
             id,
             answer: answer.clone(),
         })
         .await?;
-        Ok(Some(answer))
+
+        Ok(Waited::Done(answer))
     }
 
     /// Delivers every waiting steer, in order. Returns how many were delivered.
@@ -782,20 +922,23 @@ impl Runner {
             .await
     }
 
-    async fn end(&self, end: End, message: Option<String>) -> Result<End, StoreError> {
-        let outcome = match end {
-            End::Done => TurnOutcome::Done,
-            End::Interrupted => TurnOutcome::Interrupted,
-            End::Failed => TurnOutcome::Failed {
-                message: message.unwrap_or_else(|| "the turn failed".into()),
-            },
+    async fn end(&self, outcome: TurnOutcome) -> Result<End, StoreError> {
+        let end = match outcome {
+            TurnOutcome::Done => End::Done,
+            TurnOutcome::Interrupted => End::Interrupted,
+            TurnOutcome::Failed { .. } => End::Failed,
         };
         self.append(SessionEvent::TurnEnded { outcome }).await?;
+
         Ok(end)
     }
 
     fn interrupted(&self, since: u64) -> bool {
         *self.control.interrupt.borrow() != since
+    }
+
+    fn paused(&self) -> bool {
+        *self.pause.borrow()
     }
 
     /// Reads the attachments `messages` refer to that `loaded` doesn't hold yet. A turn keeps
@@ -858,6 +1001,12 @@ async fn interrupted(rx: &mut watch::Receiver<u64>, since: u64) {
             std::future::pending::<()>().await;
         }
     }
+}
+
+/// Resolves once a restart asks runners to pause.
+async fn paused(rx: &mut watch::Receiver<bool>) {
+    // The sender lives in `Agents`, which outlives every runner.
+    let _ = rx.wait_for(|paused| *paused).await;
 }
 
 fn now_ms() -> i64 {

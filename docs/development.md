@@ -26,7 +26,7 @@ How the code is built and tested. Crates are created when they have code (D28).
 
 ## Binary
 
-**Decided:** one binary, `hame`. With no arguments it opens the TUI; subcommands manage the daemon and local setup (`hame daemon`, `hame provider …`), not sessions ([clients.md](architecture/clients.md)). The daemon is the same binary, started as `hame daemon`. A freshly started client and daemon come from the same binary; a running daemon can be older until it hands over to the new version ([daemon.md](architecture/daemon.md)). launchd or systemd just point at `hame daemon`.
+**Decided:** one binary, `hame`. With no arguments it opens the TUI; subcommands manage the daemon and local setup (`hame daemon`, `hame provider …`), not sessions ([clients.md](architecture/clients.md)). The daemon is the same binary, started as `hame daemon`. A freshly started client and daemon come from the same binary; a running daemon can be older until it restarts onto the new version ([daemon.md](architecture/daemon.md)). launchd or systemd just point at `hame daemon`.
 
 ## Where files live
 
@@ -67,7 +67,7 @@ Tests that touch the outside world are skipped unless asked for:
 | Windows | `%LOCALAPPDATA%\Programs\hame\` |
 | Mac app (phase 4) | The app installs the binary into the same versions folder the CLI installer uses, and uses whatever is already installed there if it's current. Putting `hame` on the PATH is done by the CLI installer, or by an option in the app's settings |
 
-Keeping versioned copies means an update never replaces the binary a running daemon was started from; a running daemon or supervisor keeps its binary until it hands over or exits, and rolling back is just moving the link.
+Keeping versioned copies means an update never replaces the binary a running daemon was started from; a running daemon or supervisor keeps its binary until it restarts or exits, and rolling back is just moving the link.
 
 ## Platforms
 

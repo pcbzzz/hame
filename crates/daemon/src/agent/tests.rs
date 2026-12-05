@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Barrier, Notify};
 
 use hame_permissions::{Anchors, Context, Decision, Rule, RuleSet};
+use hame_platform::paths::Paths;
 use hame_proto::control::config::PermissionMode;
 use hame_proto::control::session::{Answer, GrantScope, Remember};
 use hame_shell::{SearchPath, Shell};
@@ -504,7 +505,7 @@ async fn fixture_with(
             retry_base: Duration::from_millis(5),
             max_continuations: 3,
         },
-        dir.path().join("results"),
+        &Paths::in_folder(dir.path()),
         blobs,
     );
     let working_dir = dir.path().display().to_string();
@@ -1450,10 +1451,8 @@ async fn large_results_are_saved_with_a_preview() {
     f.send("go", SendMode::Queue).await;
     let events = f.turns_ended(1).await;
     let (_, _, text) = Fixture::results(&events).remove(0);
-    let saved = f
-        ._dir
-        .path()
-        .join("results")
+    let saved = Paths::in_folder(f._dir.path())
+        .results()
         .join(f.session.to_string())
         .join("big.txt");
     assert!(text.contains(&saved.display().to_string()), "{text}");

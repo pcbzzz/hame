@@ -46,6 +46,17 @@ impl Method for DaemonShutdown {
     type Output = Done;
 }
 
+/// Restarts the daemon without interrupting turns: answered once every session is at a
+/// safe point and listed for the next daemon, which the caller then starts.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DaemonRestart {}
+
+impl Method for DaemonRestart {
+    type Service = Control;
+    const NAME: &'static str = "daemon.restart";
+    type Output = Done;
+}
+
 #[cfg(test)]
 mod tests {
     use std::fmt::Debug;
@@ -77,6 +88,7 @@ mod tests {
 
         survives_the_wire(DaemonStatus {});
         survives_the_wire(DaemonShutdown {});
+        survives_the_wire(DaemonRestart {});
         survives_the_wire(SessionCreate {
             title: Some("t".into()),
             working_dir: "/work".into(),
