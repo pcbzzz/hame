@@ -2,8 +2,7 @@
 //! the data folder that only this user can read (what `gh`, the AWS CLI and Claude Code do
 //! on Linux). Encrypting that file with a key stored next to it would add nothing.
 //!
-//! `HAME_SECRET_STORE` picks explicitly: `keychain`, `file`, or `auto` (the default:
-//! keychain, falling back to the file when the keychain can't be used).
+//! `HAME_SECRET_STORE` picks explicitly (see [`SecretStoreKind`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -21,8 +20,6 @@ pub enum SecretError {
     Keychain(String),
     #[error("secrets file {path}: {message}")]
     File { path: PathBuf, message: String },
-    #[error("unknown HAME_SECRET_STORE value `{0}` (use keychain, file or auto)")]
-    UnknownStore(String),
 }
 
 /// Storage for secrets, keyed by provider name.
@@ -33,20 +30,39 @@ pub trait SecretStore: Send + Sync + std::fmt::Debug {
     fn delete(&self, id: &str) -> Result<(), SecretError>;
 }
 
-/// Opens the store chosen by `HAME_SECRET_STORE` (default `auto`).
-pub fn open(paths: &Paths) -> Result<Arc<dyn SecretStore>, SecretError> {
-    let file = FileStore::new(paths.data.join("credentials.json"));
-    let choice = std::env::var("HAME_SECRET_STORE").unwrap_or_else(|_| "auto".into());
+/// Which store holds secrets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretStoreKind {
+    /// The keychain, falling back to the file when the keychain can't be used.
+    Auto,
+    Keychain,
+    File,
+}
 
-    Ok(match choice.as_str() {
-        "file" => Arc::new(file),
-        "keychain" => Arc::new(KeychainStore::new(paths)),
-        "auto" => Arc::new(AutoStore {
-            keychain: KeychainStore::new(paths),
-            file,
-        }),
-        other => return Err(SecretError::UnknownStore(other.to_string())),
-    })
+impl SecretStoreKind {
+    /// The kind named `keychain`, `file` or `auto`, as `HAME_SECRET_STORE` gives it.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "auto" => Some(Self::Auto),
+            "keychain" => Some(Self::Keychain),
+            "file" => Some(Self::File),
+            _ => None,
+        }
+    }
+
+    /// Opens the store, keeping its file in `paths`' data folder.
+    pub(crate) fn open(self, paths: &Paths) -> Arc<dyn SecretStore> {
+        let file = FileStore::new(paths.data.join("credentials.json"));
+
+        match self {
+            Self::File => Arc::new(file),
+            Self::Keychain => Arc::new(KeychainStore::new(paths)),
+            Self::Auto => Arc::new(AutoStore {
+                keychain: KeychainStore::new(paths),
+                file,
+            }),
+        }
+    }
 }
 
 /// The OS keychain. Entries are named after the data folder, so separate installs

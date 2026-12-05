@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use hame_client::{AutoStart, Client, ClientError, ConnectOptions};
+use hame_daemon::{Daemon, Options, RunError};
 use hame_platform::paths::Paths;
 use hame_proto::control::{DaemonShutdown, DaemonStatus};
 use tracing_subscriber::EnvFilter;
@@ -99,14 +100,18 @@ async fn connect(paths: Paths) -> anyhow::Result<Client> {
 }
 
 async fn run_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
-    match hame_daemon::run(paths, stop_signal()).await {
-        Ok(()) => Ok(ExitCode::SUCCESS),
-        Err(e @ hame_daemon::RunError::AlreadyRunning) => {
+    let options = Options::from_env(paths)?;
+    let daemon = match Daemon::start(options).await {
+        Ok(daemon) => daemon,
+        Err(e @ RunError::AlreadyRunning) => {
             eprintln!("{e}");
-            Ok(ExitCode::from(2))
+            return Ok(ExitCode::from(2));
         }
-        Err(e) => Err(e.into()),
-    }
+        Err(e) => return Err(e.into()),
+    };
+    daemon.serve(stop_signal()).await;
+
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn run_supervisor(paths: Paths) -> anyhow::Result<ExitCode> {
