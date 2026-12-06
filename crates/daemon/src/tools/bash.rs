@@ -183,7 +183,12 @@ fn result(id: &str, outcome: Outcome) -> ToolOutput {
 fn shown(output: &Output, file: &Path) -> String {
     let mut text = match output.text.is_empty() {
         true => "(no output)".to_string(),
-        false => output.text.trim_end_matches('\n').to_string(),
+        // Windows programs and PowerShell end lines with `\r\n`.
+        false => output
+            .text
+            .replace("\r\n", "\n")
+            .trim_end_matches('\n')
+            .to_string(),
     };
     if output.lines_left > 0 {
         text.push_str(&format!(

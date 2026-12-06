@@ -9,6 +9,7 @@ use hame_platform::paths::Paths;
 use hame_platform::socket::ConnectError;
 use hame_platform::spawn::Background;
 use hame_proto::rpc::client::{self, Client};
+use hame_proto::rpc::frame::FrameError;
 use hame_proto::rpc::handshake::Hello;
 use hame_proto::supervisor::Supervisor;
 
@@ -40,7 +41,16 @@ impl SupervisorClient {
         };
         let hello = Hello::new::<Supervisor>("daemon");
 
-        Ok(Self(Client::connect(stream, &hello).await?))
+        match Client::connect(stream, &hello).await {
+            Ok(client) => Ok(Self(client)),
+            // A supervisor that just died can still accept on Windows: its pipe closes a
+            // moment after the process is gone (ERROR_NO_DATA, measured 0.7 ms after the
+            // daemon saw it die). It isn't running.
+            Err(client::Error::Frame(FrameError::Closed | FrameError::Io(_))) => {
+                Err(ClientError::NotRunning)
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// Connects to the running supervisor, first starting `program supervisor` detached if

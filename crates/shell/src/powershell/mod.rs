@@ -29,8 +29,8 @@ pub struct Parsed {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct PsCommand {
-    /// What runs: a cmdlet or function by its real name (aliases resolved), a program as
-    /// written. `None` when the name is computed (`& $x`).
+    /// What runs: a cmdlet or function by its real name (aliases resolved), a program or
+    /// script as written. `None` when the name is computed (`& $x`).
     pub name: Option<String>,
     pub kind: CommandKind,
     /// The name and then every element with parameters under their full names

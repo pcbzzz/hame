@@ -75,7 +75,8 @@ function Read-Command($ast, $inner) {
         }
         if ($command) {
             $kind = [string]$command.CommandType
-            if ($kind -ne 'Application') { $resolved = $command.Name }
+            # Programs and scripts keep the name they were run by: `npm` runs npm.ps1.
+            if ($kind -eq 'Cmdlet' -or $kind -eq 'Function') { $resolved = $command.Name }
         }
     }
     if ($kind -eq 'Cmdlet' -or $kind -eq 'Function') {

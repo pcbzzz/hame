@@ -392,7 +392,7 @@ fn unknowable(parsed: &Parsed) -> Option<String> {
         if command.is("ForEach-Object") && command.params.contains_key("MemberName") {
             return Some("a method called by `ForEach-Object`".into());
         }
-        (command.kind == CommandKind::ExternalScript).then(|| format!("the script `{name}`"))
+        None
     })
 }
 
@@ -400,7 +400,11 @@ fn effect(command: &PsCommand) -> Effect {
     let Some(name) = command.name.as_deref() else {
         return Effect::Unknown;
     };
-    if command.kind == CommandKind::Application {
+    // A script found on `PATH` runs like a program: Node's `npm` is npm.ps1.
+    if matches!(
+        command.kind,
+        CommandKind::Application | CommandKind::ExternalScript
+    ) {
         return Effect::Program;
     }
     let listed = |list: &[&str]| list.iter().any(|n| n.eq_ignore_ascii_case(name));
@@ -563,7 +567,10 @@ fn without_wildcards(value: &str) -> String {
 /// The rule to offer for a command: a cmdlet by name, a program like Bash suggests.
 fn suggested_rule(command: &PsCommand) -> String {
     let name = &command.words[0];
-    if command.kind != CommandKind::Application {
+    if !matches!(
+        command.kind,
+        CommandKind::Application | CommandKind::ExternalScript
+    ) {
         return format!("{name} *");
     }
     let program = Command::read(Vec::new(), command.words.clone(), &SearchPath::new(""));
