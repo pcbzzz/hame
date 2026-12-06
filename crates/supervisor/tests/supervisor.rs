@@ -48,7 +48,7 @@ async fn start() -> Running {
         .unwrap();
     });
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while !paths.supervisor_socket().as_path().exists() {
+    while paths.supervisor_socket().connect().await.is_err() {
         assert!(
             tokio::time::Instant::now() < deadline,
             "supervisor didn't start"
@@ -96,9 +96,28 @@ async fn wait_exit(exits: &mut Subscription<ProcessInfo>, id: &str) -> ProcessIn
     .expect("no exit event")
 }
 
+/// A command's output, with Windows line endings read as `\n`.
 fn output(info: &ProcessInfo) -> String {
-    std::fs::read_to_string(&info.output).unwrap()
+    std::fs::read_to_string(&info.output)
+        .unwrap()
+        .replace("\r\n", "\n")
 }
+
+/// A script for the OS's own shell: `sh -c` on Unix, `cmd /C` on Windows.
+fn script<'a>(unix: &'a str, windows: &'a str) -> Vec<&'a str> {
+    if cfg!(windows) {
+        vec!["cmd", "/C", windows]
+    } else {
+        vec!["sh", "-c", unix]
+    }
+}
+
+/// A command that runs for 100 seconds.
+const SLEEPER: &[&str] = if cfg!(windows) {
+    &["powershell", "-NoProfile", "-Command", "Start-Sleep 100"]
+} else {
+    &["sleep", "100"]
+};
 
 fn code(info: &ProcessInfo) -> Option<i32> {
     match info.state {
@@ -107,20 +126,18 @@ fn code(info: &ProcessInfo) -> Option<i32> {
     }
 }
 
-#[cfg(unix)]
-fn alive(pid: i32) -> bool {
-    rustix::process::Pid::from_raw(pid)
-        .is_some_and(|p| rustix::process::test_kill_process(p).is_ok())
+fn alive(pid: u32) -> bool {
+    hame_platform::process::ProcessGroup { pid }.is_alive()
 }
 
 #[tokio::test]
 async fn a_commands_output_and_exit_code_are_kept() {
     let s = start().await;
     let client = SupervisorClient::connect(&s.paths).await.unwrap();
-    let ok = run_to_exit(&client, spec("ok", &["echo", "hi"])).await;
+    let ok = run_to_exit(&client, spec("ok", &script("echo hi", "echo hi"))).await;
     assert_eq!(code(&ok), Some(0));
     assert_eq!(output(&ok), "hi\n");
-    let failed = run_to_exit(&client, spec("fail", &["sh", "-c", "exit 3"])).await;
+    let failed = run_to_exit(&client, spec("fail", &script("exit 3", "exit 3"))).await;
     assert_eq!(code(&failed), Some(3));
     // The exit is also recorded on disk, for daemons that weren't connected.
     let exit = s.paths.processes().join("fail").join("exit.json");
@@ -139,7 +156,10 @@ async fn stdout_and_stderr_share_one_file_in_order() {
         &client,
         spec(
             "mixed",
-            &["sh", "-c", "echo a; echo b >&2; echo c; echo d >&2"],
+            &script(
+                "echo a; echo b >&2; echo c; echo d >&2",
+                "echo a&(echo b)1>&2&echo c&(echo d)1>&2",
+            ),
         ),
     )
     .await;
@@ -151,7 +171,10 @@ async fn commands_run_in_the_folder_and_environment_given() {
     let s = start().await;
     let client = SupervisorClient::connect(&s.paths).await.unwrap();
     let work = tempfile::tempdir().unwrap();
-    let mut spec = spec("env", &["sh", "-c", "pwd; echo \"$HAME_TEST_VAR\""]);
+    let mut spec = spec(
+        "env",
+        &script("pwd; echo \"$HAME_TEST_VAR\"", "cd&echo %HAME_TEST_VAR%"),
+    );
     spec.cwd = Some(work.path().display().to_string());
     spec.env = vec![("HAME_TEST_VAR".into(), "set by spec".into())];
     let info = run_to_exit(&client, spec).await;
@@ -171,10 +194,7 @@ async fn terminate_stops_a_command() {
     let s = start().await;
     let client = SupervisorClient::connect(&s.paths).await.unwrap();
     let mut exits = client.stream(Watch {}).await.unwrap();
-    client
-        .call(spec("sleeper", &["sleep", "100"]))
-        .await
-        .unwrap();
+    client.call(spec("sleeper", SLEEPER)).await.unwrap();
     client
         .call(Signal {
             id: "sleeper".into(),
@@ -196,7 +216,6 @@ async fn terminate_stops_a_command() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn signals_reach_the_whole_process_group() {
     let s = start().await;
@@ -204,10 +223,22 @@ async fn signals_reach_the_whole_process_group() {
     let mut exits = client.stream(Watch {}).await.unwrap();
     // The shell starts a background child, prints its pid, and waits.
     let info = client
-        .call(spec("group", &["sh", "-c", "sleep 100 & echo $!; wait"]))
+        .call(spec(
+            "group",
+            &if cfg!(windows) {
+                vec![
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    "$p = Start-Process powershell -ArgumentList '-NoProfile','-Command','Start-Sleep 100' -PassThru -NoNewWindow; $p.Id; $p.WaitForExit()",
+                ]
+            } else {
+                vec!["sh", "-c", "sleep 100 & echo $!; wait"]
+            },
+        ))
         .await
         .unwrap();
-    let child_pid: i32 = tokio::time::timeout(Duration::from_secs(10), async {
+    let child_pid: u32 = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if let Some(line) = std::fs::read_to_string(&info.output)
                 .unwrap()
@@ -247,8 +278,9 @@ async fn many_commands_at_once_each_keep_their_own_output_and_exit() {
     let client = std::sync::Arc::new(SupervisorClient::connect(&s.paths).await.unwrap());
     let mut exits = client.stream(Watch {}).await.unwrap();
     for i in 0..30 {
+        let echo = format!("echo {i}");
         client
-            .call(spec(&format!("c{i}"), &["echo", &i.to_string()]))
+            .call(spec(&format!("c{i}"), &script(&echo, &echo)))
             .await
             .unwrap();
     }
@@ -291,7 +323,7 @@ async fn bad_or_reused_ids_are_refused_and_forget_removes_only_ended_commands() 
     );
 
     let mut exits = client.stream(Watch {}).await.unwrap();
-    client.call(spec("long", &["sleep", "100"])).await.unwrap();
+    client.call(spec("long", SLEEPER)).await.unwrap();
     assert!(matches!(
         client.call(spec("long", &["true"])).await,
         Err(client::Error::Remote(e)) if e.message.contains("already in use")
@@ -326,7 +358,10 @@ async fn commands_outlive_their_client() {
     first
         .call(spec(
             "outlive",
-            &["sh", "-c", "echo before; sleep 1; echo after"],
+            &script(
+                "echo before; sleep 1; echo after",
+                "echo before&ping -n 2 127.0.0.1 >nul&echo after",
+            ),
         ))
         .await
         .unwrap();

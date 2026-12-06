@@ -48,6 +48,8 @@ impl Background {
 }
 
 fn detached(program: &Path, subcommand: &str, paths: &Paths, log: File) -> std::io::Result<u32> {
+    #[cfg(windows)]
+    keep_stdio_from_children();
     let mut command = Command::new(program);
     command
         .arg(subcommand)
@@ -88,6 +90,28 @@ fn detached(program: &Path, subcommand: &str, paths: &Paths, log: File) -> std::
     });
 
     Ok(pid)
+}
+
+/// Makes this process's own stdin, stdout and stderr uninheritable. Windows children inherit
+/// every inheritable handle, so a background process would otherwise hold its starter's
+/// stdout pipe open, and whoever reads that pipe would wait for EOF forever. Children that
+/// are given these streams still get them: `Command` duplicates what it passes on.
+#[cfg(windows)]
+fn keep_stdio_from_children() {
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+
+    for stream in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: GetStdHandle only reads the process's standard handle table, and clearing
+        // a flag on a handle that's null or invalid just fails, which is fine here.
+        #[allow(unsafe_code)]
+        unsafe {
+            let handle = GetStdHandle(stream);
+            SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+        }
+    }
 }
 
 /// Closes every file descriptor above stderr. A background process calls it first thing:

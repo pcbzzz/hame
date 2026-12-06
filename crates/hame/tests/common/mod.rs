@@ -55,6 +55,11 @@ impl Home {
         self.paths().socket().as_path().to_path_buf()
     }
 
+    /// Whether a daemon is accepting connections.
+    pub fn listening(&self) -> bool {
+        connects(&self.paths().socket())
+    }
+
     pub fn cmd(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(BIN);
         cmd.args(args)
@@ -100,7 +105,7 @@ impl Home {
             .stderr(Stdio::null())
             .spawn()
             .expect("spawn daemon");
-        wait_until(Duration::from_secs(5), || self.socket().exists());
+        wait_until(Duration::from_secs(5), || self.listening());
         child
     }
 }
@@ -175,21 +180,27 @@ pub fn short_temp() -> PathBuf {
     }
 }
 
-/// Waits until something accepts connections on a local socket (a leftover socket file
-/// from a killed process doesn't count). Runs on a thread of its own, so async tests can
-/// call it too.
+/// Waits until something accepts connections on a local socket.
 pub fn wait_connectable(socket: &SocketPath) {
+    wait_until(Duration::from_secs(10), || connects(socket));
+}
+
+/// Whether something accepts connections on a local socket (a leftover socket file from a
+/// killed process doesn't count). Runs on a thread of its own, so async tests can call it.
+fn connects(socket: &SocketPath) -> bool {
     std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            wait_until(Duration::from_secs(10), || {
-                runtime.block_on(socket.connect()).is_ok()
-            });
-        });
-    });
+        scope
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(socket.connect())
+                    .is_ok()
+            })
+            .join()
+            .unwrap()
+    })
 }
 
 /// Adds an `anthropic` provider pointed at a fake API.

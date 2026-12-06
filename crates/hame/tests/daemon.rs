@@ -3,10 +3,9 @@
 
 mod common;
 
-use std::process::Command;
 use std::time::Duration;
 
-use common::{BIN, Home, wait_until};
+use common::{Home, wait_until};
 use hame_client::{Client, ClientError, ConnectOptions};
 use hame_proto::control::DaemonStatus;
 
@@ -20,7 +19,7 @@ fn status_auto_starts_the_daemon_and_stop_cleans_up() {
         "second status should reach the same daemon"
     );
     assert_eq!(first.protocol_version, 1);
-    assert!(home.socket().exists());
+    assert!(home.listening());
 
     let out = home.run(&["daemon", "stop"]);
     assert!(out.status.success());
@@ -28,7 +27,7 @@ fn status_auto_starts_the_daemon_and_stop_cleans_up() {
         String::from_utf8_lossy(&out.stdout).trim(),
         "daemon stopped"
     );
-    wait_until(Duration::from_secs(5), || !home.socket().exists());
+    wait_until(Duration::from_secs(5), || !home.listening());
 
     let out = home.run(&["daemon", "stop"]);
     assert_eq!(
@@ -61,10 +60,13 @@ fn recovers_after_the_daemon_is_killed() {
     let old_pid = daemon.id();
     daemon.kill().unwrap(); // SIGKILL: no chance to clean up
     daemon.wait().unwrap();
-    assert!(
-        home.socket().exists(),
-        "a killed daemon leaves its socket behind"
-    );
+    // A Windows pipe goes with its process; a Unix socket file stays.
+    if cfg!(unix) {
+        assert!(
+            home.socket().exists(),
+            "a killed daemon leaves its socket behind"
+        );
+    }
 
     let status = home.status();
     assert_ne!(status.pid, old_pid, "a new daemon should have started");
@@ -100,6 +102,9 @@ fn runtime_files_are_private() {
 #[cfg(unix)]
 #[test]
 fn too_long_socket_path_fails_clearly() {
+    use common::BIN;
+    use std::process::Command;
+
     let base = tempfile::Builder::new()
         .prefix("h")
         .tempdir_in("/tmp")

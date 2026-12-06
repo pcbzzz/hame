@@ -23,7 +23,6 @@ fn spawn_supervisor(home: &Home, idle_secs: &str) -> Child {
     child
 }
 
-#[cfg(unix)]
 fn alive(pid: u32) -> bool {
     ProcessGroup { pid }.is_alive()
 }
@@ -54,29 +53,37 @@ async fn it_exits_once_idle() {
         .unwrap()
         .unwrap();
     assert!(status.success());
-    assert!(
-        !home.paths().supervisor_socket().as_path().exists(),
-        "socket removed on exit"
-    );
+    // A Windows pipe goes with its process; a Unix socket file is removed on exit.
+    if cfg!(unix) {
+        assert!(
+            !home.paths().supervisor_socket().as_path().exists(),
+            "socket removed on exit"
+        );
+    }
 }
 
 /// The supervisor is killed while a command runs. The command keeps running (a parent's
-/// death doesn't kill children on Unix); the next supervisor identifies it, stops it, and
+/// death doesn't kill its children); the next supervisor identifies it, stops it, and
 /// reports it lost, with its output intact.
-#[cfg(unix)]
 #[tokio::test]
 async fn a_new_supervisor_cleans_up_after_a_killed_one() {
     let home = Home::new();
     let mut first = spawn_supervisor(&home, "600");
     let client = SupervisorClient::connect(&home.paths()).await.unwrap();
+    let argv = if cfg!(windows) {
+        vec![
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            "echo started; Start-Sleep 60",
+        ]
+    } else {
+        vec!["sh", "-c", "echo started; exec sleep 60"]
+    };
     let info = client
         .call(Spawn {
             id: "orphan".into(),
-            argv: vec![
-                "sh".into(),
-                "-c".into(),
-                "echo started; exec sleep 60".into(),
-            ],
+            argv: argv.into_iter().map(String::from).collect(),
             cwd: None,
             env: vec![],
             output: home
@@ -111,7 +118,10 @@ async fn a_new_supervisor_cleans_up_after_a_killed_one() {
         orphan.state
     );
     wait_until(Duration::from_secs(5), || !alive(info.pid));
-    assert_eq!(std::fs::read_to_string(&info.output).unwrap(), "started\n");
+    assert_eq!(
+        std::fs::read_to_string(&info.output).unwrap().trim_end(),
+        "started"
+    );
 
     second.kill().unwrap();
     second.wait().unwrap();

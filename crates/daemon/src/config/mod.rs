@@ -400,7 +400,9 @@ mod tests {
 
     impl Env {
         fn mkdir(&self, rel: &str) -> PathBuf {
-            let p = self.root.join(rel);
+            let p = rel
+                .split('/')
+                .fold(self.root.clone(), |dir, part| dir.join(part));
             std::fs::create_dir_all(&p).unwrap();
             p
         }
@@ -488,7 +490,7 @@ mod tests {
         let app = e.mkdir("app");
         e.service.add_project(&s(&app)).await.unwrap();
         write(&e.global(), "[model]\ndefault = \"good\"\nturbo = true\n");
-        let project_file = app.join(".hame/config.toml");
+        let project_file = app.join(".hame").join("config.toml");
         write(&project_file, "[model\n");
         let (r, _) = e.service.resolve(&s(&app)).await.unwrap();
         assert_eq!(r.settings.model.as_ref().unwrap().value, "good");

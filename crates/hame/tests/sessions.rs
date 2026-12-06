@@ -121,7 +121,7 @@ async fn history_survives_a_daemon_restart() {
         session.id
     };
     assert!(home.run(&["daemon", "stop"]).status.success());
-    common::wait_until(Duration::from_secs(5), || !home.socket().exists());
+    common::wait_until(Duration::from_secs(5), || !home.listening());
 
     let client = home.client().await; // auto-starts a fresh daemon
     let sessions = client

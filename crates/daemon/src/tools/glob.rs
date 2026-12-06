@@ -183,7 +183,10 @@ mod tests {
             root,
             json!({"pattern": "*.rs", "path": root.join("src").display().to_string()}),
         );
-        assert_eq!(text(&scoped), "src/new.rs\nsrc/old.rs");
+        assert_eq!(
+            text(&scoped).replace(std::path::MAIN_SEPARATOR, "/"),
+            "src/new.rs\nsrc/old.rs"
+        );
         assert_eq!(
             text(&run(root, json!({"pattern": "*.py"}))),
             "No files found"

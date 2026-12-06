@@ -47,7 +47,7 @@ notify = { version = "9", features = ["tokio"] }
 rpassword = "7"
 regex = "1"
 rustix = { version = "1", features = ["process"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_SystemServices", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_SystemServices", "Win32_System_Threading"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream"] }
 rusqlite = { version = "0.43", features = ["bundled", "fallible_uint", "uuid"] }
 rusqlite_migration = "2.9"

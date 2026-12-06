@@ -184,6 +184,7 @@ mod tests {
         assert_eq!(socket.pipe_name(), "hame-34864db335cdabb1");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_socket_path_too_long_for_the_os_is_caught() {
         let long = SocketPath::new(format!("/{}", "x".repeat(MAX_PATH_LEN)).into());

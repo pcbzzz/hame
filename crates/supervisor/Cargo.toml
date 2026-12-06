@@ -22,8 +22,5 @@ rustix.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
-[target.'cfg(unix)'.dev-dependencies]
-rustix.workspace = true
-
 [lints]
 workspace = true
