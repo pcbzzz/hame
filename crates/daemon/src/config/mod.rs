@@ -194,7 +194,7 @@ impl ConfigService {
     fn workspace_paths(&self) -> Vec<PathBuf> {
         self.workspaces()
             .iter()
-            .filter_map(|w| w.folder(&self.home).canonicalize().ok())
+            .filter_map(|w| dunce::canonicalize(w.folder(&self.home)).ok())
             .collect()
     }
 
@@ -274,8 +274,7 @@ impl ConfigService {
 
     pub(crate) async fn remove_project(&self, path: &str) -> Result<ProjectInfo, ErrorBody> {
         // The folder may be gone already; fall back to the path as given.
-        let key = Path::new(path)
-            .canonicalize()
+        let key = dunce::canonicalize(path)
             .map(|p| p.display().to_string())
             .unwrap_or_else(|_| path.to_string());
         let info = self
@@ -317,8 +316,7 @@ impl ConfigService {
         &self,
         path: &str,
     ) -> Result<Vec<WorkspaceInfo>, ErrorBody> {
-        let canonical = Path::new(path)
-            .canonicalize()
+        let canonical = dunce::canonicalize(path)
             .map(|p| p.display().to_string())
             .unwrap_or_else(|_| path.to_string());
         let mut removed = false;
@@ -359,8 +357,7 @@ impl ConfigService {
 }
 
 fn canonical_dir(path: &str) -> Result<PathBuf, ErrorBody> {
-    let dir = Path::new(path)
-        .canonicalize()
+    let dir = dunce::canonicalize(path)
         .map_err(|e| ErrorBody::new(ErrorCode::InvalidParams, format!("{path}: {e}")))?;
     if !dir.is_dir() {
         return Err(ErrorBody::new(
@@ -390,7 +387,7 @@ mod tests {
 
     async fn env() -> Env {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
         let paths = Paths::in_folder(&root.join("home"));
         let store = Store::open(&paths.database()).unwrap();
         let service = ConfigService::start(&paths, root.join("user"), store);
@@ -443,7 +440,7 @@ mod tests {
         );
         write(
             &e.global(),
-            &format!("[[workspace]]\npath = \"{}\"\n", s(&ws)),
+            &format!("[[workspace]]\npath = '{}'\n", s(&ws)),
         );
 
         let (r, _) = e.service.resolve(&s(&app)).await.unwrap();

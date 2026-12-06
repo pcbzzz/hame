@@ -19,7 +19,7 @@ fn spawn_supervisor(home: &Home, idle_secs: &str) -> Child {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    common::wait_connectable(home.paths().supervisor_socket().as_path());
+    common::wait_connectable(&home.paths().supervisor_socket());
     child
 }
 

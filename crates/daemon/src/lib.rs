@@ -38,7 +38,8 @@ pub struct Options {
     /// The shell commands run in; without one there's no Bash tool.
     pub shell: Option<LoginShell>,
     /// Where commands find programs when a session has no snapshot of the user's shell:
-    /// the daemon's `PATH`, from whoever started it.
+    /// the daemon's `PATH`, from whoever started it. A Windows `PATH` isn't a shell's (`;`,
+    /// drive letters), so it reads as empty there and wrappers named by path ask.
     pub search_path: SearchPath,
     pub secret_store: SecretStoreKind,
     /// The `hame` binary, started as `hame supervisor` to run commands.
@@ -75,7 +76,7 @@ impl Options {
                 std::env::var("SHELL").ok().as_deref(),
                 &std::env::var_os("PATH").unwrap_or_default(),
             ),
-            search_path: SearchPath::new(&std::env::var_os("PATH").unwrap_or_default()),
+            search_path: SearchPath::new(&std::env::var("PATH").unwrap_or_default()),
             secret_store,
             program: std::env::current_exe().map_err(OptionsError::NoProgram)?,
         })

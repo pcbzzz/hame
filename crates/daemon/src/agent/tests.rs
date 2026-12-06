@@ -399,7 +399,7 @@ impl Gate for FixedGate {
                 roots: &roots,
                 home: &home,
                 shell: Some(Shell::Bash),
-                search_path: &SearchPath::new("/usr/bin:/bin".as_ref()),
+                search_path: &SearchPath::new("/usr/bin:/bin"),
                 rules: &rules,
                 forbidden: &[],
                 session_dirs: &[],
@@ -1441,21 +1441,21 @@ async fn a_turn_waiting_for_approval_when_the_daemon_stopped_is_ended() {
 
 #[tokio::test]
 async fn reads_outside_the_project_ask() {
+    let outside = if cfg!(windows) {
+        r"C:\Windows\win.ini"
+    } else {
+        "/etc/hosts"
+    };
     let f = gated(PermissionMode::Ask, &[], &[], &[]).await;
     let mut items = tool_items(0, "in", "Reader", json!({"path": "src/main.rs"}));
-    items.extend(tool_items(
-        1,
-        "out",
-        "Reader",
-        json!({"path": "/etc/hosts"}),
-    ));
+    items.extend(tool_items(1, "out", "Reader", json!({"path": outside})));
     items.push(done(StopReason::ToolUse));
     f.model.push(Step::Stream(items));
     f.model.push(answer("Read both."));
     f.send("read", SendMode::Queue).await;
     // Only the read outside the project asks.
     let (id, detail, _) = f.prompt(0).await;
-    assert_eq!(detail, "/etc/hosts");
+    assert_eq!(detail, outside);
     f.agents
         .answer(f.session, id, Answer::Allow { remember: None })
         .unwrap();

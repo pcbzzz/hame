@@ -246,11 +246,10 @@ fn absolute(path: &str) -> Result<PathBuf, ToolOutput> {
 /// A path as the permission check should see it: symlinks resolved where the file exists,
 /// so a link can't lead somewhere the rules would refuse.
 fn resolved(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| {
+    dunce::canonicalize(path).unwrap_or_else(|_| {
         // A file that doesn't exist yet: resolve its folder.
         match (path.parent(), path.file_name()) {
-            (Some(dir), Some(name)) => dir
-                .canonicalize()
+            (Some(dir), Some(name)) => dunce::canonicalize(dir)
                 .map(|dir| dir.join(name))
                 .unwrap_or_else(|_| path.to_path_buf()),
             _ => path.to_path_buf(),

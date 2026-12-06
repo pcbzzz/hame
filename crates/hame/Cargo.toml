@@ -26,6 +26,7 @@ tracing-subscriber.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+dunce.workspace = true
 serde.workspace = true
 interprocess.workspace = true
 tempfile.workspace = true

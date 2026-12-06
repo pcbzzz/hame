@@ -174,8 +174,9 @@ mod tests {
         touch(root, "README.md", 1);
         std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
         let out = run(root, json!({"pattern": "**/*.rs"}));
+        // Paths print with the OS's own separator.
         assert_eq!(
-            text(&out),
+            text(&out).replace(std::path::MAIN_SEPARATOR, "/"),
             "src/new.rs\ntarget/debug/gen.rs\n.hidden/h.rs\nsrc/old.rs"
         );
         let scoped = run(

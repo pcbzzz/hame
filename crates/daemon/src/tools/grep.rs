@@ -445,9 +445,10 @@ mod tests {
         dir
     }
 
+    /// The result, with paths' separators as `/`: they print with the OS's own.
     fn run(dir: &Path, input: Value) -> String {
         match grep(input, &ctx(dir)) {
-            Ok(o) | Err(o) => text(&o),
+            Ok(o) | Err(o) => text(&o).replace(std::path::MAIN_SEPARATOR, "/"),
         }
     }
 

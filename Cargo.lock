@@ -1039,6 +1039,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "dunce",
  "hame-client",
  "hame-daemon",
  "hame-platform",
@@ -1086,6 +1087,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "bytes",
+ "dunce",
  "futures-util",
  "grep-matcher",
  "grep-regex",

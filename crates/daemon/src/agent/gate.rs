@@ -229,7 +229,7 @@ mod tests {
 
     async fn env() -> Env {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
         let paths = Paths::in_folder(&root.join("home"));
         let store = Store::open(&paths.database()).unwrap();
         let config = ConfigService::start(&paths, root.join("user"), store.clone());
@@ -245,7 +245,7 @@ mod tests {
                 }),
                 paths.clone(),
                 root.join("user"),
-                hame_shell::SearchPath::new("/usr/bin:/bin".as_ref()),
+                hame_shell::SearchPath::new("/usr/bin:/bin"),
             )),
         };
         Env {

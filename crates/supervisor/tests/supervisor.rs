@@ -26,7 +26,12 @@ impl Drop for Running {
 async fn start() -> Running {
     let dir = tempfile::Builder::new()
         .prefix("s")
-        .tempdir_in("/tmp")
+        // Short enough for a Unix socket path; Windows pipe names don't depend on it.
+        .tempdir_in(if cfg!(unix) {
+            std::path::PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        })
         .unwrap();
     let root = dir.path().to_path_buf();
     let paths = Paths::in_folder(&root);

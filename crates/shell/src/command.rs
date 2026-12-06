@@ -2,7 +2,6 @@
 //! under (read so they can be looked past; only what the UI shows is kept), and the command
 //! they run.
 
-use std::path::Path;
 use std::time::Duration;
 
 use getopts::Matches;
@@ -172,11 +171,9 @@ impl Command {
         SHELLS.contains(&self.program())
     }
 
+    /// The last part of a POSIX path, as the shell reads it on every OS.
     fn file_name(word: &str) -> &str {
-        Path::new(word)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(word)
+        word.rsplit('/').next().unwrap_or(word)
     }
 }
 

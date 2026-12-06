@@ -11,7 +11,7 @@ const SHELLS: [Shell; 2] = [Shell::Bash, Shell::Zsh];
 const PATH: &str = "/usr/bin:/bin/:.::bin";
 
 fn parse(shell: Shell, src: &str) -> Parsed {
-    shell.parse(src, &SearchPath::new(PATH.as_ref()))
+    shell.parse(src, &SearchPath::new(PATH))
 }
 
 fn commands(shell: Shell, src: &str) -> Option<Vec<Command>> {

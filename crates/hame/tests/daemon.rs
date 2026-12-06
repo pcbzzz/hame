@@ -3,7 +3,6 @@
 
 mod common;
 
-use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
@@ -88,6 +87,7 @@ fn concurrent_auto_starts_end_with_one_daemon() {
 #[test]
 fn runtime_files_are_private() {
     use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
     let home = Home::new();
     home.status();
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
@@ -97,6 +97,7 @@ fn runtime_files_are_private() {
     assert_eq!(mode(&paths.lock()), 0o600);
 }
 
+#[cfg(unix)]
 #[test]
 fn too_long_socket_path_fails_clearly() {
     let base = tempfile::Builder::new()

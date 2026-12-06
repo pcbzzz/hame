@@ -317,7 +317,7 @@ impl Shells {
     fn with_snapshot(&self, file: PathBuf, path: &str) -> SessionShell {
         SessionShell {
             snapshot: Some(file),
-            search_path: SearchPath::new(path.as_ref()),
+            search_path: SearchPath::new(path),
             problem: Mutex::new(None),
         }
     }

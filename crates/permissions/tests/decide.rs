@@ -35,7 +35,7 @@ fn setup(allow: &[&str], ask: &[&str], deny: &[&str]) -> Setup {
             ask: parse(ask),
             deny: parse(deny),
         },
-        search_path: SearchPath::new("/usr/local/bin:/usr/bin:/bin:.".as_ref()),
+        search_path: SearchPath::new("/usr/local/bin:/usr/bin:/bin:."),
         roots: vec![PathBuf::from("/w/app")],
         forbidden: vec![PathBuf::from(HAME_DATA)],
         session: vec![PathBuf::from(SESSION)],

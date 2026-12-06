@@ -48,9 +48,10 @@ impl SocketPath {
         &self.0
     }
 
-    /// Whether it fits in a Unix socket address.
+    /// Whether it fits in a Unix socket address. A Windows pipe name is derived from the
+    /// path, so any path fits.
     pub fn fits(&self) -> bool {
-        self.0.as_os_str().len() <= MAX_PATH_LEN
+        !cfg!(unix) || self.0.as_os_str().len() <= MAX_PATH_LEN
     }
 
     /// Its Windows named pipe name. Pipes live in their own namespace, so the name is derived

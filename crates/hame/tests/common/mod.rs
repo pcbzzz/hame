@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use hame_client::{Client, ConnectOptions, Subscription};
 use hame_platform::paths::Paths;
+use hame_platform::socket::SocketPath;
 use hame_proto::control::Status;
 use hame_proto::control::config::ProjectAdd;
 use hame_proto::control::session::{SessionCreate, SessionId};
@@ -24,7 +25,7 @@ impl Home {
     pub fn new() -> Self {
         let dir = tempfile::Builder::new()
             .prefix("h")
-            .tempdir_in("/tmp")
+            .tempdir_in(short_temp())
             .expect("temp dir");
         Self { dir }
     }
@@ -42,7 +43,7 @@ impl Home {
     pub fn folder(&self, name: &str) -> PathBuf {
         let dir = self.path().join("folders").join(name);
         std::fs::create_dir_all(&dir).expect("create folder");
-        dir.canonicalize().expect("canonical folder")
+        dunce::canonicalize(dir).expect("canonical folder")
     }
 
     /// The home folder of the user the daemon runs as, where their shell profile lives.
@@ -164,12 +165,30 @@ impl FakeHttp {
     }
 }
 
-/// Waits until something accepts connections on a Unix socket (a leftover socket file
-/// from a killed process doesn't count).
-#[cfg(unix)]
-pub fn wait_connectable(socket: &Path) {
-    wait_until(Duration::from_secs(10), || {
-        std::os::unix::net::UnixStream::connect(socket).is_ok()
+/// A temporary folder short enough for Unix socket paths (macOS's `TMPDIR` isn't); Windows
+/// pipe names don't depend on the folder's length.
+pub fn short_temp() -> PathBuf {
+    if cfg!(unix) {
+        PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    }
+}
+
+/// Waits until something accepts connections on a local socket (a leftover socket file
+/// from a killed process doesn't count). Runs on a thread of its own, so async tests can
+/// call it too.
+pub fn wait_connectable(socket: &SocketPath) {
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            wait_until(Duration::from_secs(10), || {
+                runtime.block_on(socket.connect()).is_ok()
+            });
+        });
     });
 }
 
