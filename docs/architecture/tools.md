@@ -205,7 +205,7 @@ Every tool call goes through the same steps, in order:
 | Mode | Everything not covered by a rule |
 |---|---|
 | **Ask** (default) | Writes and commands ask a human; reads inside the project and read-only commands run |
-| **Accept edits** | Also file edits inside the project, and `mkdir`, `touch`, `rm`, `rmdir`, `mv`, `cp` and `sed` on paths inside it; other commands ask |
+| **Accept edits** | Also file edits inside the project, and `mkdir`, `touch`, `rm`, `rmdir`, `mv`, `cp` and `sed` on paths inside it (in PowerShell `New-Item`, `Remove-Item`, `Move-Item`, `Copy-Item`, `Rename-Item` and `Set-Content`); other commands ask |
 | **Auto** | A reviewer model decides: run, block, or ask a human (below) |
 | **Read-only** | Only reading tools run; everything else is blocked |
 | **Allow all** | Runs, except what deny rules block |
@@ -234,13 +234,20 @@ Reads and writes outside the project ask by default in every mode except Allow a
 - A `cd` (or `pushd`) moves the folder later parts' paths are judged from. A `cd` can fail, so a path must pass from every folder the command may be in; after one to a folder that can't be known (`cd -`, `cd` alone, `popd`) path-based approvals don't apply and the command asks. Nothing counts as reading inside the project while the folder itself is outside it.
 - Redirect targets (`>`, `>>`, `tee`) are checked like file writes, `<` like reads. `/dev/null` and `2>&1` are fine.
 
-**PowerShell commands are parsed by PowerShell itself**, as in Claude Code: the daemon hands the command to PowerShell's own parser (`[System.Management.Automation.Language.Parser]::ParseInput`) in a PowerShell process and reads the syntax tree it returns, which is exact where a third-party grammar would guess. The rule syntax (`PowerShell(...)`), which parts count, and the read-only cmdlets are **open** until the tool is designed in detail.
+**PowerShell commands are parsed by PowerShell itself**, as in Claude Code: the daemon hands the command to PowerShell's own parser (`[System.Management.Automation.Language.Parser]::ParseInput`) and reads the syntax tree it returns, which is exact where a third-party grammar would guess.
+
+- **One parser process per daemon**, the same PowerShell that runs commands (5.1 and 7 parse differently: `&&` and `||` exist only in 7). It reads commands on stdin and answers with syntax trees as JSON, and is started again if it dies, so a check doesn't pay PowerShell's startup. The startup cost per check that this avoids is to be measured on Windows.
+- **Rules are `PowerShell(...)`** with Bash's `*` matching, compared without regard to case, as PowerShell reads names. Before matching, built-in aliases become their cmdlet (`rm`, `del`, `ri` are `Remove-Item`) and abbreviated parameters their full name (`-Rec` is `-Recurse`), so a deny on `PowerShell(Remove-Item *)` catches `del x`. Commands run with `-NoProfile`, so only built-in aliases exist; a command that defines its own (`Set-Alias`, `New-Alias`) asks.
+- **Bash and PowerShell rules are separate**, as in Claude Code: rules name a tool, and translating between shells would be guesswork. Path checks and the built-in protections apply to both.
+- **Parts:** pipelines, `;`, `&&` and `||` separate parts, and every part must be allowed, as with Bash. `$(...)` and the script blocks given to known cmdlets (`ForEach-Object { ... }`, `Where-Object { ... }`) are checked as nested parts.
+- **Always ask:** `Invoke-Expression`, `&` or `.` with a variable or a script, .NET method calls (`[IO.File]::Delete(...)`), `Start-Process`, `-EncodedCommand`, `Add-Type`, and a script block given to any other cmdlet. Deny and ask rules still look inside whatever they can read.
+- **Paths** given to known cmdlets are checked like Read and Edit, and `Set-Location` (`cd`, `Push-Location`) moves the folder later parts are judged from, as `cd` does in Bash. Paths outside the file system (registry `HKLM:`, `Cert:`, `Env:`, ...) ask. A `-Path` with wildcards is judged by its folder; `-LiteralPath` is taken as written. Redirects and `Out-File`, `Set-Content`, `Add-Content` and `Tee-Object` are checked as writes.
 
 Pattern rules on shell strings are a convenience, not a security boundary: shells are too flexible to make them airtight.
 
 ### Read-only commands
 
-**Decided:** a fixed list of commands that only read runs without asking in every mode except where rules say otherwise, like Claude Code's: `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `diff`, `stat`, `du`, `df`, `which`, `echo`, `cd` and similar, plus commands allowed only with known flags (`grep`, `rg`, `sort`, `sed` without in-place editing, `find` without `-exec` or `-delete`, `ps`, `date`, ...) and git's reading subcommands (`status`, `diff`, `log`, `show`, `blame`, `branch` and `tag` listing, ...). An argument containing `$` or a brace expansion disqualifies a command. The list isn't configurable; allow rules extend it.
+**Decided:** a fixed list of commands that only read runs without asking in every mode except where rules say otherwise, like Claude Code's: `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `diff`, `stat`, `du`, `df`, `which`, `echo`, `cd` and similar, plus commands allowed only with known flags (`grep`, `rg`, `sort`, `sed` without in-place editing, `find` without `-exec` or `-delete`, `ps`, `date`, ...) and git's reading subcommands (`status`, `diff`, `log`, `show`, `blame`, `branch` and `tag` listing, ...). An argument containing `$` or a brace expansion disqualifies a command. The list isn't configurable; allow rules extend it. PowerShell's list is its reading cmdlets (`Get-ChildItem`, `Get-Content`, `Get-Item`, `Get-Location`, `Test-Path`, `Resolve-Path`, `Select-String`, `Measure-Object`, `Select-Object`, `Sort-Object`, `Where-Object`, `Format-*`, `Out-String`, `Write-Output`, `Get-Command`, `Get-Process`, `Get-Date`, ...) plus Bash's list for programs run from it (`git status`, `rg`).
 
 ### Protected paths
 
