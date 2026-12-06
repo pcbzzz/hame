@@ -4,6 +4,8 @@
 //! version: older versions are upgraded on read by a chain of pure functions, and stored
 //! rows are never rewritten (see docs/architecture/event-log.md).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -287,6 +289,14 @@ pub enum SessionEvent {
     },
     #[serde(rename = "permission.answered")]
     PermissionAnswered { id: PromptId, answer: Answer },
+    /// The session's context as the model is told it: the sections that changed since the
+    /// last update (all of them the first time; an empty one was removed), and the text
+    /// the model sees.
+    #[serde(rename = "context.updated")]
+    ContextUpdated {
+        sections: BTreeMap<String, String>,
+        text: String,
+    },
     /// The agent asked a person questions; the turn waits for the reply.
     #[serde(rename = "question.asked")]
     QuestionAsked {
@@ -783,6 +793,10 @@ mod tests {
                 },
             },
             SessionEvent::TaskDeleted { id: "2".into() },
+            SessionEvent::ContextUpdated {
+                sections: BTreeMap::from([("date".into(), "Today is 2026-12-06.".into())]),
+                text: "Context update:\n\nToday is 2026-12-06.".into(),
+            },
             SessionEvent::QuestionAsked {
                 id: Uuid::nil(),
                 tool_use_id: "t".into(),

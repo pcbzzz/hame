@@ -291,6 +291,7 @@ impl Sessions<'_> {
             | SessionEvent::ToolResult { .. }
             | SessionEvent::TaskChanged { .. }
             | SessionEvent::TaskDeleted { .. }
+            | SessionEvent::ContextUpdated { .. }
             | SessionEvent::Unknown => {}
         }
 

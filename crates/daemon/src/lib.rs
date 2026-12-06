@@ -313,25 +313,36 @@ impl Shared {
             connector,
         ));
         let config = config::ConfigService::start(&paths, home.clone(), store.clone());
-        let agents = agent::Agents::new(
-            store.clone(),
-            Arc::new(agent::models::ConfiguredModels {
+        let tools = tools::Tools::builtin(
+            Arc::new(tools::FileStates::default()),
+            blobs.clone(),
+            Arc::clone(&commands),
+            &store,
+        );
+        let context = Arc::new(agent::context::SessionContext {
+            config: Arc::clone(&config),
+            shells: Arc::clone(&shells),
+            paths: paths.clone(),
+            deferred: tools.deferred(),
+        });
+        let services = agent::Services {
+            models: Arc::new(agent::models::ConfiguredModels {
                 config: Arc::clone(&config),
                 providers: Arc::clone(&providers),
             }),
-            tools::Tools::builtin(
-                Arc::new(tools::FileStates::default()),
-                blobs.clone(),
-                Arc::clone(&commands),
-                &store,
-            ),
-            Arc::new(agent::gate::ConfiguredGate {
+            tools,
+            gate: Arc::new(agent::gate::ConfiguredGate {
                 config: Arc::clone(&config),
                 store: store.clone(),
                 paths: paths.clone(),
                 home,
                 shells,
             }),
+            context,
+        };
+        let agents = agent::Agents::new(
+            store.clone(),
+            services,
             agent::LoopOptions::default(),
             &paths,
             blobs.clone(),

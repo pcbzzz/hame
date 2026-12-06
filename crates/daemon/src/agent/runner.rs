@@ -28,6 +28,7 @@ use tokio::task::JoinSet;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
+use super::context::{self, ContextSource};
 use super::gate::Gate;
 use super::history::{self, Paused, Prior};
 use super::live::Live;
@@ -214,6 +215,7 @@ enum Reply {
 
 pub(crate) struct Runner {
     pub session: SessionId,
+    pub context: Arc<dyn ContextSource>,
     pub store: Arc<Store>,
     pub models: Arc<dyn ModelSource>,
     pub tools: Tools,
@@ -384,13 +386,14 @@ impl Runner {
                     if self.paused() {
                         return Ok(End::Paused);
                     }
+                    self.update_context().await?;
                     let messages = history::messages(self.events().await?.iter().map(|r| &r.event));
                     if let Err(message) = self.load_attachments(&messages, &mut attachments).await {
                         return self.end(TurnOutcome::Failed { message }).await;
                     }
                     let request = Request {
                         model: choice.model.clone(),
-                        system: None,
+                        system: self.context.instructions(),
                         messages,
                         tools: self.tools.defs(),
                         reasoning: choice.reasoning.clone(),
@@ -1136,6 +1139,28 @@ impl Runner {
             .write(move |w| w.sessions().append(session, event))
             .await?;
         Ok(written.record.map_or(written.session.last_seq, |r| r.seq))
+    }
+
+    /// Records what changed in the session's context since the model was last told.
+    async fn update_context(&self) -> Result<(), StoreError> {
+        let session = self.session;
+        let (info, events) = self
+            .store
+            .read(move |r| {
+                let info = r
+                    .sessions()
+                    .get(session)?
+                    .ok_or(StoreError::NotFound(session))?;
+                Ok((info, r.sessions().log(session)?))
+            })
+            .await?;
+        let now = self.context.state(&info).await;
+        let told = context::told(events.iter().map(|r| &r.event));
+        if let Some(event) = context::update(&told, &now) {
+            self.append(event).await?;
+        }
+
+        Ok(())
     }
 
     async fn events(&self) -> Result<Vec<EventRecord>, StoreError> {

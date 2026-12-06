@@ -1,6 +1,7 @@
 //! The agent loop: one runner per active session, started when a message arrives and
 //! stopped once there's nothing left to do (docs/architecture/agent-loop.md).
 
+pub(crate) mod context;
 pub(crate) mod gate;
 mod history;
 mod live;
@@ -28,6 +29,7 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::tools::{INTERRUPTED_TOOL, Tools};
+use context::ContextSource;
 use gate::Gate;
 pub(crate) use live::Live;
 use models::ModelSource;
@@ -40,6 +42,7 @@ pub(crate) struct Agents {
     models: Arc<dyn ModelSource>,
     tools: Tools,
     gate: Arc<dyn Gate>,
+    context: Arc<dyn ContextSource>,
     options: LoopOptions,
     /// Large tool results are saved under here, one folder per session.
     results_root: PathBuf,
@@ -83,21 +86,35 @@ impl Slot {
     }
 }
 
+/// What a turn calls out to: the model, the tools, the permission check and the context.
+pub(crate) struct Services {
+    pub models: Arc<dyn ModelSource>,
+    pub tools: Tools,
+    pub gate: Arc<dyn Gate>,
+    pub context: Arc<dyn ContextSource>,
+}
+
 impl Agents {
     pub(crate) fn new(
         store: Arc<Store>,
-        models: Arc<dyn ModelSource>,
-        tools: Tools,
-        gate: Arc<dyn Gate>,
+        services: Services,
         options: LoopOptions,
         paths: &Paths,
         blobs: Blobs,
     ) -> Arc<Self> {
+        let Services {
+            models,
+            tools,
+            gate,
+            context,
+        } = services;
+
         Arc::new(Self {
             store,
             models,
             tools,
             gate,
+            context,
             options,
             results_root: paths.results(),
             blobs,
@@ -227,6 +244,7 @@ impl Agents {
         self.running.send_modify(|n| *n += 1);
         let runner = Runner {
             session,
+            context: Arc::clone(&self.context),
             store: self.store.clone(),
             models: Arc::clone(&self.models),
             tools: self.tools.clone(),

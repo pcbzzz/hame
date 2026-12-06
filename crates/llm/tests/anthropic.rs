@@ -693,3 +693,68 @@ async fn live_anthropic_round_trip() {
     }
     assert_eq!(done.expect("a completion").stop, StopReason::EndTurn);
 }
+
+/// A deferred tool becomes callable once a tool result refers to it, the way ToolSearch
+/// loads tools. Skipped unless requested with a key, like `live_anthropic_round_trip`.
+#[tokio::test]
+#[ignore = "calls the real Anthropic API"]
+async fn live_a_tool_reference_loads_a_deferred_tool() {
+    let key = std::env::var("ANTHROPIC_API_KEY").expect("ANTHROPIC_API_KEY");
+    let adapter = connect("live", None, &key);
+    let search = ToolDef {
+        name: "ToolSearch".into(),
+        description: "Loads deferred tools by name: query \"select:<name>\".".into(),
+        input_schema: json!({"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}),
+        deferred: false,
+    };
+    let weather = ToolDef {
+        deferred: true,
+        ..weather_tool()
+    };
+    let messages = vec![
+        Message::user_text("What's the weather in Paris? Use get_weather."),
+        Message {
+            role: Role::Assistant,
+            content: vec![Block::ToolUse {
+                id: "toolu_search".into(),
+                name: "ToolSearch".into(),
+                input: json!({"query": "select:get_weather"}),
+                complete: true,
+                raw: None,
+            }],
+        },
+        Message {
+            role: Role::User,
+            content: vec![Block::ToolResult {
+                tool_use_id: "toolu_search".into(),
+                content: vec![Block::ToolReference {
+                    name: "get_weather".into(),
+                }],
+                is_error: false,
+            }],
+        },
+    ];
+    let req = Request {
+        model: "claude-haiku-5-5".into(),
+        system: None,
+        messages,
+        tools: vec![search, weather],
+        reasoning: Some("low".into()),
+        max_tokens: 2_000,
+        attachments: Default::default(),
+    };
+
+    let mut stream = adapter.stream(&req).await.unwrap();
+    let mut calls = Vec::new();
+    while let Some(item) = stream.next().await {
+        if let Event::BlockStop {
+            block: Block::ToolUse { name, .. },
+            ..
+        } = item.unwrap()
+        {
+            calls.push(name);
+        }
+    }
+
+    assert_eq!(calls, ["get_weather"]);
+}

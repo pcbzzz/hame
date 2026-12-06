@@ -20,6 +20,18 @@ struct Input {
 }
 
 impl Tool for TaskStop {
+    fn deferred(&self) -> bool {
+        true
+    }
+
+    fn search_hint(&self) -> &'static str {
+        "kill cancel background command process"
+    }
+
+    fn when_to_use(&self) -> Option<&'static str> {
+        Some("Stop a background command")
+    }
+
     fn def(&self) -> ToolDef {
         def(
             "TaskStop",

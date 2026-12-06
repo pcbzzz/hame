@@ -68,6 +68,15 @@ Tools with no points are dropped. The search hint is a short list of keywords a 
 - Searching while a server is still connecting waits for it inside the call. A search with no match says which servers failed to connect and why.
 - A loaded tool stays loaded for the rest of the session. Loading is part of the history: what's loaded follows from ToolSearch results in the event log, so a resumed session sends exactly the same requests.
 
+**Built:**
+
+- **What's deferred:** the four task tools and TaskStop. Each declares a search hint, and TaskCreate and TaskStop declare a "when to use" line.
+- **What's sent:** every request sends every definition, with deferred ones flagged. ToolSearch searches only deferred tools and answers with tool references, or "No matching deferred tools found".
+- **The list the model sees:** the deferred tools' names are a section of the context state ([context.md](context.md)).
+- **Ranking:** only built-in tools exist, so only the built-in rows of the table above apply. The MCP rows and the `mcp__` query arrive with MCP.
+- **Not built yet:** every Anthropic model gets deferred tools. The retry without them, for endpoints that reject them, isn't built.
+- **Live check:** `live_a_tool_reference_loads_a_deferred_tool` in `hame-llm` checks against the real API that a tool reference makes a deferred tool callable.
+
 ### Keeping the prompt cache
 
 - **The tools sent with a session's first request stay as they are.** Tools that appear later (an MCP server connecting) are added with a mid-conversation system message, and tools that go away are removed the same way (Anthropic's `tool_addition` and `tool_removal` blocks); neither touches the cached prefix. If an endpoint rejects those blocks, late tools are instead declared as deferred definitions and loaded by reference, for the rest of that session.

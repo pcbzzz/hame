@@ -126,6 +126,9 @@ impl Builder {
                     }],
                 );
             }
+            SessionEvent::ContextUpdated { text, .. } => {
+                self.push(Role::User, vec![Block::text(text.clone())]);
+            }
             SessionEvent::TurnStarted { .. } => self.in_turn = true,
             SessionEvent::TurnEnded { outcome } => {
                 self.in_turn = false;

@@ -40,6 +40,18 @@ struct CreateInput {
 }
 
 impl Tool for TaskCreate {
+    fn deferred(&self) -> bool {
+        true
+    }
+
+    fn search_hint(&self) -> &'static str {
+        "todo plan checklist steps"
+    }
+
+    fn when_to_use(&self) -> Option<&'static str> {
+        Some("Track work of several steps as a task list the user sees")
+    }
+
     fn def(&self) -> ToolDef {
         def(
             "TaskCreate",
@@ -98,6 +110,14 @@ struct GetInput {
 }
 
 impl Tool for TaskGet {
+    fn deferred(&self) -> bool {
+        true
+    }
+
+    fn search_hint(&self) -> &'static str {
+        "todo plan details"
+    }
+
     fn def(&self) -> ToolDef {
         def(
             "TaskGet",
@@ -162,6 +182,14 @@ enum NewStatus {
 }
 
 impl Tool for TaskUpdate {
+    fn deferred(&self) -> bool {
+        true
+    }
+
+    fn search_hint(&self) -> &'static str {
+        "todo plan status done progress"
+    }
+
     fn def(&self) -> ToolDef {
         def(
             "TaskUpdate",
@@ -201,6 +229,14 @@ impl Tool for TaskUpdate {
 struct TaskList(Arc<Store>);
 
 impl Tool for TaskList {
+    fn deferred(&self) -> bool {
+        true
+    }
+
+    fn search_hint(&self) -> &'static str {
+        "todo plan next"
+    }
+
     fn def(&self) -> ToolDef {
         def(
             "TaskList",

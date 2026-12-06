@@ -44,6 +44,19 @@ Claude Code's prompt is proprietary, so we write our own following its structure
 
 The per-turn ledger ([messaging.md](messaging.md)) uses the same mechanism later.
 
+**Built:**
+
+- **Base instructions:** our Claude-family prompt (`crates/daemon/src/agent/prompts/claude-family.md`) is the system prompt. The other families come with their providers.
+- **Sections:** the context state has these sections:
+  - environment: working directory, session folder, platform, and which shell each command tool runs;
+  - date: the local date and time zone;
+  - permission mode;
+  - scratchpad: the session's scratchpad path, created on first use;
+  - deferred tools.
+- **When it's sent:** before each request, the runner compares the state with what the model was last told, folded from earlier updates. Changed and removed sections are recorded as a `context.updated` event, with the text the model sees in a `<context>` block. The history puts that text in the next user message.
+- **Restarts:** a restarted daemon sends nothing twice.
+- **Not built yet:** instruction files, git and the workspace.
+
 ## Instruction files
 
 **Decided:**

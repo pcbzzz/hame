@@ -10,6 +10,7 @@ mod grep;
 mod powershell;
 mod question;
 mod read;
+mod search;
 mod task_stop;
 mod tasks;
 mod write;
@@ -155,6 +156,21 @@ pub(crate) const DEFAULT_RESULT_LIMIT: usize = 50_000;
 pub(crate) trait Tool: Send + Sync {
     fn def(&self) -> ToolDef;
 
+    /// Whether the model sees only its name until it loads it with ToolSearch.
+    fn deferred(&self) -> bool {
+        false
+    }
+
+    /// Words ToolSearch matches besides the name and description; never shown to the model.
+    fn search_hint(&self) -> &'static str {
+        ""
+    }
+
+    /// For a deferred tool: one line on when to load it, shown beside its name.
+    fn when_to_use(&self) -> Option<&'static str> {
+        None
+    }
+
     /// What a call with this input would touch. Tools that don't say need approval.
     fn access(&self, _input: &Value, _ctx: &ToolContext) -> Access {
         Access::Other {
@@ -245,12 +261,41 @@ impl Tools {
         ] as [Arc<dyn Tool>; 5]);
         tools.extend(tasks::tools(store));
         tools.push(Arc::new(AskUserQuestion));
+        let deferred: Vec<search::Entry> = tools
+            .iter()
+            .filter(|tool| tool.deferred())
+            .map(|tool| {
+                let def = tool.def();
+                search::Entry {
+                    name: def.name,
+                    description: def.description,
+                    hint: tool.search_hint(),
+                }
+            })
+            .collect();
+        tools.push(Arc::new(search::ToolSearch { deferred }));
 
         Self::with(tools)
     }
 
+    /// Every tool's definition, deferred ones marked so.
     pub(crate) fn defs(&self) -> Vec<ToolDef> {
-        self.by_name.values().map(|t| t.def()).collect()
+        self.by_name
+            .values()
+            .map(|tool| ToolDef {
+                deferred: tool.deferred(),
+                ..tool.def()
+            })
+            .collect()
+    }
+
+    /// The deferred tools' names, each with its line on when to load it.
+    pub(crate) fn deferred(&self) -> Vec<(String, Option<&'static str>)> {
+        self.by_name
+            .iter()
+            .filter(|(_, tool)| tool.deferred())
+            .map(|(name, tool)| (name.clone(), tool.when_to_use()))
+            .collect()
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {

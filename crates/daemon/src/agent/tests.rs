@@ -9,8 +9,8 @@ use futures_util::{FutureExt, StreamExt};
 use hame_llm::{BlockKind, Completion, ErrorKind, Event, EventStream, LlmError, Provider, Request};
 use hame_proto::control::session::SendMode;
 use hame_proto::control::session::{
-    AbortReason, EventRecord, InputMode, SessionEvent, SessionId, SessionState, SubscriptionItem,
-    TurnOutcome,
+    AbortReason, EventRecord, InputMode, SessionEvent, SessionId, SessionInfo, SessionState,
+    SubscriptionItem, TurnOutcome,
 };
 use hame_proto::conversation::{Block, Message, Role, StopReason, ToolDef, Usage};
 use hame_store::{Blobs, Store};
@@ -23,9 +23,10 @@ use hame_proto::control::config::PermissionMode;
 use hame_proto::control::session::{Answer, GrantScope, QuestionReply, Remember};
 use hame_shell::{SearchPath, Shell};
 
+use super::context::{ContextSource, Sections};
 use super::gate::Gate;
 use super::models::{ModelChoice, ModelSource};
-use super::{Agents, LoopOptions};
+use super::{Agents, LoopOptions, Services};
 use crate::tools::{Access, Tool, ToolContext, ToolOutput, Tools};
 
 // ---- the scripted model ----
@@ -434,6 +435,19 @@ fn def(name: &str) -> ToolDef {
     }
 }
 
+/// No instructions or context, so requests hold only the conversation.
+struct NoContext;
+
+impl ContextSource for NoContext {
+    fn instructions(&self) -> Option<String> {
+        None
+    }
+
+    fn state<'a>(&'a self, _session: &'a SessionInfo) -> BoxFuture<'a, Sections> {
+        Box::pin(async { Sections::new() })
+    }
+}
+
 // ---- hame itself ----
 
 struct Fixture {
@@ -508,11 +522,15 @@ async fn fixture_with(
         provider: Arc::clone(&model),
         fail: fail.map(Into::into),
     });
+    let services = Services {
+        models: Arc::clone(&models) as Arc<dyn ModelSource>,
+        tools: tools.clone(),
+        gate: Arc::clone(&gate) as Arc<dyn Gate>,
+        context: Arc::new(NoContext),
+    };
     let agents = Agents::new(
         store.clone(),
-        Arc::clone(&models) as Arc<dyn ModelSource>,
-        tools.clone(),
-        Arc::clone(&gate) as Arc<dyn Gate>,
+        services,
         OPTIONS,
         &Paths::in_folder(dir.path()),
         blobs.clone(),
@@ -542,11 +560,15 @@ async fn fixture_with(
 impl Fixture {
     /// The next daemon, on the same store and folders, once this one has paused.
     async fn next_daemon(self) -> Self {
+        let services = Services {
+            models: Arc::clone(&self.models) as Arc<dyn ModelSource>,
+            tools: self.tools.clone(),
+            gate: Arc::clone(&self.gate) as Arc<dyn Gate>,
+            context: Arc::new(NoContext),
+        };
         let agents = Agents::new(
             self.store.clone(),
-            Arc::clone(&self.models) as Arc<dyn ModelSource>,
-            self.tools.clone(),
-            Arc::clone(&self.gate) as Arc<dyn Gate>,
+            services,
             OPTIONS,
             &Paths::in_folder(self._dir.path()),
             self.blobs.clone(),
