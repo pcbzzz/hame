@@ -15,6 +15,9 @@ pub struct ConfigFile {
     pub permissions: PermissionsSection,
     #[serde(default)]
     pub instructions: InstructionsSection,
+    /// Global config only: a repo file mustn't choose what runs commands.
+    #[serde(default)]
+    pub shell: ShellSection,
     /// Registered workspaces. Global config only.
     #[serde(default)]
     pub workspace: Vec<WorkspaceEntry>,
@@ -43,6 +46,12 @@ pub struct PermissionsSection {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct InstructionsSection {
     pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct ShellSection {
+    /// Git Bash's `bash.exe`, for Windows installs outside the usual places.
+    pub git_bash: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

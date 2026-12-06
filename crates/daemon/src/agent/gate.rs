@@ -238,15 +238,18 @@ mod tests {
             store: store.clone(),
             paths: paths.clone(),
             home: root.join("user"),
-            shells: Arc::new(Shells::new(
-                Some(LoginShell {
-                    path: "/bin/zsh".into(),
-                    kind: hame_shell::Shell::Zsh,
-                }),
-                paths.clone(),
-                root.join("user"),
-                hame_shell::SearchPath::new("/usr/bin:/bin"),
-            )),
+            shells: Arc::new(
+                Shells::new(
+                    Some(LoginShell {
+                        path: "/bin/zsh".into(),
+                        kind: hame_shell::Shell::Zsh,
+                    }),
+                    paths.clone(),
+                    root.join("user"),
+                    hame_shell::SearchPath::new("/usr/bin:/bin"),
+                )
+                .unwrap(),
+            ),
         };
         Env {
             _dir: dir,

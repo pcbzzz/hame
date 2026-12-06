@@ -8,11 +8,14 @@ use std::time::Duration;
 
 use common::{Home, ScriptedApi, TEXT_REPLY, add_provider, session, tool_call};
 use hame_client::{Client, ConnectOptions, Subscription};
+use hame_platform::process::ProcessGroup;
 use hame_proto::control::session::{
     Answer, InputKind, InputSend, PermissionAnswer, SendMode, SessionEvent, SessionId,
     SessionInterrupt, SessionSubscribe, SubscriptionItem, TurnOutcome,
 };
 use hame_proto::conversation::Block;
+use hame_proto::supervisor::List;
+use hame_supervisor::SupervisorClient;
 
 /// A session whose model makes the scripted calls, every one of them allowed.
 struct Chat<'h> {
@@ -26,6 +29,18 @@ struct Chat<'h> {
 impl<'h> Chat<'h> {
     async fn start(home: &'h Home, responses: Vec<String>) -> Self {
         let api = ScriptedApi::start(responses);
+        // Git Bash in a folder the daemon doesn't search (scoop, say) comes from the
+        // global config, as a user would set it.
+        if cfg!(windows)
+            && let Ok(bash) = std::env::var("HAME_TEST_GIT_BASH")
+        {
+            std::fs::create_dir_all(&home.paths().config).unwrap();
+            std::fs::write(
+                home.paths().config.join("config.toml"),
+                format!("[shell]\ngit_bash = '{bash}'\n"),
+            )
+            .unwrap();
+        }
         home.status();
         add_provider(home, &api.base_url);
         let (client, session) = session(home).await;
@@ -170,13 +185,68 @@ async fn lines(file: &Path, count: usize) -> Vec<String> {
     }
 }
 
+/// The pid of the last background job, as the OS knows it: Git Bash numbers its own.
+const LAST_JOB_PID: &str = if cfg!(windows) {
+    "$(cat /proc/$!/winpid)"
+} else {
+    "$!"
+};
+
+/// A folder as the shell prints it: Git Bash shows `C:\\x` as `/c/x`.
+fn shell_dir(path: &Path) -> String {
+    let text = path.display().to_string();
+    if !cfg!(windows) {
+        return text;
+    }
+    let (drive, rest) = text.split_once(':').expect("a Windows path has a drive");
+
+    format!("/{}{}", drive.to_lowercase(), rest.replace('\\', "/"))
+}
+
 fn alive(pid: &str) -> bool {
-    std::process::Command::new("kill")
-        .args(["-0", pid])
-        .stderr(std::process::Stdio::null())
-        .status()
+    ProcessGroup {
+        pid: pid.parse().unwrap(),
+    }
+    .is_alive()
+}
+
+/// A process's parent.
+fn parent(pid: u32) -> u32 {
+    let output = if cfg!(windows) {
+        std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').ParentProcessId"
+                ),
+            ])
+            .output()
+    } else {
+        std::process::Command::new("ps")
+            .args(["-o", "ppid=", "-p", &pid.to_string()])
+            .output()
+    };
+
+    String::from_utf8(output.unwrap().stdout)
         .unwrap()
-        .success()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+/// Kills a process outright, with no chance to clean up.
+fn kill_hard(pid: u32) {
+    let killed = if cfg!(windows) {
+        std::process::Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .output()
+    } else {
+        std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .output()
+    };
+    assert!(killed.unwrap().status.success());
 }
 
 /// Waits for a process to be gone; a stop allows 5 seconds before SIGKILL.
@@ -217,12 +287,12 @@ async fn commands_get_the_users_shell_setup_and_their_folder_carries_over() {
     chat.send("go").await;
     let events = chat.turn().await;
 
-    let src = project.join("src").display().to_string();
+    let src = shell_dir(&project.join("src"));
     assert_eq!(result(&events, "a"), (format!("{src}\nyes\nhello"), false));
     // A failed command reports its status, and the next starts back in the working
     // directory.
     assert_eq!(result(&events, "b"), (format!("Exit code 3\n{src}"), true));
-    assert_eq!(result(&events, "c"), (project.display().to_string(), false));
+    assert_eq!(result(&events, "c"), (shell_dir(&project), false));
 }
 
 #[tokio::test]
@@ -298,7 +368,10 @@ async fn an_interrupt_stops_everything_the_command_started_and_keeps_its_output(
     let home = Home::new();
     let mut chat = Chat::start(
         &home,
-        vec![bash("i", r#"{"command":"sleep 30 & echo $!; wait"}"#)],
+        vec![bash(
+            "i",
+            &format!(r#"{{"command":"sleep 30 & echo {LAST_JOB_PID}; wait"}}"#),
+        )],
     )
     .await;
     let (output, paths, session) = (chat.output("i"), home.paths(), chat.session);
@@ -362,7 +435,10 @@ async fn a_shutdown_during_a_command_stops_it_and_ends_the_turn_as_interrupted()
     let home = Home::new();
     let mut chat = Chat::start(
         &home,
-        vec![bash("s", r#"{"command":"sleep 30 & echo $!; wait"}"#)],
+        vec![bash(
+            "s",
+            &format!(r#"{{"command":"sleep 30 & echo {LAST_JOB_PID}; wait"}}"#),
+        )],
     )
     .await;
     let output = chat.output("s");
@@ -405,22 +481,25 @@ async fn a_supervisor_crash_during_a_command_reports_it_lost_and_stops_it() {
         &home,
         vec![bash(
             "c",
-            r#"{"command":"echo $PPID; sleep 30 & echo $!; wait"}"#,
+            &format!(r#"{{"command":"sleep 30 & echo {LAST_JOB_PID}; wait"}}"#),
         )],
     )
     .await;
-    let output = chat.output("c");
+    let (output, paths) = (chat.output("c"), home.paths());
     let killer = tokio::spawn(async move {
-        let pids = lines(&output, 2).await;
+        let child = lines(&output, 1).await.remove(0);
         // Past the supervisor's reply to the start, so the daemon is waiting on the command.
         tokio::time::sleep(Duration::from_millis(200)).await;
         // The command's parent is the supervisor.
-        let killed = std::process::Command::new("kill")
-            .args(["-9", &pids[0]])
-            .status()
+        let listed = SupervisorClient::connect(&paths)
+            .await
+            .unwrap()
+            .call(List {})
+            .await
             .unwrap();
-        assert!(killed.success());
-        pids[1].clone()
+        let command = listed.processes.iter().find(|p| p.id == "c").unwrap();
+        kill_hard(parent(command.pid));
+        child
     });
 
     chat.send("go").await;

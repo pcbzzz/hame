@@ -24,7 +24,15 @@ const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
 const SNAPSHOT_DONE: &str = "__hame_snapshot_done";
 
 /// Folders searched for zsh and bash after `PATH`, as Claude Code does.
+#[cfg(unix)]
 const USUAL_FOLDERS: [&str; 4] = ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"];
+
+/// Git Bash's standard installs, as Claude Code checks them.
+#[cfg(windows)]
+const GIT_BASH_FOLDERS: [&str; 2] = [
+    r"C:\Program Files\Git\bin\bash.exe",
+    r"C:\Program Files (x86)\Git\bin\bash.exe",
+];
 
 /// The shell commands run in: bash or zsh, the only shells permission checks can read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +44,7 @@ pub struct LoginShell {
 impl LoginShell {
     /// `shell` (the `SHELL` value) when it's bash or zsh, otherwise zsh, then bash, from
     /// `path` (the `PATH` value) or the usual folders. `None` when neither is installed.
+    #[cfg(unix)]
     pub fn find(shell: Option<&str>, path: &OsStr) -> Option<Self> {
         let login = shell.and_then(|shell| {
             let kind = Shell::from_path(shell)?;
@@ -63,6 +72,29 @@ impl LoginShell {
             .find(|shell| shell.runs())
     }
 
+    /// Git Bash, as Claude Code finds it: `configured` (from the global config), else the
+    /// standard install folders, else the `bash.exe` beside the `git.exe` on `path`. `None`
+    /// when it isn't installed.
+    #[cfg(windows)]
+    pub fn find(configured: Option<&Path>, path: &OsStr) -> Option<Self> {
+        let standard = GIT_BASH_FOLDERS.map(PathBuf::from);
+        let beside_git = std::env::split_paths(path)
+            .map(|dir| dir.join("git.exe"))
+            .find(|git| git.is_file())
+            .and_then(|git| Some(git.parent()?.parent()?.join("bin").join("bash.exe")));
+
+        configured
+            .map(Path::to_path_buf)
+            .into_iter()
+            .chain(standard)
+            .chain(beside_git)
+            .map(|path| Self {
+                path,
+                kind: Shell::Bash,
+            })
+            .find(|shell| shell.runs())
+    }
+
     /// Whether the file is there and executable.
     fn runs(&self) -> bool {
         let Ok(meta) = std::fs::metadata(&self.path) else {
@@ -80,7 +112,8 @@ impl LoginShell {
     }
 
     /// Prints the snapshot to the file named by `HAME_SNAPSHOT`, after sourcing the rc
-    /// file a non-interactive login shell skips. The profile's own output is discarded.
+    /// file a non-interactive login shell skips, then prints `PATH`. The profile's own
+    /// output is discarded.
     fn capture_script(&self) -> String {
         let capture = match self.kind {
             Shell::Zsh => {
@@ -110,66 +143,134 @@ unset HAME_SNAPSHOT
             }
         };
 
-        format!("{capture}\necho '{SNAPSHOT_DONE}=1' >>\"$__hame_out\"\nprintf %s \"$PATH\"")
+        format!("{capture}\necho '{SNAPSHOT_DONE}=1' >>\"$__hame_out\"\nprintf %s \"$PATH\"\n")
     }
 
-    /// The script a command runs as: load the snapshot, start in `dir`, run `command`,
-    /// record the folder it ended in to `cwd_file`, and exit with its status.
-    pub(crate) fn wrapper(
-        &self,
-        snapshot: Option<&Path>,
-        dir: &Path,
-        command: &str,
-        cwd_file: &Path,
-    ) -> String {
-        let mut script = String::new();
-        if let Some(snapshot) = snapshot {
-            script.push_str(&format!(
-                ". {} >/dev/null 2>&1\n",
-                quote(&snapshot.display().to_string())
-            ));
-        }
+    /// Loads the snapshot named by `HAME_SNAPSHOT` and fails unless it ran to its last line.
+    fn check_script(&self) -> String {
+        format!(". \"$HAME_SNAPSHOT\" >/dev/null 2>&1\n[ -n \"${SNAPSHOT_DONE}\" ]\n")
+    }
+
+    /// What every command runs as: load the snapshot (`HAME_SNAPSHOT`, if set), start in
+    /// `HAME_DIR`, run `HAME_COMMAND`, record the folder it ended in to `HAME_CWD_FILE`,
+    /// and exit with its status. The variables are gone before the command runs.
+    fn wrapper_script(&self) -> String {
+        let mut script = String::from(
+            r#"__hame_command=$HAME_COMMAND
+__hame_dir=$HAME_DIR
+__hame_cwd=$HAME_CWD_FILE
+__hame_snapshot=$HAME_SNAPSHOT
+unset HAME_COMMAND HAME_DIR HAME_CWD_FILE HAME_SNAPSHOT
+if [ -n "$__hame_snapshot" ]; then . "$__hame_snapshot" >/dev/null 2>&1; fi
+"#,
+        );
         if self.kind == Shell::Bash {
             // Aliases from the snapshot apply to the eval'd command.
             script.push_str("shopt -s expand_aliases 2>/dev/null\n");
         }
+        // Git Bash's `pwd -W` gives the Windows path (`C:/...`), not its own `/c/...`.
+        let pwd = if cfg!(windows) { "pwd -W" } else { "pwd -P" };
         script.push_str(&format!(
-            "cd -- {} || exit\neval {}\n__hame_status=$?\npwd -P >{} 2>/dev/null\nexit $__hame_status\n",
-            quote(&dir.display().to_string()),
-            quote(command),
-            quote(&cwd_file.display().to_string()),
+            "cd -- \"$__hame_dir\" || exit\neval \"$__hame_command\"\n__hame_status=$?\n{pwd} >\"$__hame_cwd\" 2>/dev/null\nexit $__hame_status\n"
         ));
 
         script
     }
+}
 
+/// The scripts a shell runs, written once to the daemon's state folder. They never change:
+/// what differs per call comes in environment variables, so nothing is quoted into a
+/// command line, which Windows and Git Bash read by different rules.
+#[derive(Debug)]
+struct Scripts {
+    capture: PathBuf,
+    check: PathBuf,
+    wrapper: PathBuf,
+}
+
+impl Scripts {
+    /// Writes the scripts into `dir`, each named after its contents, so a running command
+    /// never has its script replaced under it.
+    fn write(login: &LoginShell, dir: &Path) -> std::io::Result<Self> {
+        use std::hash::{Hash, Hasher};
+
+        dir.create_private_dir()?;
+        let write = |name: &str, text: String| -> std::io::Result<PathBuf> {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            text.hash(&mut hasher);
+            let file = dir.join(format!("{name}-{:016x}.sh", hasher.finish()));
+            if !file.exists() {
+                file.write_private_atomic(text.as_bytes())?;
+            }
+            Ok(file)
+        };
+
+        Ok(Self {
+            capture: write("capture", login.capture_script())?,
+            check: write("check", login.check_script())?,
+            wrapper: write("wrapper", login.wrapper_script())?,
+        })
+    }
+}
+
+/// A shell's process for a snapshot: no window on Windows, and its own process group (a
+/// job on Windows) so a timeout stops everything the profile started. Out of any
+/// terminal's foreground, a profile that reads from the terminal stops instead of
+/// stealing input.
+fn snapshot_command(program: &Path, script: &Path, login: bool) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(program);
+    if login {
+        command.arg("-l");
+    }
+    command
+        .arg(script)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(hame_platform::process::CREATE_NO_WINDOW);
+
+    command
+}
+
+/// Starts a snapshot process in a group a timeout can stop whole.
+fn start_grouped(
+    command: &mut tokio::process::Command,
+) -> std::io::Result<(tokio::process::Child, ProcessGroup)> {
+    let child = command.spawn()?;
+    let group = ProcessGroup {
+        pid: child.id().expect("a child just started has a pid"),
+    };
+    #[cfg(windows)]
+    {
+        let handle = child.raw_handle().expect("a running child has a handle");
+        // SAFETY: `child` owns the handle and outlives the borrow.
+        #[allow(unsafe_code)]
+        group.adopt(unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(handle) })?;
+    }
+
+    Ok((child, group))
+}
+
+impl Shells {
     /// Takes a snapshot into `file`, returning the `PATH` it ends with.
-    async fn snapshot(&self, file: &Path, home: &Path) -> Result<String, String> {
-        let mut command = tokio::process::Command::new(&self.path);
+    async fn snapshot(&self, file: &Path) -> Result<String, String> {
+        let (login, scripts) = self.login();
+        let mut command = snapshot_command(&login.path, &scripts.capture, true);
         command
-            .args(["-l", "-c", &self.capture_script()])
-            .env("HOME", home)
-            .env("HAME_SNAPSHOT", file)
-            .current_dir(home)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        // Its own process group, out of any terminal's foreground: a profile that reads
-        // from the terminal stops instead of stealing input, and the timeout stops it.
-        #[cfg(unix)]
-        command.process_group(0);
+            .env("HOME", &self.home)
+            .env("HAME_SNAPSHOT", for_shell(file))
+            .current_dir(&self.home)
+            .stdout(Stdio::piped());
 
-        let child = command
-            .spawn()
-            .map_err(|e| format!("couldn't start {}: {e}", self.path.display()))?;
-        let group = child.id().map(|pid| ProcessGroup { pid });
+        let (child, group) = start_grouped(&mut command)
+            .map_err(|e| format!("couldn't start {}: {e}", login.path.display()))?;
         let output = match tokio::time::timeout(SNAPSHOT_TIMEOUT, child.wait_with_output()).await {
             Ok(output) => output.map_err(|e| format!("couldn't run your shell: {e}"))?,
             Err(_) => {
-                if let Some(group) = group {
-                    let _ = group.signal(Signal::Kill);
-                }
+                let _ = group.signal(Signal::Kill);
                 return Err(format!(
                     "your shell profile took longer than {}s to load",
                     SNAPSHOT_TIMEOUT.as_secs()
@@ -182,35 +283,32 @@ unset HAME_SNAPSHOT
                 output.status
             ));
         }
-        self.check(file, home).await?;
+        self.check(file).await?;
 
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
     /// Loads a snapshot in a plain shell, as each command will, and checks it ran to its
     /// last line.
-    async fn check(&self, file: &Path, home: &Path) -> Result<(), String> {
-        let script = format!(
-            ". {} >/dev/null 2>&1\n[ -n \"${SNAPSHOT_DONE}\" ]",
-            quote(&file.display().to_string())
-        );
-        let mut command = tokio::process::Command::new(&self.path);
+    async fn check(&self, file: &Path) -> Result<(), String> {
+        let (login, scripts) = self.login();
+        let mut command = snapshot_command(&login.path, &scripts.check, false);
         command
-            .args(["-c", &script])
-            .env("HOME", home)
-            .current_dir(home)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        #[cfg(unix)]
-        command.process_group(0);
+            .env("HOME", &self.home)
+            .env("HAME_SNAPSHOT", for_shell(file))
+            .current_dir(&self.home)
+            .stdout(Stdio::null());
 
-        match tokio::time::timeout(SNAPSHOT_TIMEOUT, command.status()).await {
+        let (mut child, group) =
+            start_grouped(&mut command).map_err(|e| format!("couldn't run your shell: {e}"))?;
+        match tokio::time::timeout(SNAPSHOT_TIMEOUT, child.wait()).await {
             Ok(Ok(status)) if status.success() => Ok(()),
             Ok(Ok(_)) => Err("the snapshot of your shell didn't load cleanly".into()),
             Ok(Err(e)) => Err(format!("couldn't run your shell: {e}")),
-            Err(_) => Err("loading the snapshot of your shell timed out".into()),
+            Err(_) => {
+                let _ = group.signal(Signal::Kill);
+                Err("loading the snapshot of your shell timed out".into())
+            }
         }
     }
 }
@@ -229,7 +327,7 @@ pub(crate) struct SessionShell {
 /// Every session's shell, snapshotted on first use and reused until the file is gone.
 #[derive(Debug)]
 pub(crate) struct Shells {
-    login: Option<LoginShell>,
+    login: Option<(LoginShell, Scripts)>,
     paths: Paths,
     home: PathBuf,
     /// The daemon's own `PATH`, for sessions without a snapshot.
@@ -238,32 +336,72 @@ pub(crate) struct Shells {
 }
 
 impl Shells {
+    /// Writes the login shell's scripts to the state folder.
     pub(crate) fn new(
         login: Option<LoginShell>,
         paths: Paths,
         home: PathBuf,
         fallback: SearchPath,
-    ) -> Self {
-        Self {
+    ) -> std::io::Result<Self> {
+        let login = match login {
+            Some(login) => {
+                let scripts = Scripts::write(&login, &paths.state.join("scripts"))?;
+                Some((login, scripts))
+            }
+            None => None,
+        };
+
+        Ok(Self {
             login,
             paths,
             home,
             fallback,
             sessions: Mutex::new(HashMap::new()),
-        }
+        })
     }
 
-    /// The shell commands run in. Commands come only from the Bash tool, which exists only
-    /// when a login shell was found.
-    pub(crate) fn login(&self) -> &LoginShell {
-        self.login
+    /// The shell commands run in, and its scripts. Commands come only from the Bash tool,
+    /// which exists only when a login shell was found.
+    fn login(&self) -> (&LoginShell, &Scripts) {
+        let (login, scripts) = self
+            .login
             .as_ref()
-            .expect("commands run only where a login shell was found")
+            .expect("commands run only where a login shell was found");
+
+        (login, scripts)
     }
 
     /// The kind of shell commands are parsed as, if there is one.
     pub(crate) fn kind(&self) -> Option<Shell> {
-        self.login.as_ref().map(|login| login.kind)
+        self.login.as_ref().map(|(login, _)| login.kind)
+    }
+
+    /// The program and arguments that run a command, and the environment telling the
+    /// wrapper what to run, where, and where to record the folder it ends in.
+    pub(crate) fn command(
+        &self,
+        shell: &SessionShell,
+        dir: &Path,
+        command: &str,
+        cwd_file: &Path,
+    ) -> (Vec<String>, Vec<(String, String)>) {
+        let (login, scripts) = self.login();
+        let mut env = vec![
+            ("HAME_COMMAND".to_string(), command.to_string()),
+            ("HAME_DIR".to_string(), for_shell(dir)),
+            ("HAME_CWD_FILE".to_string(), for_shell(cwd_file)),
+        ];
+        if let Some(snapshot) = &shell.snapshot {
+            env.push(("HAME_SNAPSHOT".to_string(), for_shell(snapshot)));
+        }
+
+        (
+            vec![
+                login.path.display().to_string(),
+                scripts.wrapper.display().to_string(),
+            ],
+            env,
+        )
     }
 
     /// The session's shell, taking its snapshot on first use.
@@ -288,7 +426,7 @@ impl Shells {
         }
 
         let taken = match dir.create_private_dir() {
-            Ok(()) => self.login().snapshot(&file, &self.home).await,
+            Ok(()) => self.snapshot(&file).await,
             Err(e) => Err(format!("couldn't create {}: {e}", dir.display())),
         };
         let path = taken.and_then(|path| {
@@ -323,7 +461,12 @@ impl Shells {
     }
 }
 
-/// `text` as one single-quoted shell word.
-pub(crate) fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
+/// A path as the shell takes it: on Windows the `C:/...` form Git Bash itself prints.
+fn for_shell(path: &Path) -> String {
+    let text = path.display().to_string();
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text
+    }
 }

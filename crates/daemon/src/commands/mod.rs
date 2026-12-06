@@ -345,9 +345,8 @@ impl CommandService {
             true => info.current_dir,
             false => info.working_dir,
         };
-        let login = self.shells.login();
-        let script = login.wrapper(
-            shell.snapshot.as_deref(),
+        let (argv, env) = self.shells.command(
+            shell,
             Path::new(&dir),
             &run.command,
             &self.cwd_file(session, &run.id),
@@ -364,9 +363,9 @@ impl CommandService {
 
         let spawn = Spawn {
             id: run.id.clone(),
-            argv: vec![login.path.display().to_string(), "-c".into(), script],
+            argv,
             cwd: Some(dir),
-            env: Vec::new(),
+            env,
             output: file.display().to_string(),
         };
         match client.call(spawn).await {
@@ -388,9 +387,11 @@ impl CommandService {
         let (output, ended_in) = {
             let (file, cwd_file) = (file.clone(), cwd_file.clone());
             tokio::task::spawn_blocking(move || {
+                // Canonical, as the working directory is: Git Bash writes `C:/...`.
                 let ended_in = std::fs::read_to_string(&cwd_file)
                     .ok()
-                    .map(|dir| dir.trim_end_matches('\n').to_string());
+                    .and_then(|dir| dunce::canonicalize(dir.trim_end_matches('\n')).ok())
+                    .map(|dir| dir.display().to_string());
                 let _ = std::fs::remove_file(&cwd_file);
                 (Output::read(&file), ended_in)
             })

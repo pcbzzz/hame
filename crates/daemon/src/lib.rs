@@ -58,7 +58,8 @@ pub enum OptionsError {
 
 impl Options {
     /// Options from the process environment: `HOME` (the user profile on Windows), `SHELL`,
-    /// `PATH` and `HAME_SECRET_STORE`, and the running binary.
+    /// `PATH` and `HAME_SECRET_STORE`, the running binary, and on Windows the Git Bash path
+    /// from the global config.
     pub fn from_env(paths: Paths) -> Result<Self, OptionsError> {
         // Falls back to the account's entry on Unix when `HOME` isn't set.
         let home = std::env::home_dir().ok_or(OptionsError::NoHome)?;
@@ -68,19 +69,41 @@ impl Options {
             }
             Err(_) => SecretStoreKind::Auto,
         };
+        let shell = login_shell(&paths);
 
         Ok(Self {
             paths,
             home,
-            shell: LoginShell::find(
-                std::env::var("SHELL").ok().as_deref(),
-                &std::env::var_os("PATH").unwrap_or_default(),
-            ),
+            shell,
             search_path: SearchPath::new(&std::env::var("PATH").unwrap_or_default()),
             secret_store,
             program: std::env::current_exe().map_err(OptionsError::NoProgram)?,
         })
     }
+}
+
+/// The shell commands run in: `SHELL` or one found on `PATH`.
+#[cfg(unix)]
+fn login_shell(_paths: &Paths) -> Option<LoginShell> {
+    LoginShell::find(
+        std::env::var("SHELL").ok().as_deref(),
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )
+}
+
+/// Git Bash, from the global config's path or where it's usually installed. A config that
+/// doesn't parse sets no path; the config service reports why.
+#[cfg(windows)]
+fn login_shell(paths: &Paths) -> Option<LoginShell> {
+    let configured = std::fs::read_to_string(paths.config.join("config.toml"))
+        .ok()
+        .and_then(|text| hame_config::file::ConfigFile::parse(&text).ok())
+        .and_then(|parsed| parsed.config.shell.git_bash);
+
+    LoginShell::find(
+        configured.as_deref(),
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -252,16 +275,18 @@ impl Shared {
             program,
         } = options;
         let connector = Connector::new().map_err(RunError::Http)?;
-        if shell.is_none() {
-            warn!("no bash or zsh found: sessions get no Bash tool");
+        match &shell {
+            Some(shell) => info!(shell = %shell.path.display(), "commands run in this shell"),
+            None if cfg!(windows) => {
+                warn!("no Git Bash found: sessions get no Bash tool");
+            }
+            None => warn!("no bash or zsh found: sessions get no Bash tool"),
         }
         let bash = shell.is_some();
-        let shells = Arc::new(commands::shell::Shells::new(
-            shell,
-            paths.clone(),
-            home.clone(),
-            search_path,
-        ));
+        let shells = Arc::new(
+            commands::shell::Shells::new(shell, paths.clone(), home.clone(), search_path)
+                .map_err(io_err("writing the shell's scripts"))?,
+        );
         let (wake, mut notices) = tokio::sync::mpsc::unbounded_channel();
         let commands = commands::CommandService::new(
             paths.clone(),

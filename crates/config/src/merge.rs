@@ -4,7 +4,7 @@
 //! - Rule lists and instructions: added up across levels.
 //! - Only levels that may grant (your global config, a session's own choices) can add
 //!   allow rules or loosen the permission mode; repo files can only restrict (D68).
-//! - The workspace list is global-only.
+//! - The workspace list and the shell are global-only.
 
 use std::path::Path;
 
@@ -98,6 +98,7 @@ impl Merged {
         self.permissions(layer);
         self.instructions(layer);
         self.workspaces(layer);
+        self.shell(layer);
     }
 
     fn model(&mut self, layer: &Layer<'_>) {
@@ -164,6 +165,15 @@ impl Merged {
             self.warn(
                 layer,
                 "workspaces can only be registered in your global config".to_string(),
+            );
+        }
+    }
+
+    fn shell(&mut self, layer: &Layer<'_>) {
+        if layer.level != Level::Global && layer.config.shell != Default::default() {
+            self.warn(
+                layer,
+                "the shell can only be set in your global config".to_string(),
             );
         }
     }
