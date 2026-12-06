@@ -36,11 +36,11 @@ Grouped by area. When one is settled, record it in [decisions.md](decisions.md) 
 
 ## Workers and projects
 
-- **Worker model:** one worker session per node and project probably won't work well (parallel tasks, unrelated tasks sharing one context). Revisit before phase 5, keeping the goal that the daemon tracks which sessions exist and what they're doing. See [messaging.md](architecture/messaging.md).
+- **Worker model:** one worker session per node and project probably won't work well (parallel tasks, unrelated tasks sharing one context). Revisit before phase 2, keeping the goal that the daemon tracks which sessions exist and what they're doing. See [messaging.md](architecture/messaging.md).
 - **Worker lifecycle:** when are idle workers archived? Default model and tools for a worker? Does it start empty or with a briefing from its creator?
 - **Capability advertisement:** what exactly does a node announce, and how is "any x86_64 Linux node" chosen?
 - **Projects:** single files outside any project, nested projects, and git-host access on other nodes when a session there needs it. See [projects.md](architecture/projects.md).
-- **Config sync** between your nodes (phase 5), and the full list of settings at each level. See [config.md](architecture/config.md).
+- **Config sync** between your nodes (phase 2), and the full list of settings at each level. See [config.md](architecture/config.md).
 - **Port forwarding** between nodes (like `ssh -L`), e.g. open a dev server running on x86-box from your phone. Wanted?
 - **Plain SSH hosts** without a daemon: later, or never?
 

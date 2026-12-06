@@ -6,8 +6,9 @@
 
 | Tool | Notes |
 |---|---|
-| **Bash** | Run a command, in the foreground or the background (below) |
-| **TaskStop** | Stop a background command |
+| **Bash** | Run a command, in the foreground or the background (below). Present where bash or zsh is found; on Windows that means Git Bash |
+| **PowerShell** | The same for PowerShell commands, on Windows only (below) |
+| **TaskStop** | Stop a background command, from either tool |
 | **Read** | Files with line ranges; images and PDFs become content blocks |
 | **Write** | Create or overwrite a file |
 | **Edit** | Exact string replacement (below) |
@@ -18,9 +19,9 @@
 
 **Decided (D75):** names, input schemas, limits and result shapes follow Claude Code's current tools (checked against its 2.1.331 binary), since models are trained on them. Descriptions and messages are our own wording. The details below are what we match.
 
-Later: web fetch and search (phase 2), subagents (messaging and workers, phase 5), skills, LSP, notebook editing, plan mode.
+Later: web fetch and search (phase 3), subagents (messaging and workers, phase 2), skills, LSP, notebook editing, plan mode.
 
-Commands (Bash) run under the process supervisor, which outlives the daemon; built-in file tools run inside the daemon ([daemon.md](daemon.md), D29).
+Commands (Bash and PowerShell) run under the process supervisor, which outlives the daemon; built-in file tools run inside the daemon ([daemon.md](daemon.md), D29).
 
 ## Loading tools on demand
 
@@ -77,7 +78,7 @@ Tools with no points are dropped. The search hint is a short list of keywords a 
 The `llm` crate ([models.md](models.md)) gives a tool definition a `deferred` flag, lets a tool result hold **tool references**, and lets a mid-conversation system message add or remove tools.
 
 - **Anthropic:** every definition goes in `tools`, deferred ones with `defer_loading`; ToolSearch's result is `tool_reference` blocks, which the API expands into full definitions after the cached prefix. Tools added or removed mid-session are `tool_addition` (with the full definition) and `tool_removal` blocks in a system message, under the `inline-tools-2026-09-15` beta. At least one tool must be loaded upfront, which ToolSearch itself guarantees.
-- **OpenAI (phase 2):** the Responses API's client-executed `tool_search`, which Codex uses.
+- **OpenAI (phase 3):** the Responses API's client-executed `tool_search`, which Codex uses.
 - **Models and endpoints without support** get every tool upfront and no ToolSearch. A gateway that rejects deferred tools gets one retry without them, and the rest of that session loads everything upfront.
 
 ### Code mode (later)
@@ -128,6 +129,12 @@ The conversion happens when a request is built for a model, from what the model 
 - **A foreground command that hits its timeout moves to the background** instead of being killed, and the agent is told its id and output file.
 - **The command's id is the tool call's id**, which is unique and lets a restarted daemon find the command again.
 
+**Which shell (decided)**, like Claude Code:
+
+- **bash or zsh, never anything else.** Permission checks parse only those two, and models write bash. Your `$SHELL` is used if it's bash or zsh; otherwise zsh, then bash, from `PATH` or the usual folders (`/bin`, `/usr/bin`, `/usr/local/bin`, `/opt/homebrew/bin`). With neither found, there's no Bash tool, and the session says why.
+- **On Windows, Git Bash:** a path set in config, else `C:\Program Files\Git\bin\bash.exe` (or its `(x86)` twin), else the `bash.exe` beside the `git.exe` on `PATH` (`..\..\bin\bash.exe`). Without it there's no Bash tool, only PowerShell.
+- **The daemon looks once, when it starts.** It keeps the environment it started with, so after installing Git Bash or changing `PATH`, restart it (`hame daemon restart`, from a new terminal so the client passes the new environment on); running turns carry on and new sessions get the new tool set.
+
 **How a command runs (decided):**
 
 - **A shell snapshot, taken once per session**, like Codex and Claude Code. On a session's first Bash call the daemon runs your shell as a login shell (`-l`, not interactive) with a script that sources your rc file (`.zshrc`, `.bashrc`) and prints your shell options, functions, aliases and whole exported environment. It runs with stdin from `/dev/null`, in a session of its own with no terminal, under a 10-second timeout; the result is checked by sourcing it once, then kept in the daemon's state folder, where agents can't change it. An interactive startup with oh-my-zsh measured 891 ms here and a login shell without the rc file 30 ms, against 6 ms for a plain shell; paying that on every command is what the snapshot avoids, and it runs profile side effects (an ssh-agent, say) once.
@@ -135,8 +142,16 @@ The conversion happens when a request is built for a model, from what the model 
 - **Each command** runs under the supervisor as a plain `$SHELL -c` (neither login nor interactive) with a wrapper: source the snapshot, `cd` into the session's current folder, `eval` the command, write `pwd -P` to a file beside the snapshot, and exit with the command's status. zsh still reads `.zshenv`, as in Codex and Claude Code.
 - **The snapshot's `PATH` is the one permission checks use** to find programs, so a check sees the program the command will run.
 - **The current folder is a session event**, recorded when a command leaves it somewhere new, so it survives restarts and replays from the log.
-- **Interrupting** a turn during a foreground command stops its process group: SIGTERM, then SIGKILL if it's still running 5 seconds later. The result says it was interrupted and includes the output so far.
+- **Interrupting** a turn during a foreground command stops everything it started: on Unix its process group gets SIGTERM, then SIGKILL if it's still running 5 seconds later; on Windows its Job Object is terminated. The result says it was interrupted and includes the output so far.
 - **A restart doesn't wait for a foreground command.** The new daemon sees the call has no result, finds the command by its id and waits on it again, with its timeout still counted from when it started. It never asks permission again and never runs the command twice. A shutdown or crash ends the turn as interrupted and stops its foreground commands; background commands keep running.
+
+### PowerShell
+
+**Decided:** like Claude Code's PowerShell tool, on Windows only, next to Bash when Git Bash is there and alone when it isn't.
+
+- **The same inputs and behavior as Bash:** foreground or background, the timeout that moves a command to the background, output in a file, exit notices, TaskStop, interrupts, and restarts that wait on a running command again. Its exact schema and texts are checked against Claude Code's when it's built (D75).
+- **Which PowerShell:** PowerShell 7 if installed (including the preview), else Windows PowerShell 5.1, which every Windows has. Only their standard install paths are used, never `PATH`, so a folder early on `PATH` can't stand in for it. Found once when the daemon starts, like Git Bash.
+- **Each command** runs as `-NoProfile -NonInteractive -ExecutionPolicy Bypass` in the daemon's environment: no profile and no snapshot. The wrapper sets the current folder, runs the command, records the folder it ended in and exits with its status, so the folder carries over as with Bash.
 
 ### Background commands
 
@@ -144,7 +159,7 @@ The conversion happens when a request is built for a model, from what the model 
 
 - A background command's output goes to a file in the session's temp folder (below); the agent reads it with Read or `tail` when it wants.
 - **When it exits, the agent is told**: a notice with its id, exit status and output file is delivered at the next safe point of a running turn, like a steer. If the session is idle, the notice starts a turn, the way a sent message does. Notices are their own kind of inbox item, so every client sees them; unlike messages they can't be edited or switched to queue.
-- **TaskStop** takes `task_id` and stops the command's whole process group.
+- **TaskStop** takes `task_id` and stops everything the command started (its process group, or its Job Object on Windows).
 - Commands run under the process supervisor, so they survive daemon restarts; a notice for one that exited while the daemon was down is delivered when it comes back.
 
 ### Task list
@@ -210,7 +225,7 @@ Reads and writes outside the project ask by default in every mode except Allow a
 
 **Shell commands are matched by their parts**, as in Claude Code:
 
-- **Commands run in your shell, like Claude Code, and are parsed with that shell's tree-sitter grammar**: `tree-sitter-bash` for bash, `tree-sitter-zsh` for zsh (it understands zsh's glob qualifiers and expansion flags, which can run code). If your login shell is neither, commands run in `/bin/sh`, parsed as bash. Unquoted characters some shell expands specially (globs, `~`, `=`, `^`, `#`) keep a word from matching allow rules whatever the grammar.
+- **Bash commands are parsed with their shell's tree-sitter grammar**: `tree-sitter-bash` for bash (Git Bash included), `tree-sitter-zsh` for zsh (it understands zsh's glob qualifiers and expansion flags, which can run code). Unquoted characters some shell expands specially (globs, `~`, `=`, `^`, `#`) keep a word from matching allow rules whatever the grammar.
 - `&&`, `||`, `;`, `|`, `&` and newlines separate parts; **every part must be allowed** (by a rule or as read-only, below) for the command to run without asking, and a deny or ask rule matching **any** part applies, including parts nested in `$(...)`, subshells and loops.
 - A command that can't be parsed, or contains something that can't be checked before it runs, always asks; so do commands over 10,000 characters.
 - Harmless environment variables in front (`RUST_LOG=debug cargo test`) and wrappers (`timeout`, `time`, `nice`, `nohup`, `stdbuf`, `command`, `env`, `exec`, `caffeinate`, `ionice`, `setsid`, ...) are looked past when matching allow rules, with their options read the way the real tool reads them; any other variable, including one `env` sets, stops allow rules from matching. A wrapper named by path counts only when the path is in a folder on the shell's `PATH` (relative entries left out), the same trust a bare name gets: `/usr/bin/nice` is `nice`, while `/tmp/nice` is just some program whose arguments aren't read. `sudo`, `doas` and `pkexec` are read through and their command is marked as running with raised privileges: deny and ask rules see it, allow rules never approve it. A wrapper spelling that can't be read (an unknown option, or one that changes the working folder like `env -C`) keeps the command from matching allow rules. Launchers that run another command in a way a prefix can't vouch for (`watch`, `xargs`, `parallel`, `su`, `chroot`, `at`, `coproc`, `strace`, `flock`, `screen`, `tmux`, `find -exec`, ...) never match an allow rule.
@@ -218,6 +233,8 @@ Reads and writes outside the project ask by default in every mode except Allow a
 - Words after a redirect belong to the command, as the shell reads them: `rm > /dev/null -rf x` is `rm -rf x`.
 - A `cd` (or `pushd`) moves the folder later parts' paths are judged from. A `cd` can fail, so a path must pass from every folder the command may be in; after one to a folder that can't be known (`cd -`, `cd` alone, `popd`) path-based approvals don't apply and the command asks. Nothing counts as reading inside the project while the folder itself is outside it.
 - Redirect targets (`>`, `>>`, `tee`) are checked like file writes, `<` like reads. `/dev/null` and `2>&1` are fine.
+
+**PowerShell commands are parsed by PowerShell itself**, as in Claude Code: the daemon hands the command to PowerShell's own parser (`[System.Management.Automation.Language.Parser]::ParseInput`) in a PowerShell process and reads the syntax tree it returns, which is exact where a third-party grammar would guess. The rule syntax (`PowerShell(...)`), which parts count, and the read-only cmdlets are **open** until the tool is designed in detail.
 
 Pattern rules on shell strings are a convenience, not a security boundary: shells are too flexible to make them airtight.
 

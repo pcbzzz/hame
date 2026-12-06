@@ -89,4 +89,4 @@ Registering a workspace (editing `[[workspace]]` in your global config) trusts t
 ## Open
 
 - The full list of settings at each level.
-- Whether the global config syncs between your nodes (phase 5), the way providers can.
+- Whether the global config syncs between your nodes (phase 2), the way providers can.

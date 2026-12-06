@@ -61,7 +61,7 @@ Sync destinations come from the project registry, so repeated syncs are no-ops a
 One machine and a terminal client first, then outward: more providers, remote clients, the Apple app, multi-node, multi-user, the service node. See [roadmap.md](roadmap.md). Shapes that are hard to retrofit (device key, event log format, envelope, append-only history) are designed in from phase 1.
 
 ### D19. A remote terminal into your own nodes
-Any of your clients can open a terminal on any of your nodes. It's a human at a keyboard, not an agent, so it fits with D14. Planned for phase 5.
+Any of your clients can open a terminal on any of your nodes. It's a human at a keyboard, not an agent, so it fits with D14. Planned for phase 2.
 
 ### D20. Session history sent to models is append-only
 Requests are built from the event log and earlier turns are never rewritten; new context (like the per-turn ledger) is appended as new messages.
@@ -97,8 +97,9 @@ No empty crates scaffolded ahead of time. Phase 1 needs `proto`, `llm`, `daemon`
 ### D29. Sessions and file tools run in the daemon; commands run under a process supervisor
 One shared supervisor runs every command and outlives the daemon, so updates and daemon crashes don't kill running builds or servers. It exits once it has no processes and no daemon. See [daemon.md](architecture/daemon.md).
 
-### D30. macOS and Linux first, Windows soon after
-Local connections use the `interprocess` crate from the start, so Windows needs little extra work.
+### D30. macOS, Linux and Windows from phase 1
+The daemon, supervisor and tools work on all three before anything goes between machines. Local connections use the `interprocess` crate (a Unix socket, or a named pipe on Windows); commands stop through process groups on Unix and Job Objects on Windows.
+**Why:** the main use is sessions on a Mac and a Windows machine reaching each other, so a Windows node can't be an afterthought.
 
 ### D31. The control protocol is typed
 Message types are defined in Rust in `proto` and shared by the daemon and every client. Encoding and framing are in D55.
@@ -145,7 +146,7 @@ No arguments opens the TUI; subcommands are the CLI.
 Recorded provider traffic for adapters, a scripted fake model for the agent loop, and end-to-end tests that drive a real daemon through `client`.
 
 ### D44. The device key lives in the daemon crate until `identity` exists
-Generated on first start (phase 1); moves into `identity` in phase 3.
+Generated on first start (phase 1); moves into `identity` in phase 2.
 
 ### D45. Tool calls from one response run in parallel
 All results are recorded and sent back together in one message.
@@ -293,3 +294,7 @@ On a session's first Bash call the daemon sources the user's rc file in a login 
 ### D86. A command's id is its tool call's id, and the daemon starts the supervisor
 The daemon starts `hame supervisor` when none answers, as clients start the daemon, and names each command's output file in the session's tasks folder. A restart doesn't wait for foreground commands: the next daemon finds a call without a result by its id and waits on it again, never running it twice.
 **Why:** the id ties a running command to its call across restarts without another mapping, and output in the tasks folder is readable by agents, unlike the supervisor's own records.
+
+### D87. Bash runs bash or zsh (Git Bash on Windows), and Windows also gets a PowerShell tool
+Bash uses `$SHELL` when it's bash or zsh, else zsh or bash from the usual places; on Windows it uses Git Bash, and the tool exists only where one of these is found. Windows sessions also get a PowerShell tool (PowerShell 7, else Windows PowerShell 5.1), whose permission checks use PowerShell's own parser. The daemon looks for shells once, at start: a restart picks up a new install or `PATH`. See [tools.md](architecture/tools.md#bash).
+**Why:** permission checks parse only bash, zsh and PowerShell, and models write bash; a `/bin/sh` fallback would be parsed as bash but could run as dash. Claude Code makes the same choices. Watching for installs and registry `PATH` changes would be a lot of code for something a restart already does.

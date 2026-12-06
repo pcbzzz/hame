@@ -17,7 +17,7 @@ It runs over any byte stream:
 | Transport | Used for |
 |---|---|
 | Local socket (`interprocess`: Unix socket or named pipe) | Local clients, phase 1 |
-| iroh streams | Remote clients (phase 3) and daemon to daemon (phase 5) |
+| iroh streams | Remote clients and daemon to daemon (phase 2) |
 | WebSocket | A possible browser client later |
 
 ### Why not irpc

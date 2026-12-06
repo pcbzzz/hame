@@ -34,7 +34,7 @@ A worker address can also name a node by requirement instead of name, e.g. "any 
 
 ## Workers
 
-**Open (the whole section):** the design below is a first sketch and needs revisiting before phase 5. One worker session per node and project probably won't work well in practice, e.g. for parallel tasks, or unrelated tasks piling into one context. What should stay is the goal: the daemon, not the agent, keeps track of which sessions exist and what they're doing.
+**Open (the whole section):** the design below is a first sketch and needs revisiting before phase 2. One worker session per node and project probably won't work well in practice, e.g. for parallel tasks, or unrelated tasks piling into one context. What should stay is the goal: the daemon, not the agent, keeps track of which sessions exist and what they're doing.
 
 The first sketch: a **worker** is an ordinary session the daemon finds by **(node, project)**.
 
