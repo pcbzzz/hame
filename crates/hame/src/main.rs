@@ -55,6 +55,12 @@ enum DaemonAction {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if matches!(
+        cli.command,
+        Some(Command::Daemon { action: None } | Command::Supervisor)
+    ) {
+        hame_platform::spawn::close_inherited_fds();
+    }
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(e) => {

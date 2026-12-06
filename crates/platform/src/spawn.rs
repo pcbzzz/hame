@@ -89,3 +89,27 @@ fn detached(program: &Path, subcommand: &str, paths: &Paths, log: File) -> std::
 
     Ok(pid)
 }
+
+/// Closes every file descriptor above stderr. A background process calls it first thing:
+/// on macOS a caller spawning from several threads can leak one child's pipe into another,
+/// and a daemon holding that pipe keeps its reader waiting for EOF forever.
+#[cfg(unix)]
+pub fn close_inherited_fds() {
+    // Listed before closing: the listing's own descriptor is gone by then.
+    let fds: Vec<i32> = std::fs::read_dir("/dev/fd")
+        .expect("/dev/fd lists the open descriptors")
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .filter(|&fd| fd > 2)
+        .collect();
+    for fd in fds {
+        // SAFETY: runs before anything else in the process opens a descriptor, so none of
+        // these is owned by Rust code; closing one already closed only returns EBADF.
+        #[allow(unsafe_code)]
+        unsafe {
+            rustix::io::close(fd);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub fn close_inherited_fds() {}
