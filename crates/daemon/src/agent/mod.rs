@@ -31,7 +31,7 @@ use uuid::Uuid;
 use crate::tools::{INTERRUPTED_TOOL, Tools};
 use context::ContextSource;
 use gate::Gate;
-pub(crate) use live::Live;
+pub(crate) use live::{Live, Sent};
 use models::ModelSource;
 pub(crate) use runner::LoopOptions;
 use runner::{Control, Runner};

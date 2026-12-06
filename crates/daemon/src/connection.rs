@@ -25,6 +25,7 @@ use hame_store::{Item, StoreError};
 use interprocess::local_socket::tokio::Stream;
 
 use crate::Shared;
+use crate::agent::Sent;
 
 /// How long the shutdown answer gets to reach the client before the daemon starts exiting.
 const SHUTDOWN_ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
@@ -399,7 +400,7 @@ impl ControlHandler {
             .store
             .subscribe(params.session, params.after_seq)
             .await?;
-        let mut caught_up = false;
+        let (mut caught_up, mut sent) = (false, Sent::default());
         loop {
             let item = tokio::select! {
                 error = items.cancelled() => return Err(error),
@@ -430,6 +431,9 @@ impl ControlHandler {
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => continue,
                 },
             };
+            if !sent.admit(&item) {
+                continue;
+            }
             // False when the connection is closing; nobody is left to answer.
             if !items.send(&item).await {
                 return Ok(Done {});

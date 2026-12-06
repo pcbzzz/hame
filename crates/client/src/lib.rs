@@ -1,8 +1,10 @@
 //! Client library for the hame daemon: connect (starting the daemon if needed), then make
 //! typed control calls through the generic RPC client ([`client::Client::call`] and
-//! [`client::Client::stream`]).
+//! [`client::Client::stream`]). [`Connection`] and [`SessionFeed`] carry on across a lost
+//! connection.
 
 mod auto_start;
+mod feed;
 
 use std::ops::Deref;
 use std::path::PathBuf;
@@ -15,6 +17,7 @@ use hame_proto::rpc::client;
 use hame_proto::rpc::handshake::Hello;
 
 pub use auto_start::AutoStart;
+pub use feed::{Connection, FeedItem, SessionFeed};
 pub use hame_proto::rpc::client::Subscription;
 
 #[derive(Debug, thiserror::Error)]

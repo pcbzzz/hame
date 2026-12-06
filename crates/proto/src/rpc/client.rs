@@ -113,6 +113,11 @@ impl<S: Service> Client<S> {
         &self.welcome
     }
 
+    /// Whether the connection has ended; every later call fails with `Disconnected`.
+    pub fn is_closed(&self) -> bool {
+        self.reader.is_finished()
+    }
+
     /// Calls a method and waits for its output.
     pub async fn call<M: Method<Service = S>>(&self, method: M) -> Result<M::Output, Error> {
         let (tx, rx) = oneshot::channel();

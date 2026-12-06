@@ -2,10 +2,11 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::{Home, next};
-use hame_client::Client;
+use hame_client::{Client, ConnectOptions, Connection, FeedItem, SessionFeed};
 use hame_proto::control::DaemonStatus;
 use hame_proto::control::config::ProjectAdd;
 use hame_proto::control::session::{
@@ -335,4 +336,52 @@ async fn cancel_ends_the_stream_on_the_daemon() {
     };
     assert_eq!(response.id, 2);
     assert!(matches!(response.outcome, Outcome::Result(_)));
+}
+
+#[tokio::test]
+async fn a_feed_resumes_after_a_daemon_restart_with_only_the_events_it_missed() {
+    let home = Home::new();
+    let session = new_session(&home, &home.client().await, None).await;
+    let connection = Connection::open(ConnectOptions::new(home.paths(), "test"))
+        .await
+        .unwrap();
+    let mut feed = SessionFeed::new(Arc::new(connection), session.id, 0);
+    let mut item = async || match feed.next().await.unwrap() {
+        FeedItem::Item(item) => item,
+        FeedItem::Lost => panic!("lost the connection"),
+    };
+    assert!(matches!(item().await, SubscriptionItem::Head { .. }));
+    assert!(matches!(
+        event(item().await),
+        (1, SessionEvent::Created { .. })
+    ));
+    assert_eq!(item().await, SubscriptionItem::CaughtUp { seq: 1 });
+
+    assert!(home.run(&["daemon", "stop"]).status.success());
+    assert_eq!(feed.next().await.unwrap(), FeedItem::Lost);
+    home.client()
+        .await
+        .call(SessionRename {
+            session: session.id,
+            title: Some("renamed while away".into()),
+        })
+        .await
+        .unwrap();
+    let mut item = async || match feed.next().await.unwrap() {
+        FeedItem::Item(item) => item,
+        FeedItem::Lost => panic!("lost the connection again"),
+    };
+
+    assert_eq!(
+        item().await,
+        SubscriptionItem::Head {
+            from_seq: 2,
+            gap: false
+        }
+    );
+    assert!(matches!(
+        event(item().await),
+        (2, SessionEvent::Renamed { .. })
+    ));
+    assert_eq!(item().await, SubscriptionItem::CaughtUp { seq: 2 });
 }

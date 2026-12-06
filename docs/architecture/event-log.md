@@ -91,7 +91,9 @@ If a subscriber falls behind the broadcast buffer, it gets a fresh newest page a
 
 **A client's copy is a window, not a mirror.** The daemon keeps the whole history, and any page can be fetched again, so a client keeps what it's showing plus a budget of its own choosing: it may fill backward while idle up to that budget and drop the pages farthest from view. A phone keeps less than a desktop.
 
-**Reconnecting mid-stream:** the daemon keeps an in-memory accumulator for each block that's still streaming. After `CaughtUp`, it sends a `snapshot` (the response's `seq` and, per streaming block, its index, kind, text so far and `delta_seq`), then live `delta` items. A client ignores a delta whose `delta_seq` the snapshot already covers, and any delta for a block that's already completed. A phone that reconnects halfway through a long answer sees everything so far, with no delta rows ever stored.
+**Reconnecting mid-stream:** the daemon keeps an in-memory accumulator for each block that's still streaming. After `CaughtUp`, it sends a `snapshot` (the response's `seq` and, per streaming block, its index, kind, text so far and `delta_seq`), then live `delta` items. Live items reach a subscription on their own channel, so the daemon drops, per subscriber, any delta whose `delta_seq` the snapshot already covers and any delta for a block already stored; a client applies what it gets. A phone that reconnects halfway through a long answer sees everything so far, with no delta rows ever stored.
+
+**Built** (`Connection` and `SessionFeed` in the client library): a client resumes after losing the connection, e.g. across a daemon restart. The connection reconnects on its next use, retrying with backoff while the daemon is down; a call that was in flight fails and isn't repeated, since sends aren't idempotent. The feed yields `Lost`, then resubscribes after the newest event it delivered, so it gets only what it missed (with `Head`, and a gap if that's more than a page).
 
 ## Crashes
 

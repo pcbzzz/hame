@@ -1,10 +1,12 @@
 //! Live output: what's streaming right now, broadcast to subscribers and kept as a
 //! snapshot for clients that join mid-response. Never stored (D72).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 
-use hame_proto::control::session::{LiveBlock, LiveKind, LiveTool, Seq, SubscriptionItem};
+use hame_proto::control::session::{
+    LiveBlock, LiveKind, LiveTool, Seq, SessionEvent, SubscriptionItem,
+};
 use tokio::sync::broadcast;
 
 /// Live items buffered per session before a slow subscriber lags (and gets a fresh
@@ -135,6 +137,89 @@ impl Live {
     }
 }
 
+/// What one subscriber has been sent of the current response. Live items reach a
+/// subscriber on their own channel, so some arrive after a snapshot that already holds them,
+/// or after their block was stored; those are not sent.
+#[derive(Debug, Default)]
+pub(crate) struct Sent {
+    response: Seq,
+    /// The last delta sent per streaming block.
+    deltas: HashMap<usize, u64>,
+    completed: HashSet<usize>,
+}
+
+impl Sent {
+    /// Whether to send `item`, noting what it covers.
+    pub(crate) fn admit(&mut self, item: &SubscriptionItem) -> bool {
+        match item {
+            SubscriptionItem::Event { record } => {
+                match &record.event {
+                    SessionEvent::ResponseStarted { .. } => self.follow(record.seq),
+                    SessionEvent::BlockCompleted { index, .. } => {
+                        self.completed.insert(*index);
+                    }
+                    _ => {}
+                }
+
+                true
+            }
+            SubscriptionItem::Snapshot { response, blocks } => {
+                self.follow(*response);
+                self.deltas = blocks.iter().map(|b| (b.index, b.delta_seq)).collect();
+
+                true
+            }
+            SubscriptionItem::BlockStarted {
+                response, index, ..
+            } => {
+                if !self.current(*response)
+                    || self.completed.contains(index)
+                    || self.deltas.contains_key(index)
+                {
+                    return false;
+                }
+                self.deltas.insert(*index, 0);
+
+                true
+            }
+            SubscriptionItem::Delta {
+                response,
+                index,
+                delta_seq,
+                ..
+            } => {
+                if !self.current(*response) || self.completed.contains(index) {
+                    return false;
+                }
+                let sent = self.deltas.entry(*index).or_default();
+                if *delta_seq <= *sent {
+                    return false;
+                }
+                *sent = *delta_seq;
+
+                true
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether `response` is the current one, moving on if it's newer.
+    fn current(&mut self, response: Seq) -> bool {
+        self.follow(response);
+
+        response == self.response
+    }
+
+    fn follow(&mut self, response: Seq) {
+        if response > self.response {
+            *self = Sent {
+                response,
+                ..Sent::default()
+            };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,5 +264,51 @@ mod tests {
         ));
         live.response_ended();
         assert!(live.snapshot().is_none());
+    }
+
+    #[test]
+    fn deltas_a_snapshot_already_holds_and_those_of_stored_blocks_are_not_sent_again() {
+        let delta = |index, delta_seq| SubscriptionItem::Delta {
+            response: 9,
+            index,
+            text: "x".into(),
+            delta_seq,
+        };
+        let block = |index| LiveBlock {
+            index,
+            kind: LiveKind::Text,
+            tool: None,
+            text: "Hello".into(),
+            delta_seq: 2,
+        };
+        let completed = SubscriptionItem::Event {
+            record: Box::new(hame_proto::control::session::EventRecord {
+                session: uuid::Uuid::now_v7(),
+                seq: 11,
+                id: uuid::Uuid::now_v7(),
+                ts: 0,
+                event: SessionEvent::BlockCompleted {
+                    index: 1,
+                    block: hame_proto::conversation::Block::text("Hello"),
+                },
+            }),
+        };
+        let mut sent = Sent::default();
+
+        assert!(sent.admit(&SubscriptionItem::Snapshot {
+            response: 9,
+            blocks: vec![block(0), block(1)],
+        }));
+        assert!(sent.admit(&completed));
+
+        assert!(!sent.admit(&delta(0, 2)), "the snapshot holds it");
+        assert!(sent.admit(&delta(0, 3)));
+        assert!(!sent.admit(&delta(1, 3)), "its block is stored");
+        assert!(!sent.admit(&SubscriptionItem::Delta {
+            response: 8,
+            index: 0,
+            text: "x".into(),
+            delta_seq: 4,
+        }));
     }
 }
