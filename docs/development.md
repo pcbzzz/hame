@@ -84,3 +84,5 @@ Three layers:
 | Provider adapters | The `llm` crate's translation and streaming | Recorded real provider traffic, replayed in tests. CI never calls a real API. |
 | Agent loop | Turns, tool calls, permissions, interrupts | A scripted fake model that returns predetermined responses, so every flow is deterministic |
 | End to end | The whole daemon | Start a real daemon in a temporary folder and drive it through the `client` crate, the same way the TUI does |
+
+On Windows the command tests need Git Bash: set `HAME_TEST_GIT_BASH` to its `bash.exe`. Tests write it into their global config, as a user would. The PowerShell tests use Windows PowerShell 5.1 from its standard path. Elsewhere the PowerShell permission tests need `pwsh` on `PATH`.
