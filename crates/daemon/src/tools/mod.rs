@@ -8,6 +8,7 @@ mod files;
 mod glob;
 mod grep;
 mod powershell;
+mod question;
 mod read;
 mod task_stop;
 mod tasks;
@@ -19,7 +20,7 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use hame_permissions::{Context, Decision, Request};
-use hame_proto::control::session::SessionId;
+use hame_proto::control::session::{Question, SessionId};
 use hame_proto::conversation::{Block, ToolDef};
 use hame_shell::powershell::Parsed;
 use hame_store::{Blobs, Store};
@@ -30,6 +31,7 @@ use tokio::sync::watch;
 use crate::commands::CommandService;
 
 pub(crate) use files::FileStates;
+pub(crate) use question::{ANSWERS, AskUserQuestion};
 
 /// What a tool call produced.
 #[derive(Debug, Clone, PartialEq)]
@@ -87,6 +89,9 @@ pub(crate) enum Access {
     Read(PathBuf),
     /// Create, change or delete a file (absolute).
     Write(PathBuf),
+    /// Ask a person these questions; the call runs with their answers. An input that
+    /// can't be asked says why.
+    Question(Result<Vec<Question>, String>),
     /// Anything else, decided by the tool's name.
     Other {
         /// False for tools that never need approval (the task list, ToolSearch).
@@ -103,7 +108,7 @@ impl Access {
         match self {
             Access::Command(command) | Access::PowerShell(command) => command.clone(),
             Access::Read(path) | Access::Write(path) => path.display().to_string(),
-            Access::Other { .. } => input.to_string(),
+            Access::Question(_) | Access::Other { .. } => input.to_string(),
         }
     }
 
@@ -117,6 +122,12 @@ impl Access {
             ),
             Access::Read(path) => Request::Read(path),
             Access::Write(path) => Request::Write(path),
+            // Asking touches nothing; only a rule naming the tool can stop it.
+            Access::Question(_) => Request::Tool {
+                name: tool,
+                needs_approval: false,
+                read_only: true,
+            },
             Access::Other {
                 needs_approval,
                 read_only,
@@ -233,6 +244,7 @@ impl Tools {
             Arc::new(grep::Grep),
         ] as [Arc<dyn Tool>; 5]);
         tools.extend(tasks::tools(store));
+        tools.push(Arc::new(AskUserQuestion));
 
         Self::with(tools)
     }

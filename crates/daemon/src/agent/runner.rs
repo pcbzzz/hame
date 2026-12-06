@@ -17,12 +17,12 @@ use futures_util::StreamExt;
 use hame_llm::{BlockKind, Event, EventStream, LlmError, Request};
 use hame_permissions::Decision;
 use hame_proto::control::session::{
-    AbortReason, Answer, EventRecord, InputId, InputMode, LiveKind, LiveTool, PromptId,
-    SessionEvent, SessionId, TurnOutcome,
+    AbortReason, Answer, EventRecord, InputId, InputMode, LiveKind, LiveTool, PromptId, Question,
+    QuestionReply, SessionEvent, SessionId, TurnOutcome,
 };
 use hame_proto::conversation::{Block, Message, StopReason};
 use hame_store::{Blobs, Store, StoreError};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
 use tracing::{debug, warn};
@@ -32,7 +32,7 @@ use super::gate::Gate;
 use super::history::{self, Paused, Prior};
 use super::live::Live;
 use super::models::{ModelChoice, ModelSource};
-use crate::tools::{INTERRUPTED_TOOL, Tool, ToolContext, ToolOutput, Tools};
+use crate::tools::{ANSWERS, Access, INTERRUPTED_TOOL, Tool, ToolContext, ToolOutput, Tools};
 
 /// Limits for retries and continuations.
 #[derive(Debug, Clone, Copy)]
@@ -69,6 +69,8 @@ pub(crate) struct Control {
     /// Prompts waiting for an answer. The first answer takes the entry, so later ones
     /// find nothing.
     prompts: Mutex<HashMap<PromptId, oneshot::Sender<Answer>>>,
+    /// Questions waiting for a reply, the same way.
+    questions: Mutex<HashMap<PromptId, oneshot::Sender<QuestionReply>>>,
 }
 
 impl Control {
@@ -78,6 +80,7 @@ impl Control {
             wakes: AtomicU64::new(0),
             now: Mutex::new(None),
             prompts: Mutex::new(HashMap::new()),
+            questions: Mutex::new(HashMap::new()),
         }
     }
 
@@ -85,6 +88,12 @@ impl Control {
     pub(crate) fn answer(&self, id: PromptId, answer: Answer) -> bool {
         let waiting = self.prompts.lock().expect("control poisoned").remove(&id);
         waiting.is_some_and(|tx| tx.send(answer).is_ok())
+    }
+
+    /// Delivers a reply to waiting questions. False if nothing is waiting for it.
+    pub(crate) fn reply(&self, id: PromptId, reply: QuestionReply) -> bool {
+        let waiting = self.questions.lock().expect("control poisoned").remove(&id);
+        waiting.is_some_and(|tx| tx.send(reply).is_ok())
     }
 
     pub(crate) fn interrupt(&self) {
@@ -118,6 +127,7 @@ const DECLINED: &str =
     "The user declined this tool call, so it wasn't run and nothing was changed.";
 const STOP: &str = "Stop here and wait for the user to say how to proceed.";
 const NOT_RUN: &str = "Not run: the user declined another tool call in this batch.";
+const NOT_ANSWERED: &str = "The user declined to answer these questions.";
 
 /// How much of a saved result the agent sees inline.
 const PREVIEW_BYTES: usize = 2048;
@@ -184,6 +194,22 @@ enum Waited<T> {
     Done(T),
     Interrupted,
     Paused,
+}
+
+impl<T> Waited<T> {
+    fn map<U>(self, f: impl FnOnce(T) -> U) -> Waited<U> {
+        match self {
+            Waited::Done(value) => Waited::Done(f(value)),
+            Waited::Interrupted => Waited::Interrupted,
+            Waited::Paused => Waited::Paused,
+        }
+    }
+}
+
+/// A person's reply to a call: a permission answer, or answers to its questions.
+enum Reply {
+    Permission(Answer),
+    Question(QuestionReply),
 }
 
 pub(crate) struct Runner {
@@ -660,36 +686,75 @@ impl Runner {
                 continue;
             }
             let access = tool.access(input, &call);
-            let asked = match &prior.prompt {
-                Some((prompt, call)) if call == id => self.answer(*prompt, since).await?,
-                _ => match self
-                    .gate
-                    .check(self.session, &working_dir, name, &access)
-                    .await
-                {
-                    Decision::Allow => {
-                        approved.push((id.clone(), tool, input.clone()));
-                        continue;
+            let asked = if let Access::Question(questions) = &access {
+                match (prior.answered.get(id), &prior.question) {
+                    (Some(answers), _) => Waited::Done(QuestionReply::Answered {
+                        answers: answers.clone(),
+                    }),
+                    (None, Some((prompt, call))) if call == id => {
+                        let (tx, rx) = oneshot::channel();
+                        self.control
+                            .questions
+                            .lock()
+                            .expect("control poisoned")
+                            .insert(*prompt, tx);
+                        self.wait_for_reply(*prompt, rx, since).await?
                     }
-                    Decision::Deny { reason } => {
-                        let output = ToolOutput::error(format!("Permission denied: {reason}."));
-                        self.tool_result(id.clone(), output).await?;
-                        continue;
+                    _ => {
+                        let questions = match questions {
+                            Ok(questions) => questions.clone(),
+                            Err(message) => {
+                                self.tool_result(id.clone(), ToolOutput::error(message.clone()))
+                                    .await?;
+                                continue;
+                            }
+                        };
+                        let decision = self
+                            .gate
+                            .check(self.session, &working_dir, name, &access)
+                            .await;
+                        if let Decision::Deny { reason } = decision {
+                            let output = ToolOutput::error(format!("Permission denied: {reason}."));
+                            self.tool_result(id.clone(), output).await?;
+                            continue;
+                        }
+                        self.ask_questions(id.clone(), questions, since).await?
                     }
-                    Decision::Ask {
-                        reason,
-                        suggestions,
-                    } => {
-                        let prompt = Prompt {
-                            tool_use_id: id.clone(),
-                            tool: name.clone(),
-                            detail: access.detail(input),
+                }
+                .map(Reply::Question)
+            } else {
+                match &prior.prompt {
+                    Some((prompt, call)) if call == id => self.answer(*prompt, since).await?,
+                    _ => match self
+                        .gate
+                        .check(self.session, &working_dir, name, &access)
+                        .await
+                    {
+                        Decision::Allow => {
+                            approved.push((id.clone(), tool, input.clone()));
+                            continue;
+                        }
+                        Decision::Deny { reason } => {
+                            let output = ToolOutput::error(format!("Permission denied: {reason}."));
+                            self.tool_result(id.clone(), output).await?;
+                            continue;
+                        }
+                        Decision::Ask {
                             reason,
                             suggestions,
-                        };
-                        self.ask(prompt, since).await?
-                    }
-                },
+                        } => {
+                            let prompt = Prompt {
+                                tool_use_id: id.clone(),
+                                tool: name.clone(),
+                                detail: access.detail(input),
+                                reason,
+                                suggestions,
+                            };
+                            self.ask(prompt, since).await?
+                        }
+                    },
+                }
+                .map(Reply::Permission)
             };
             match asked {
                 Waited::Interrupted => {
@@ -703,7 +768,17 @@ impl Runner {
                     return Ok(ToolsEnd::Interrupted);
                 }
                 Waited::Paused => return Ok(ToolsEnd::Paused),
-                Waited::Done(Answer::Allow { remember }) => {
+                Waited::Done(Reply::Question(QuestionReply::Answered { answers })) => {
+                    let mut input = input.clone();
+                    input[ANSWERS] = json!(answers);
+                    approved.push((id.clone(), tool, input));
+                }
+                Waited::Done(Reply::Question(QuestionReply::Declined)) => {
+                    let output = ToolOutput::error(format!("{NOT_ANSWERED} {STOP}"));
+                    self.tool_result(id.clone(), output).await?;
+                    stopped = true;
+                }
+                Waited::Done(Reply::Permission(Answer::Allow { remember })) => {
                     if let Some(remember) = &remember
                         && let Err(e) = self
                             .gate
@@ -714,13 +789,13 @@ impl Runner {
                     }
                     approved.push((id.clone(), tool, input.clone()));
                 }
-                Waited::Done(Answer::Deny {
+                Waited::Done(Reply::Permission(Answer::Deny {
                     message: Some(message),
-                }) => {
+                })) => {
                     let output = ToolOutput::error(format!("{DECLINED} They said: {message}"));
                     self.tool_result(id.clone(), output).await?;
                 }
-                Waited::Done(Answer::Deny { message: None }) => {
+                Waited::Done(Reply::Permission(Answer::Deny { message: None })) => {
                     let output = ToolOutput::error(format!("{DECLINED} {STOP}"));
                     self.tool_result(id.clone(), output).await?;
                     stopped = true;
@@ -865,6 +940,61 @@ impl Runner {
         .await?;
 
         self.wait_for_answer(id, rx, since).await
+    }
+
+    /// Asks a person the questions of call `tool_use_id` and waits for the reply.
+    async fn ask_questions(
+        &self,
+        tool_use_id: String,
+        questions: Vec<Question>,
+        since: u64,
+    ) -> Result<Waited<QuestionReply>, StoreError> {
+        let id = Uuid::now_v7();
+        let (tx, rx) = oneshot::channel();
+        // Registered before the questions are visible, so no reply can arrive unheard.
+        self.control
+            .questions
+            .lock()
+            .expect("control poisoned")
+            .insert(id, tx);
+        self.append(SessionEvent::QuestionAsked {
+            id,
+            tool_use_id,
+            questions,
+        })
+        .await?;
+
+        self.wait_for_reply(id, rx, since).await
+    }
+
+    async fn wait_for_reply(
+        &self,
+        id: PromptId,
+        rx: oneshot::Receiver<QuestionReply>,
+        since: u64,
+    ) -> Result<Waited<QuestionReply>, StoreError> {
+        let mut interrupt = self.control.interrupt.subscribe();
+        let mut pause = self.pause.clone();
+        let waited = tokio::select! {
+            reply = rx => reply.map_or(Waited::Interrupted, Waited::Done),
+            () = interrupted(&mut interrupt, since) => Waited::Interrupted,
+            () = paused(&mut pause) => Waited::Paused,
+        };
+        let Waited::Done(reply) = waited else {
+            self.control
+                .questions
+                .lock()
+                .expect("control poisoned")
+                .remove(&id);
+            return Ok(waited);
+        };
+        self.append(SessionEvent::QuestionAnswered {
+            id,
+            reply: reply.clone(),
+        })
+        .await?;
+
+        Ok(Waited::Done(reply))
     }
 
     /// Waits for the answer to prompt `id`, already recorded as requested (by a daemon

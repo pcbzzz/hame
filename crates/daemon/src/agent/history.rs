@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use hame_proto::control::session::{
-    AbortReason, Answer, InputKind, InputMode, PromptId, SessionEvent, TurnOutcome,
+    AbortReason, Answer, InputKind, InputMode, PromptId, QuestionReply, SessionEvent, TurnOutcome,
 };
 use hame_proto::conversation::{Block, Message, Role, StopReason};
 
@@ -136,6 +136,8 @@ impl Builder {
             SessionEvent::Created { .. }
             | SessionEvent::TaskChanged { .. }
             | SessionEvent::TaskDeleted { .. }
+            | SessionEvent::QuestionAsked { .. }
+            | SessionEvent::QuestionAnswered { .. }
             | SessionEvent::CurrentDirChanged { .. }
             | SessionEvent::Renamed { .. }
             | SessionEvent::Archived
@@ -297,6 +299,10 @@ pub(crate) struct Prior {
     pub allowed: HashSet<String>,
     /// The prompt left waiting for an answer, and its call.
     pub prompt: Option<(PromptId, String)>,
+    /// Questions a person answered, by call.
+    pub answered: HashMap<String, Vec<String>>,
+    /// The questions left waiting for a reply, and their call.
+    pub question: Option<(PromptId, String)>,
 }
 
 impl Paused {
@@ -306,12 +312,14 @@ impl Paused {
         let mut paused = Self::default();
         let mut blocks = Vec::new();
         let mut prompts = HashMap::new();
+        let mut questions = HashMap::new();
         for event in events {
             match event {
                 SessionEvent::TurnStarted { .. } => {
                     open = true;
                     paused = Self::default();
                     prompts.clear();
+                    questions.clear();
                 }
                 SessionEvent::TurnEnded { .. } => open = false,
                 SessionEvent::ResponseStarted { .. } => {
@@ -341,6 +349,18 @@ impl Paused {
                         paused.prior.allowed.insert(call);
                     }
                 }
+                SessionEvent::QuestionAsked {
+                    id, tool_use_id, ..
+                } => {
+                    questions.insert(*id, tool_use_id.clone());
+                }
+                SessionEvent::QuestionAnswered { id, reply } => {
+                    if let Some(call) = questions.remove(id)
+                        && let QuestionReply::Answered { answers } = reply
+                    {
+                        paused.prior.answered.insert(call, answers.clone());
+                    }
+                }
                 _ => {}
             }
         }
@@ -359,6 +379,7 @@ impl Paused {
             paused.batch = None;
         }
         paused.prior.prompt = prompts.into_iter().find(|(_, call)| !done.contains(call));
+        paused.prior.question = questions.into_iter().find(|(_, call)| !done.contains(call));
         paused.prior.resumed = true;
 
         Some(paused)

@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex};
 use hame_platform::fs::PrivatePath;
 use hame_platform::paths::Paths;
 use hame_proto::control::session::{
-    AbortReason, Answer, InboxItem, InputId, InputKind, InputMode, PromptId, SendMode,
-    SessionEvent, SessionId, SessionState, TurnOutcome,
+    AbortReason, Answer, InboxItem, InputId, InputKind, InputMode, PromptId, QuestionReply,
+    SendMode, SessionEvent, SessionId, SessionState, TurnOutcome,
 };
 use hame_proto::conversation::Block;
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
@@ -176,6 +176,24 @@ impl Agents {
         }
     }
 
+    /// Replies to the agent's questions. The first reply wins; later ones, and replies to
+    /// questions that are gone (the turn was interrupted), are refused.
+    pub(crate) fn reply(
+        &self,
+        session: SessionId,
+        id: PromptId,
+        reply: QuestionReply,
+    ) -> Result<(), ErrorBody> {
+        if self.control(session).reply(id, reply) {
+            Ok(())
+        } else {
+            Err(ErrorBody::new(
+                ErrorCode::InvalidParams,
+                format!("question {id} is no longer waiting for a reply"),
+            ))
+        }
+    }
+
     /// The session's live output.
     pub(crate) fn live(&self, session: SessionId) -> Arc<Live> {
         Arc::clone(&self.slots().entry(session).or_insert_with(Slot::new).live)
@@ -306,7 +324,9 @@ impl Agents {
                         }
                         if !matches!(
                             info.state,
-                            SessionState::Running | SessionState::WaitingForApproval
+                            SessionState::Running
+                                | SessionState::WaitingForApproval
+                                | SessionState::WaitingForAnswer
                         ) {
                             continue;
                         }

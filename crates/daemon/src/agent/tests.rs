@@ -20,7 +20,7 @@ use tokio::sync::{Barrier, Notify};
 use hame_permissions::{Anchors, Context, Decision, Rule, RuleSet};
 use hame_platform::paths::Paths;
 use hame_proto::control::config::PermissionMode;
-use hame_proto::control::session::{Answer, GrantScope, Remember};
+use hame_proto::control::session::{Answer, GrantScope, QuestionReply, Remember};
 use hame_shell::{SearchPath, Shell};
 
 use super::gate::Gate;
@@ -502,6 +502,7 @@ async fn fixture_with(
             started: Arc::clone(&started),
             release: Arc::clone(&release),
         }),
+        Arc::new(crate::tools::AskUserQuestion),
     ]);
     let models = Arc::new(Models {
         provider: Arc::clone(&model),
@@ -681,7 +682,7 @@ async fn a_message_runs_one_turn() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].model, "test-model");
     assert_eq!(requests[0].messages, vec![Message::user_text("hi")]);
-    assert_eq!(requests[0].tools.len(), 9);
+    assert_eq!(requests[0].tools.len(), 10);
     assert_eq!(f.state().await, SessionState::Idle);
     assert!(
         f.store
@@ -1572,4 +1573,99 @@ async fn a_message_sent_during_a_restart_is_delivered_by_the_next_daemon() {
         f.model.requests()[0].messages,
         vec![Message::user_text("hi")]
     );
+}
+
+/// A response asking one question with two options.
+fn question_call(id: &str) -> Step {
+    let input = json!({"questions": [{
+        "question": "Which database?",
+        "header": "Database",
+        "options": [
+            {"label": "SQLite", "description": "One file"},
+            {"label": "Postgres", "description": "A server"},
+        ],
+        "multiSelect": false,
+    }]});
+    let mut items = tool_items(0, id, "AskUserQuestion", input);
+    items.push(done(StopReason::ToolUse));
+    Step::Stream(items)
+}
+
+impl Fixture {
+    /// The id of the `n`th question asked, once it's asked.
+    async fn question(&self, n: usize) -> uuid::Uuid {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let asked = self.events().await.into_iter().filter_map(|e| match e {
+                SessionEvent::QuestionAsked { id, .. } => Some(id),
+                _ => None,
+            });
+            if let Some(id) = asked.into_iter().nth(n) {
+                return id;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "no question came");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn questions_wait_for_a_reply_even_when_every_call_is_allowed() {
+    let f = fixture().await;
+    f.model.push(question_call("q"));
+    f.model.push(answer("SQLite it is."));
+    f.send("set up storage", SendMode::Queue).await;
+
+    let id = f.question(0).await;
+    assert_eq!(f.state().await, SessionState::WaitingForAnswer);
+    f.agents
+        .reply(
+            f.session,
+            id,
+            QuestionReply::Answered {
+                answers: vec!["SQLite".into()],
+            },
+        )
+        .unwrap();
+
+    let events = f.turns_ended(1).await;
+    assert_eq!(
+        Fixture::results(&events),
+        [(
+            "q".into(),
+            false,
+            "User has answered your questions: \"Which database?\"=\"SQLite\". You can now \
+             continue with the user's answers in mind."
+                .into()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn questions_open_at_a_restart_take_their_reply_on_the_next_daemon() {
+    let f = fixture().await;
+    f.model.push(question_call("q"));
+    f.model.push(answer("Postgres it is."));
+    f.send("set up storage", SendMode::Queue).await;
+    let id = f.question(0).await;
+
+    f.agents.pause().await.unwrap();
+    let f = f.next_daemon().await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let reply = QuestionReply::Answered {
+        answers: vec!["Postgres".into()],
+    };
+    while f.agents.reply(f.session, id, reply.clone()).is_err() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the question wasn't waited on again"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    let events = f.turns_ended(1).await;
+    assert_eq!(outcomes(&events), [TurnOutcome::Done]);
+    let results = Fixture::results(&events);
+    assert_eq!(results.len(), 1);
+    assert!(results[0].2.contains("\"Which database?\"=\"Postgres\""));
 }

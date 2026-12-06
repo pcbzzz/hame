@@ -179,6 +179,15 @@ The conversion happens when a request is built for a model, from what the model 
 
 **Decided:** 1 to 4 questions, each with a `question`, a `header` (at most 12 characters), 2 to 4 `options` (a short `label`, a `description`, an optional `preview`) and `multiSelect`. Clients add an "Other" free-text choice. The question and its answer are session events; the session waits (state "waiting for answer") until a client answers, and the first answer wins.
 
+**Built:**
+
+- **Events:** the runner records `question.asked` (the questions) and waits. A client replies with `question.answer`: one answer per question, in order (a label, several labels joined with ", ", or the person's own text), or a decline. The reply is recorded as `question.answered`.
+- **Result:** the call then runs with the answers added to its input. Its result follows Claude Code's: `User has answered your questions: "Q"="A". You can now continue with the user's answers in mind.`
+- **Declining:** like declining a permission without a message, it stops the batch and the agent waits.
+- **Always asks:** a question asks in every mode, Allow all included, and works in read-only mode. Only a deny rule naming the tool stops it.
+- **Invalid input:** questions that break the limits (1 to 4 questions, headers of at most 12 characters, 2 to 4 options, no repeats) get an error result without asking anyone.
+- **Restarts:** waiting, interrupts and restarts work as they do for permission prompts. A question open at a restart is waited on again under the same id, and an answered one isn't asked again.
+
 ### Large results
 
 **Decided:** a tool result over its tool's limit (Bash 30,000 characters, Grep 20,000, others 50,000; Read never, it has its own caps) is saved to a file, and the agent gets the first 2 KB with the file's path and size, to read in pieces. A giant test log can't flood the context.

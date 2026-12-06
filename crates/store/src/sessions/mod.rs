@@ -260,11 +260,16 @@ impl Sessions<'_> {
                     params![id, dir],
                 )?;
             }
-            SessionEvent::TurnStarted { .. } | SessionEvent::PermissionAnswered { .. } => {
+            SessionEvent::TurnStarted { .. }
+            | SessionEvent::PermissionAnswered { .. }
+            | SessionEvent::QuestionAnswered { .. } => {
                 self.set_state(id, SessionState::Running)?;
             }
             SessionEvent::PermissionRequested { .. } => {
                 self.set_state(id, SessionState::WaitingForApproval)?;
+            }
+            SessionEvent::QuestionAsked { .. } => {
+                self.set_state(id, SessionState::WaitingForAnswer)?;
             }
             SessionEvent::TurnEnded { outcome } => {
                 let state = match outcome {

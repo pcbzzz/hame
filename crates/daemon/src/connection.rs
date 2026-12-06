@@ -13,9 +13,9 @@ use hame_proto::control::config::{
 use hame_proto::control::provider::{ProviderAdd, ProviderList, ProviderRemove, Providers};
 use hame_proto::control::session::{
     History, InputCancel, InputEdit, InputSend, InputSent, InputSetMode, PermissionAnswer,
-    SessionArchive, SessionCreate, SessionEvent, SessionHistory, SessionInfo, SessionInterrupt,
-    SessionList, SessionRename, SessionSubscribe, SessionTasks, SessionUnarchive, Sessions,
-    SubscriptionItem, Tasks,
+    QuestionAnswer, SessionArchive, SessionCreate, SessionEvent, SessionHistory, SessionInfo,
+    SessionInterrupt, SessionList, SessionRename, SessionSubscribe, SessionTasks, SessionUnarchive,
+    Sessions, SubscriptionItem, Tasks,
 };
 use hame_proto::control::{Control, DaemonRestart, DaemonShutdown, DaemonStatus, Status};
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
@@ -217,6 +217,13 @@ impl Handler for ControlHandler {
             PermissionAnswer::NAME => {
                 call.run(async |p: PermissionAnswer| {
                     shared.agents.answer(p.session, p.id, p.answer)?;
+                    Ok(Done {})
+                })
+                .await;
+            }
+            QuestionAnswer::NAME => {
+                call.run(async |p: QuestionAnswer| {
+                    shared.agents.reply(p.session, p.id, p.reply)?;
                     Ok(Done {})
                 })
                 .await;

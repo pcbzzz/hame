@@ -19,7 +19,7 @@ pub type EventId = Uuid;
 pub type Seq = u64;
 /// An inbox item.
 pub type InputId = Uuid;
-/// A permission prompt.
+/// A permission prompt or a question for a person.
 pub type PromptId = Uuid;
 /// A task in a session's task list: "1", "2", ... in order of creation, never reused.
 pub type TaskId = String;
@@ -35,6 +35,8 @@ pub enum SessionState {
     Running,
     /// A tool call is waiting for a person to allow or decline it.
     WaitingForApproval,
+    /// The agent asked a person questions and is waiting for the answers.
+    WaitingForAnswer,
     /// The last turn failed; sending a message tries again.
     Error,
 }
@@ -101,6 +103,38 @@ pub enum Answer {
 pub struct Remember {
     pub rules: Vec<String>,
     pub scope: GrantScope,
+}
+
+/// A question the agent asks a person, with options to pick from. Clients add a free-text
+/// "Other" choice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    pub question: String,
+    /// A short label for it, at most 12 characters.
+    pub header: String,
+    pub options: Vec<QuestionOption>,
+    /// Whether several options can be picked.
+    pub multi_select: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionOption {
+    pub label: String,
+    pub description: String,
+    /// Something to show beside the option when it's focused, such as a code snippet.
+    #[serde(default)]
+    pub preview: Option<String>,
+}
+
+/// A person's reply to the agent's questions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum QuestionReply {
+    /// One answer per question, in order: the label picked, several joined with ", ", or
+    /// text the person wrote.
+    Answered { answers: Vec<String> },
+    /// The person won't answer; the agent stops and waits.
+    Declined,
 }
 
 /// Where a task stands.
@@ -253,6 +287,15 @@ pub enum SessionEvent {
     },
     #[serde(rename = "permission.answered")]
     PermissionAnswered { id: PromptId, answer: Answer },
+    /// The agent asked a person questions; the turn waits for the reply.
+    #[serde(rename = "question.asked")]
+    QuestionAsked {
+        id: PromptId,
+        tool_use_id: String,
+        questions: Vec<Question>,
+    },
+    #[serde(rename = "question.answered")]
+    QuestionAnswered { id: PromptId, reply: QuestionReply },
     /// A task was added to the session's task list or changed; this is all of it now.
     #[serde(rename = "task.changed")]
     TaskChanged { task: Task },
@@ -630,6 +673,20 @@ impl Method for PermissionAnswer {
     type Output = Done;
 }
 
+/// Answers the agent's questions; the first reply wins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionAnswer {
+    pub session: SessionId,
+    pub id: PromptId,
+    pub reply: QuestionReply,
+}
+
+impl Method for QuestionAnswer {
+    type Service = Control;
+    const NAME: &'static str = "question.answer";
+    type Output = Done;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -726,6 +783,26 @@ mod tests {
                 },
             },
             SessionEvent::TaskDeleted { id: "2".into() },
+            SessionEvent::QuestionAsked {
+                id: Uuid::nil(),
+                tool_use_id: "t".into(),
+                questions: vec![Question {
+                    question: "Which database?".into(),
+                    header: "Database".into(),
+                    options: vec![QuestionOption {
+                        label: "SQLite".into(),
+                        description: "One file".into(),
+                        preview: Some("rusqlite".into()),
+                    }],
+                    multi_select: false,
+                }],
+            },
+            SessionEvent::QuestionAnswered {
+                id: Uuid::nil(),
+                reply: QuestionReply::Answered {
+                    answers: vec!["SQLite".into()],
+                },
+            },
         ] {
             let (kind, version, payload) = event.encode().unwrap();
             assert!(payload.get("type").is_none(), "type is stored separately");
