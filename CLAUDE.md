@@ -2,7 +2,7 @@
 
 An AI agent harness: a per-machine daemon reached by clients over a local socket and iroh. Design docs live in `docs/` (start at `docs/README.md`); decisions are in `docs/decisions.md`.
 
-Tests run with `cargo nextest run --workspace`. Commit directly to `main`.
+Tests run with `just test`, clippy with `just lint`; `just check` runs both plus the format check. Commit directly to `main`.
 
 # Coding Guidelines
 

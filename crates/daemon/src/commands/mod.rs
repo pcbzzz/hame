@@ -8,6 +8,8 @@
 //! session as a notice even if it happened while no daemon ran.
 
 pub(crate) mod shell;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
@@ -18,12 +20,14 @@ use std::time::Duration;
 use hame_platform::fs::PrivatePath;
 use hame_platform::paths::Paths;
 use hame_proto::control::session::{InboxItem, InputKind, InputMode, SessionEvent, SessionId};
+use hame_proto::rpc::client::Subscription;
 use hame_proto::supervisor::{
     Forget, List, ProcessInfo, ProcessState, Signal, Spawn, StopSignal, Watch,
 };
 use hame_store::{Command, Store, StoreError};
 use hame_supervisor::SupervisorClient;
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -202,54 +206,62 @@ impl CommandService {
             .await
             .map_err(|e| e.to_string())?;
 
+        // Dropped by an interrupt, which stops the command, or a restart, which leaves it.
+        let mut guard = StopOnDrop {
+            service: Arc::clone(self),
+            id: run.id.clone(),
+            pause,
+            armed: true,
+            starting: None,
+        };
         let (mut rx, started_at) = match known {
             Some(_) => {
                 let rx = self.wait_for(&run.id);
                 let listed = client.call(List {}).await.map_err(|e| e.to_string())?;
                 let Some(info) = listed.processes.into_iter().find(|p| p.id == run.id) else {
+                    guard.disarm();
                     self.forget(&run.id).await;
                     return Err("the command was lost while the daemon restarted".into());
                 };
                 if info.ended() {
-                    self.waiters
-                        .lock()
-                        .expect("waiters poisoned")
-                        .remove(&run.id);
+                    guard.disarm();
                     return Ok(self.finish(&run, info, problem).await);
                 }
                 (rx, info.started_at)
             }
             None => {
                 let rx = (!run.background).then(|| self.wait_for(&run.id));
-                match self.spawn(&client, &run, &shell, &file).await {
-                    Ok(info) => match rx {
-                        Some(rx) => (rx, info.started_at),
-                        None => {
-                            return Ok(Outcome::Background {
-                                file,
-                                timed_out: false,
-                                problem,
-                            });
-                        }
-                    },
-                    Err(e) => {
-                        self.waiters
-                            .lock()
-                            .expect("waiters poisoned")
-                            .remove(&run.id);
+                // The start runs to its end even if this call is dropped meanwhile, so the
+                // guard always finds the command it has to stop.
+                let start = tokio::spawn({
+                    let (service, run, file) = (Arc::clone(self), run.clone(), file.clone());
+                    async move { service.spawn(&client, &run, &shell, &file).await }
+                });
+                let started = guard.starting.insert(start).await;
+                guard.starting = None;
+                let info = match started {
+                    Ok(Ok(info)) => info,
+                    Ok(Err(e)) => {
+                        guard.disarm();
                         return Err(e);
                     }
-                }
+                    Err(e) => {
+                        guard.disarm();
+                        return Err(format!("starting the command failed: {e}"));
+                    }
+                };
+                let Some(rx) = rx else {
+                    guard.disarm();
+                    return Ok(Outcome::Background {
+                        file,
+                        timed_out: false,
+                        problem,
+                    });
+                };
+                (rx, info.started_at)
             }
         };
 
-        // Dropped by an interrupt, which stops the command, or a restart, which leaves it.
-        let guard = StopOnDrop {
-            service: Arc::clone(self),
-            id: run.id.clone(),
-            pause,
-            armed: true,
-        };
         let deadline = started_at + run.timeout.as_millis() as i64;
         let left = Duration::from_millis(deadline.saturating_sub(now_ms()).max(0) as u64);
         let exited = tokio::select! {
@@ -551,29 +563,49 @@ impl CommandService {
             return Ok(Arc::clone(client));
         }
 
-        let client = Arc::new(
-            SupervisorClient::connect_or_start(&self.paths, &self.program)
-                .await
-                .map_err(|e| e.to_string())?,
-        );
+        let (client, exits) = self.connect().await?;
+        *supervisor = Some(Arc::clone(&client));
+        tokio::spawn(Arc::clone(self).watch(exits));
+
+        Ok(client)
+    }
+
+    async fn connect(&self) -> Result<(Arc<SupervisorClient>, Subscription<ProcessInfo>), String> {
+        let client = SupervisorClient::connect_or_start(&self.paths, &self.program)
+            .await
+            .map_err(|e| e.to_string())?;
         let exits = client
             .stream(Watch {})
             .await
             .map_err(|e| format!("supervisor: {e}"))?;
-        *supervisor = Some(Arc::clone(&client));
-        let service = Arc::clone(self);
-        tokio::spawn(async move {
-            let mut exits = exits;
-            while let Some(Ok(info)) = exits.next().await {
-                service.ended(info).await;
-            }
-            warn!("lost the supervisor connection; the next command reconnects");
-            *service.supervisor.lock().await = None;
-            // Calls waiting on exits learn the connection is gone.
-            service.waiters.lock().expect("waiters poisoned").clear();
-        });
 
-        Ok(client)
+        Ok((Arc::new(client), exits))
+    }
+
+    /// Handles exits as they come. If the supervisor dies, a new one is started at once:
+    /// it stops the commands the dead one left running and reports them lost, so calls
+    /// waiting on them get their result and nothing runs unsupervised.
+    async fn watch(self: Arc<Self>, mut exits: Subscription<ProcessInfo>) {
+        loop {
+            while let Some(Ok(info)) = exits.next().await {
+                self.ended(info).await;
+            }
+            warn!("lost the supervisor; starting a new one");
+            let mut supervisor = self.supervisor.lock().await;
+            *supervisor = None;
+            match self.connect().await {
+                Ok((client, next)) => {
+                    *supervisor = Some(client);
+                    exits = next;
+                }
+                Err(e) => {
+                    warn!(error = %e, "couldn't start a new supervisor");
+                    // Calls waiting on exits learn there won't be any.
+                    self.waiters.lock().expect("waiters poisoned").clear();
+                    return;
+                }
+            }
+        }
     }
 
     fn cwd_file(&self, session: SessionId, id: &str) -> PathBuf {
@@ -593,13 +625,15 @@ enum Ended {
     Nobodys,
 }
 
-/// Stops the command when a waiting call is dropped by an interrupt; a restart's pause
-/// leaves it running for the next daemon.
+/// Stops the command when a call is dropped by an interrupt while it starts or waits; a
+/// restart's pause leaves it running for the next daemon.
 struct StopOnDrop {
     service: Arc<CommandService>,
     id: String,
     pause: watch::Receiver<bool>,
     armed: bool,
+    /// The command's start, while it's under way: a stop waits for it.
+    starting: Option<JoinHandle<Result<ProcessInfo, String>>>,
 }
 
 impl StopOnDrop {
@@ -619,8 +653,19 @@ impl Drop for StopOnDrop {
         if !self.armed || *self.pause.borrow() {
             return;
         }
-        let (service, id) = (Arc::clone(&self.service), self.id.clone());
-        tokio::spawn(async move { service.stop(&id).await });
+        let (service, id, starting) = (
+            Arc::clone(&self.service),
+            self.id.clone(),
+            self.starting.take(),
+        );
+        tokio::spawn(async move {
+            if let Some(start) = starting
+                && !matches!(start.await, Ok(Ok(_)))
+            {
+                return;
+            }
+            service.stop(&id).await;
+        });
     }
 }
 

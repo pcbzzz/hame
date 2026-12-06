@@ -21,7 +21,13 @@ async fn setup() -> (tempfile::TempDir, Arc<Store>, SessionId) {
     (dir, store, session)
 }
 
-async fn add(store: &Arc<Store>, session: SessionId, text: &str, mode: InputMode) -> Uuid {
+async fn add(
+    store: &Arc<Store>,
+    session: SessionId,
+    text: &str,
+    mode: InputMode,
+    kind: InputKind,
+) -> Uuid {
     let id = Uuid::now_v7();
     let text = text.to_string();
     store
@@ -33,7 +39,7 @@ async fn add(store: &Arc<Store>, session: SessionId, text: &str, mode: InputMode
                         id,
                         text,
                         mode,
-                        kind: InputKind::Message,
+                        kind,
                     },
                 },
             )
@@ -46,8 +52,22 @@ async fn add(store: &Arc<Store>, session: SessionId, text: &str, mode: InputMode
 #[tokio::test]
 async fn items_wait_in_order_and_can_be_changed() {
     let (_dir, store, session) = setup().await;
-    let a = add(&store, session, "first", InputMode::Queue).await;
-    let b = add(&store, session, "second", InputMode::Queue).await;
+    let a = add(
+        &store,
+        session,
+        "first",
+        InputMode::Queue,
+        InputKind::Message,
+    )
+    .await;
+    let b = add(
+        &store,
+        session,
+        "second",
+        InputMode::Queue,
+        InputKind::Message,
+    )
+    .await;
     store
         .write(move |w| {
             w.sessions().append(
@@ -113,9 +133,62 @@ async fn items_wait_in_order_and_can_be_changed() {
 }
 
 #[tokio::test]
+async fn a_notice_can_be_cancelled_but_not_edited_or_switched() {
+    let (_dir, store, session) = setup().await;
+    let id = add(
+        &store,
+        session,
+        "a command ended",
+        InputMode::Steer,
+        InputKind::Notice,
+    )
+    .await;
+
+    let edited = store
+        .write(move |w| {
+            w.sessions().append(
+                session,
+                SessionEvent::InputEdited {
+                    id,
+                    text: "something else".into(),
+                },
+            )
+        })
+        .await;
+    let switched = store
+        .write(move |w| {
+            w.sessions().append(
+                session,
+                SessionEvent::InputModeChanged {
+                    id,
+                    mode: InputMode::Queue,
+                },
+            )
+        })
+        .await;
+    let cancelled = store
+        .write(move |w| {
+            w.sessions()
+                .append(session, SessionEvent::InputCancelled { id })
+        })
+        .await;
+
+    assert!(matches!(edited, Err(StoreError::NotChangeable(x)) if x == id));
+    assert!(matches!(switched, Err(StoreError::NotChangeable(x)) if x == id));
+    assert!(cancelled.is_ok());
+}
+
+#[tokio::test]
 async fn delivery_takes_the_current_text_and_ends_waiting() {
     let (_dir, store, session) = setup().await;
-    let id = add(&store, session, "draft", InputMode::Steer).await;
+    let id = add(
+        &store,
+        session,
+        "draft",
+        InputMode::Steer,
+        InputKind::Message,
+    )
+    .await;
     store
         .write(move |w| {
             w.sessions().append(
@@ -197,7 +270,14 @@ async fn items_belong_to_their_session() {
         .unwrap()
         .session
         .id;
-    let id = add(&store, session, "mine", InputMode::Queue).await;
+    let id = add(
+        &store,
+        session,
+        "mine",
+        InputMode::Queue,
+        InputKind::Message,
+    )
+    .await;
     assert!(
         store
             .read(move |r| r.inbox().waiting(other))

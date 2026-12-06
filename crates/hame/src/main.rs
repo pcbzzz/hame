@@ -140,12 +140,14 @@ async fn run_supervisor(paths: Paths) -> anyhow::Result<ExitCode> {
 }
 
 async fn stop_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
-    match Client::connect(ConnectOptions::new(paths, "cli")).await {
+    match Client::connect(ConnectOptions::new(paths.clone(), "cli")).await {
         Ok(client) => {
             client
                 .call(DaemonShutdown {})
                 .await
                 .context("asking the daemon to stop")?;
+            // It answers before it exits; a client right after mustn't reach it.
+            wait_until_gone(&paths).await?;
             println!("daemon stopped");
             Ok(ExitCode::SUCCESS)
         }
@@ -157,8 +159,8 @@ async fn stop_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
     }
 }
 
-/// How long the old daemon gets to exit once it has paused every session.
-const RESTART_EXIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a stopping daemon gets to exit once it has answered.
+const EXIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 async fn restart_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
     match Client::connect(ConnectOptions::new(paths.clone(), "cli")).await {
@@ -180,13 +182,13 @@ async fn restart_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
 
 /// Waits until nothing listens on the daemon's socket, which it stops doing as it exits.
 async fn wait_until_gone(paths: &Paths) -> anyhow::Result<()> {
-    let deadline = tokio::time::Instant::now() + RESTART_EXIT_TIMEOUT;
+    let deadline = tokio::time::Instant::now() + EXIT_TIMEOUT;
     loop {
         match paths.socket().connect().await {
             Err(ConnectError::Absent) => return Ok(()),
             Err(ConnectError::Io(e)) => return Err(e).context("waiting for the daemon to exit"),
             Ok(_) if tokio::time::Instant::now() >= deadline => {
-                anyhow::bail!("the daemon didn't exit within {RESTART_EXIT_TIMEOUT:?}")
+                anyhow::bail!("the daemon didn't exit within {EXIT_TIMEOUT:?}")
             }
             Ok(_) => tokio::time::sleep(Duration::from_millis(20)).await,
         }

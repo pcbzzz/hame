@@ -1,6 +1,7 @@
 //! Helpers shared by the end-to-end tests.
 #![allow(dead_code)]
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -8,6 +9,8 @@ use std::time::{Duration, Instant};
 use hame_client::{Client, ConnectOptions, Subscription};
 use hame_platform::paths::Paths;
 use hame_proto::control::Status;
+use hame_proto::control::config::ProjectAdd;
+use hame_proto::control::session::{SessionCreate, SessionId};
 use serde::de::DeserializeOwned;
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_hame");
@@ -42,6 +45,11 @@ impl Home {
         dir.canonicalize().expect("canonical folder")
     }
 
+    /// The home folder of the user the daemon runs as, where their shell profile lives.
+    pub fn user(&self) -> PathBuf {
+        self.folder("user")
+    }
+
     pub fn socket(&self) -> PathBuf {
         self.paths().socket().as_path().to_path_buf()
     }
@@ -50,6 +58,10 @@ impl Home {
         let mut cmd = Command::new(BIN);
         cmd.args(args)
             .env("HAME_HOME", self.path())
+            // Commands snapshot the user's shell: never the real profile, and the same
+            // shell everywhere.
+            .env("HOME", self.user())
+            .env("SHELL", "/bin/bash")
             // Tests must never touch the real keychain.
             .env("HAME_SECRET_STORE", "file")
             .env_remove("RUST_LOG");
@@ -159,4 +171,100 @@ pub fn wait_connectable(socket: &Path) {
     wait_until(Duration::from_secs(10), || {
         std::os::unix::net::UnixStream::connect(socket).is_ok()
     });
+}
+
+/// Adds an `anthropic` provider pointed at a fake API.
+pub fn add_provider(home: &Home, url: &str) {
+    let mut child = home
+        .cmd(&["provider", "add", "anthropic", "--url", url, "--no-verify"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "sk-ant-test-key").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A client and a new session in an added project, `folders/project`.
+pub async fn session(home: &Home) -> (Client, SessionId) {
+    let client = Client::connect(ConnectOptions::new(home.paths(), "test"))
+        .await
+        .unwrap();
+    let project = home.folder("project").display().to_string();
+    client
+        .call(ProjectAdd {
+            path: project.clone(),
+        })
+        .await
+        .unwrap();
+    let session = client
+        .call(SessionCreate {
+            title: None,
+            working_dir: project,
+        })
+        .await
+        .unwrap();
+    (client, session.id)
+}
+
+/// A fake Anthropic API that answers each Messages request with the next scripted
+/// response, then with a plain text reply; model list requests get an empty list.
+pub struct ScriptedApi {
+    pub base_url: String,
+}
+
+impl ScriptedApi {
+    pub fn start(responses: Vec<String>) -> Self {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut responses = responses.into_iter();
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut request = [0u8; 4];
+                let _ = stream.read_exact(&mut request);
+                let body = match &request {
+                    b"GET " => r#"{"data":[],"has_more":false}"#.to_string(),
+                    _ => responses.next().unwrap_or_else(|| TEXT_REPLY.to_string()),
+                };
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        Self { base_url }
+    }
+}
+
+/// A real Anthropic text reply, recorded by `crates/llm/examples/record.rs`.
+pub const TEXT_REPLY: &str = include_str!("../../../llm/tests/fixtures/anthropic/text.sse");
+
+/// A streamed Anthropic response that calls `tool` once with `input` (JSON).
+pub fn tool_call(id: &str, tool: &str, input: &str) -> String {
+    let input = serde_json::to_string(input).unwrap();
+    [
+        r#"event: message_start
+data: {"type":"message_start","message":{"model":"m","id":"msg","type":"message","role":"assistant","content":[],"stop_reason":null,"usage":{"input_tokens":1,"output_tokens":1}}}"#.to_string(),
+        format!(r#"event: content_block_start
+data: {{"type":"content_block_start","index":0,"content_block":{{"type":"tool_use","id":"{id}","name":"{tool}","input":{{}}}}}}"#),
+        format!(r#"event: content_block_delta
+data: {{"type":"content_block_delta","index":0,"delta":{{"type":"input_json_delta","partial_json":{input}}}}}"#),
+        r#"event: content_block_stop
+data: {"type":"content_block_stop","index":0}"#.to_string(),
+        r#"event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#.to_string(),
+        r#"event: message_stop
+data: {"type":"message_stop"}"#.to_string(),
+    ]
+    .join("\n\n")
+        + "\n\n"
 }

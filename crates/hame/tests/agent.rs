@@ -3,69 +3,20 @@
 
 mod common;
 
-use std::io::Write;
-use std::process::Stdio;
 use std::time::Duration;
 
-use common::{FakeHttp, Home};
-use hame_client::{Client, ConnectOptions, Subscription};
-use hame_proto::control::config::ProjectAdd;
+use common::{FakeHttp, Home, add_provider, session};
+use hame_client::Subscription;
 use hame_proto::control::session::SendMode;
 use hame_proto::control::session::{
-    InputCancel, InputEdit, InputSend, InputSetMode, PermissionAnswer, SessionCreate,
-    SessionInterrupt, SessionList, SessionSubscribe,
+    InputCancel, InputEdit, InputSend, InputSetMode, PermissionAnswer, SessionInterrupt,
+    SessionList, SessionSubscribe,
 };
-use hame_proto::control::session::{SessionEvent, SessionId, SubscriptionItem, TurnOutcome};
+use hame_proto::control::session::{SessionEvent, SubscriptionItem, TurnOutcome};
 use hame_proto::conversation::{Block, StopReason};
 
 /// A real Anthropic response, recorded by `crates/llm/examples/record.rs`.
 const RECORDED_TEXT: &str = include_str!("../../llm/tests/fixtures/anthropic/text.sse");
-
-/// Adds an `anthropic` provider pointed at the fake API.
-fn add_provider(home: &Home, api: &FakeHttp) {
-    let mut child = home
-        .cmd(&[
-            "provider",
-            "add",
-            "anthropic",
-            "--url",
-            &api.base_url,
-            "--no-verify",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    writeln!(child.stdin.take().unwrap(), "sk-ant-test-key").unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-async fn session(home: &Home) -> (Client, SessionId) {
-    let client = Client::connect(ConnectOptions::new(home.paths(), "test"))
-        .await
-        .unwrap();
-    let project = home.folder("project").display().to_string();
-    client
-        .call(ProjectAdd {
-            path: project.clone(),
-        })
-        .await
-        .unwrap();
-    let session = client
-        .call(SessionCreate {
-            title: None,
-            working_dir: project,
-        })
-        .await
-        .unwrap();
-    (client, session.id)
-}
 
 /// Reads the subscription until a turn ends; returns everything seen.
 async fn until_turn_ends(sub: &mut Subscription<SubscriptionItem>) -> Vec<SubscriptionItem> {
@@ -102,7 +53,7 @@ async fn a_message_streams_a_reply_from_the_provider() {
     let home = Home::new();
     let api = FakeHttp::start(200, RECORDED_TEXT);
     home.status();
-    add_provider(&home, &api);
+    add_provider(&home, &api.base_url);
     let (client, session) = session(&home).await;
     let mut sub = client
         .stream(SessionSubscribe {
