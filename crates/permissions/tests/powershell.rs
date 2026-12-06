@@ -1,8 +1,8 @@
 //! Deciding PowerShell commands as PowerShell's own parser reads them, through
 //! `Context::decide`. Needs PowerShell: Windows PowerShell on Windows, `pwsh` elsewhere.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
 
 use hame_permissions::{Anchors, Context, Decision, Request, Rule, RuleSet};
 use hame_proto::control::config::PermissionMode::{self, AcceptEdits, AllowAll, Ask, ReadOnly};
@@ -11,18 +11,23 @@ use hame_shell::powershell::{Parser, SCRIPT};
 
 const HAME_DATA: &str = "/home/me/.local/share/hame";
 
-static PARSER: LazyLock<Mutex<Parser>> = LazyLock::new(|| {
-    let script = Path::new(env!("CARGO_TARGET_TMPDIR")).join("parse.ps1");
+/// A parser for one test, stopped when the test ends: a static one would outlive the test
+/// process, holding its output handles on Windows.
+fn parser() -> Parser {
+    // One script per test process, so no test reads a file another is still writing.
+    let script =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("parse-{}.ps1", std::process::id()));
     std::fs::write(&script, SCRIPT).unwrap();
     let powershell = match cfg!(windows) {
         true => r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
         false => "pwsh",
     };
 
-    Mutex::new(Parser::start(Path::new(powershell), &script).unwrap())
-});
+    Parser::start(Path::new(powershell), &script).unwrap()
+}
 
 struct Setup {
+    parser: RefCell<Parser>,
     rules: RuleSet,
     search_path: SearchPath,
     roots: Vec<PathBuf>,
@@ -42,6 +47,7 @@ fn setup(allow: &[&str], ask: &[&str], deny: &[&str]) -> Setup {
     };
 
     Setup {
+        parser: RefCell::new(parser()),
         rules: RuleSet {
             allow: parse(allow),
             ask: parse(ask),
@@ -55,7 +61,7 @@ fn setup(allow: &[&str], ask: &[&str], deny: &[&str]) -> Setup {
 
 impl Setup {
     fn run(&self, mode: PermissionMode, command: &str) -> Decision {
-        let parsed = PARSER.lock().unwrap().parse(command).unwrap();
+        let parsed = self.parser.borrow_mut().parse(command).unwrap();
         let ctx = Context {
             mode,
             rules: &self.rules,
