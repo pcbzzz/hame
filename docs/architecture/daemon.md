@@ -8,6 +8,8 @@
 
 The socket and lock live in a private runtime folder (`0700`): `$XDG_RUNTIME_DIR/hame` on Linux, the state folder on macOS, a named pipe on Windows ([development.md](../development.md)).
 
+On Windows, "private" means a DACL letting in only the user and SYSTEM, with inherited entries cut off; a folder passes it on to everything inside. The pipe gets the same DACL, since by default any user may open a pipe for reading, and it refuses remote clients. Pipe names are one global namespace, so another user could create the daemon's pipe first; each end of a local connection therefore checks that the other runs as the same user (the client by the server's process, the server by the client's), and refuses it otherwise. On Unix the same check compares the peer's uid.
+
 1. Take an exclusive OS lock on `daemon.lock` (std's file lock), held for the daemon's whole life. If another process holds it, a daemon is already running: exit with "a daemon is already running". Clients don't look at the lock; they connect to the socket.
 2. Holding the lock, remove any socket file left by a crashed daemon, then bind the socket (`0600`).
 3. On exit, the socket is removed and the lock released. After a crash, the OS releases the lock automatically, so it can never go stale.

@@ -1154,6 +1154,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracing",
+ "widestring",
  "windows-sys 0.61.2",
 ]
 

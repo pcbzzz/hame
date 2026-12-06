@@ -69,7 +69,9 @@ impl SocketPath {
 
     /// Binds a listener here. The caller must hold the singleton lock for it: any socket
     /// file already there belongs to a process that died, and is removed. The socket is
-    /// made private to the user, and removed again when the listener is dropped.
+    /// made private to the user, and removed again when the listener is dropped. A Windows
+    /// pipe gets a DACL letting in only the user and SYSTEM (the default lets everyone
+    /// read), and refuses remote clients.
     pub fn bind(&self) -> Result<Listener, BindError> {
         if !self.fits() {
             return Err(BindError::PathTooLong(self.0.clone()));
@@ -82,9 +84,21 @@ impl SocketPath {
             Err(e) => return Err(io("removing stale socket".into())(e)),
         }
 
-        let listener = ListenerOptions::new()
+        let options = ListenerOptions::new()
             .name(self.name().map_err(io("building socket name".into()))?)
-            .reclaim_name(true)
+            .reclaim_name(true);
+        #[cfg(windows)]
+        let options = {
+            use interprocess::os::windows::local_socket::ListenerOptionsExt;
+            use interprocess::os::windows::security_descriptor::SecurityDescriptor;
+            let sddl = widestring::U16CString::from_str(crate::security::private_sddl(false))
+                .expect("SDDL has no NUL");
+            options.security_descriptor(
+                SecurityDescriptor::deserialize(&sddl)
+                    .map_err(io("building the pipe's DACL".into()))?,
+            )
+        };
+        let listener = options
             .create_tokio()
             .map_err(io(format!("binding {}", path.display())))?;
         #[cfg(unix)]
@@ -97,16 +111,25 @@ impl SocketPath {
         Ok(listener)
     }
 
-    /// Connects to whatever is listening here.
+    /// Connects to whatever is listening here, if it runs as this user: Windows pipe names
+    /// are global, so another user could take the name first and pose as the daemon.
     pub async fn connect(&self) -> Result<Stream, ConnectError> {
         let name = self.name().map_err(ConnectError::Io)?;
 
-        Stream::connect(name).await.map_err(|e| match e.kind() {
+        let stream = Stream::connect(name).await.map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
                 ConnectError::Absent
             }
             _ => ConnectError::Io(e),
-        })
+        })?;
+        if !stream.peer_is_own_user() {
+            return Err(ConnectError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("{} is served by another user", self.0.display()),
+            )));
+        }
+
+        Ok(stream)
     }
 
     /// The socket name: the file itself on Unix, the derived pipe name on Windows.
@@ -131,42 +154,36 @@ impl SocketPath {
 
 /// Checking who's on the other end of a local connection.
 pub trait PeerCheck {
-    /// Whether the connecting process belongs to `owner`. The socket's folder and file
-    /// permissions already enforce this; checking the peer's uid is a second layer.
-    fn peer_is(&self, owner: Option<u32>) -> bool;
+    /// Whether the process on the other end runs as this process's user. The socket's
+    /// permissions already enforce this on the server's side; this is a second layer.
+    fn peer_is_own_user(&self) -> bool;
 }
 
-#[cfg(unix)]
 impl PeerCheck for Stream {
-    fn peer_is(&self, owner: Option<u32>) -> bool {
-        use tracing::warn;
+    fn peer_is_own_user(&self) -> bool {
+        #[cfg(unix)]
+        let own = self.peer_creds().map(|creds| {
+            creds
+                .euid()
+                .is_none_or(|uid| uid == rustix::process::geteuid().as_raw())
+        });
+        #[cfg(windows)]
+        let own = self.peer_creds().and_then(|creds| {
+            let pid = creds.pid().expect("named pipes know their peer's pid");
+            Ok(crate::security::process_user(pid)? == crate::security::current_user())
+        });
 
-        let Some(owner) = owner else {
-            return true;
-        };
-
-        match self.peer_creds() {
-            Ok(creds) => match creds.euid() {
-                Some(uid) if uid == owner => true,
-                Some(uid) => {
-                    warn!(uid, "refused connection from another user");
-                    false
-                }
-                None => true,
-            },
+        match own {
+            Ok(true) => true,
+            Ok(false) => {
+                tracing::warn!("refused a connection with another user's process");
+                false
+            }
             Err(e) => {
-                warn!(error = %e, "could not read peer credentials; refusing connection");
+                tracing::warn!(error = %e, "could not tell who's on the other end; refusing the connection");
                 false
             }
         }
-    }
-}
-
-/// Elsewhere there's no owner uid to compare, so every peer is let through.
-#[cfg(not(unix))]
-impl PeerCheck for Stream {
-    fn peer_is(&self, _owner: Option<u32>) -> bool {
-        true
     }
 }
 

@@ -119,6 +119,15 @@ fn secrets_never_leak_into_output_logs_or_the_database() {
         assert_eq!(mode(&paths.data), 0o700, "session data is private");
         assert_eq!(mode(&paths.state), 0o700, "logs are private");
     }
+    #[cfg(windows)]
+    for path in [&secrets, &paths.data, &paths.state] {
+        assert_eq!(
+            common::access(path),
+            "True S-1-5-18,me",
+            "{}",
+            path.display()
+        );
+    }
 
     // Removing the provider removes the secret.
     assert!(

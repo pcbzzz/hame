@@ -31,13 +31,8 @@ impl Drop for ConnectionGuard {
 }
 
 /// Serves one daemon, once the socket says it's this supervisor's own user.
-pub(crate) async fn serve(
-    stream: Stream,
-    registry: Arc<Registry>,
-    owner_uid: Option<u32>,
-    guard: ConnectionGuard,
-) {
-    if !stream.peer_is(owner_uid) {
+pub(crate) async fn serve(stream: Stream, registry: Arc<Registry>, guard: ConnectionGuard) {
+    if !stream.peer_is_own_user() {
         return;
     }
 

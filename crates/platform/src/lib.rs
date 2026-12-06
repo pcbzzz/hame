@@ -6,5 +6,9 @@ pub mod fs;
 pub mod lock;
 pub mod paths;
 pub mod process;
+// Windows security calls are FFI throughout.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod security;
 pub mod socket;
 pub mod spawn;

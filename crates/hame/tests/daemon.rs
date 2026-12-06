@@ -99,6 +99,19 @@ fn runtime_files_are_private() {
     assert_eq!(mode(&paths.lock()), 0o600);
 }
 
+#[cfg(windows)]
+#[test]
+fn runtime_files_and_the_pipe_are_private() {
+    let home = Home::new();
+    home.status();
+    let paths = home.paths();
+    let pipe = std::path::PathBuf::from(format!(r"\\.\pipe\{}", paths.socket().pipe_name()));
+
+    assert_eq!(common::access(&paths.runtime), "True S-1-5-18,me");
+    assert_eq!(common::access(&paths.lock()), "True S-1-5-18,me");
+    assert_eq!(common::access(&pipe), "True S-1-5-18,me");
+}
+
 #[cfg(unix)]
 #[test]
 fn too_long_socket_path_fails_clearly() {

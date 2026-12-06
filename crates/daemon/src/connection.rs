@@ -30,7 +30,7 @@ const SHUTDOWN_ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Serves one client, once the socket says it's this daemon's own user.
 pub(crate) async fn serve(stream: Stream, shared: Arc<Shared>) {
-    if !stream.peer_is(shared.owner_uid) {
+    if !stream.peer_is_own_user() {
         return;
     }
 

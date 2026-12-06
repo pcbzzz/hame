@@ -161,8 +161,6 @@ impl From<socket::BindError> for RunError {
 pub(crate) struct Shared {
     pub started: Instant,
     pub shutdown: watch::Sender<bool>,
-    /// The OS user allowed to connect. `None` where peer credentials aren't checked.
-    pub owner_uid: Option<u32>,
     pub store: Arc<Store>,
     pub providers: Arc<providers::ProviderService>,
     pub config: Arc<config::ConfigService>,
@@ -349,7 +347,6 @@ impl Shared {
         Ok(Self {
             started: Instant::now(),
             shutdown,
-            owner_uid: paths.runtime.owner_uid(),
             store,
             providers,
             config,

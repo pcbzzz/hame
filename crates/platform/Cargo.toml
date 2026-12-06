@@ -15,6 +15,7 @@ tracing.workspace = true
 rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+widestring.workspace = true
 windows-sys.workspace = true
 
 [dev-dependencies]

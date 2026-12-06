@@ -83,7 +83,6 @@ pub async fn run(
     }
     let registry = Arc::new(process::Registry::open(processes_dir).await);
     let listener = paths.supervisor_socket().bind()?;
-    let owner_uid = paths.runtime.owner_uid();
     let connections = Arc::new(AtomicUsize::new(0));
     info!(pid = std::process::id(), "supervisor started");
 
@@ -95,7 +94,7 @@ pub async fn run(
             accepted = listener.accept() => match accepted {
                 Ok(stream) => {
                     let guard = server::ConnectionGuard::new(&connections);
-                    tokio::spawn(server::serve(stream, Arc::clone(&registry), owner_uid, guard));
+                    tokio::spawn(server::serve(stream, Arc::clone(&registry), guard));
                 }
                 Err(e) => warn!(error = %e, "accept failed"),
             },
