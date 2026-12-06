@@ -325,18 +325,30 @@ data: {"type":"message_stop"}"#.to_string(),
 
 /// Who may open `path` on Windows, as PowerShell reads its DACL: whether inherited entries
 /// are cut off, then the SIDs let in, this user's as `me` and inherited entries as
-/// `inherited`. A private file or folder gives `True S-1-5-18,me`.
+/// `inherited`. A private file or folder gives `True S-1-5-18,me`. A pipe (`\\.\pipe\...`)
+/// is read through a client connection: `Get-Acl` can't open pipes.
 #[cfg(windows)]
 pub fn access(path: &Path) -> String {
     const SCRIPT: &str = r#"
-        $acl = Get-Acl -LiteralPath $env:HAME_ACL_PATH
+        $path = $env:HAME_ACL_PATH
+        if ($path.StartsWith('\\.\pipe\')) {
+            $pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', $path.Substring(9),
+                [System.IO.Pipes.PipeAccessRights]::ReadWrite, [System.IO.Pipes.PipeOptions]::None,
+                [System.Security.Principal.TokenImpersonationLevel]::None,
+                [System.IO.HandleInheritability]::None)
+            $pipe.Connect(5000)
+            $acl = $pipe.GetAccessControl()
+            $pipe.Dispose()
+        } else {
+            $acl = Get-Acl -LiteralPath $path
+        }
         $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-        $who = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object {
+        $acl.AreAccessRulesProtected
+        $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object {
             if ($_.IsInherited) { 'inherited' }
             elseif ($_.IdentityReference.Value -eq $me) { 'me' }
             else { $_.IdentityReference.Value }
         }
-        "$($acl.AreAccessRulesProtected) $(($who | Sort-Object -Unique) -join ',')"
     "#;
     let out = Command::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
@@ -349,5 +361,12 @@ pub fn access(path: &Path) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
+    let out = String::from_utf8_lossy(&out.stdout);
+    let mut lines = out.lines().map(str::trim);
+    let protected = lines.next().unwrap_or_default().to_string();
+    let mut who: Vec<&str> = lines.filter(|line| !line.is_empty()).collect();
+    who.sort_unstable();
+    who.dedup();
+
+    format!("{protected} {}", who.join(","))
 }
