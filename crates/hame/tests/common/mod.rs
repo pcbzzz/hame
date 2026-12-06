@@ -67,7 +67,11 @@ impl Home {
             // Commands snapshot the user's shell: never the real profile, and the same
             // shell everywhere.
             .env("HOME", self.user())
+            // The home folder on Windows, where `HOME` isn't read.
+            .env("USERPROFILE", self.user())
             .env("SHELL", "/bin/bash")
+            // A supervisor left idle exits soon, so the home can be removed.
+            .env("HAME_SUPERVISOR_IDLE_SECS", "1")
             // Tests must never touch the real keychain.
             .env("HAME_SECRET_STORE", "file")
             .env_remove("RUST_LOG");
@@ -113,6 +117,15 @@ impl Home {
 impl Drop for Home {
     fn drop(&mut self) {
         let _ = self.run(&["daemon", "stop"]);
+        // Windows can't remove a folder while a process has a file in it open, and the
+        // supervisor lingers until it has been idle a second.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::fs::remove_dir_all(self.path()).is_err()
+            && self.path().exists()
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 }
 
@@ -258,11 +271,22 @@ impl ScriptedApi {
             let mut responses = responses.into_iter();
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
-                let mut request = [0u8; 4];
-                let _ = stream.read_exact(&mut request);
-                let body = match &request {
-                    b"GET " => r#"{"data":[],"has_more":false}"#.to_string(),
-                    _ => responses.next().unwrap_or_else(|| TEXT_REPLY.to_string()),
+                // The whole request is read: closing a socket with unread input resets the
+                // connection on Windows, and the client loses the reply.
+                let mut request = Vec::new();
+                let mut byte = [0u8; 1];
+                while !request.ends_with(b"\r\n\r\n") && stream.read_exact(&mut byte).is_ok() {
+                    request.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&request).to_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .map_or(0, |n| n.trim().parse().unwrap());
+                let _ = stream.read_exact(&mut vec![0u8; length]);
+                let body = match request.starts_with(b"GET ") {
+                    true => r#"{"data":[],"has_more":false}"#.to_string(),
+                    false => responses.next().unwrap_or_else(|| TEXT_REPLY.to_string()),
                 };
                 let reply = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",

@@ -192,15 +192,13 @@ const LAST_JOB_PID: &str = if cfg!(windows) {
     "$!"
 };
 
-/// A folder as the shell prints it: Git Bash shows `C:\\x` as `/c/x`.
-fn shell_dir(path: &Path) -> String {
-    let text = path.display().to_string();
-    if !cfg!(windows) {
-        return text;
-    }
-    let (drive, rest) = text.split_once(':').expect("a Windows path has a drive");
+/// Prints the current folder: Git Bash's `pwd` shows its own mounts (`/tmp` for the temp
+/// folder), and `pwd -W` the Windows path.
+const PWD: &str = if cfg!(windows) { "pwd -W" } else { "pwd" };
 
-    format!("/{}{}", drive.to_lowercase(), rest.replace('\\', "/"))
+/// A folder as `PWD` prints it.
+fn shell_dir(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
 }
 
 fn alive(pid: &str) -> bool {
@@ -274,10 +272,10 @@ async fn commands_get_the_users_shell_setup_and_their_folder_carries_over() {
         vec![
             bash(
                 "a",
-                r#"{"command":"cd src && pwd && echo $FROM_PROFILE && greet"}"#,
+                &format!(r#"{{"command":"cd src && {PWD} && echo $FROM_PROFILE && greet"}}"#),
             ),
-            bash("b", r#"{"command":"pwd; exit 3"}"#),
-            bash("c", r#"{"command":"pwd"}"#),
+            bash("b", &format!(r#"{{"command":"{PWD}; exit 3"}}"#)),
+            bash("c", &format!(r#"{{"command":"{PWD}"}}"#)),
         ],
     )
     .await;
@@ -415,7 +413,12 @@ async fn a_restart_during_a_command_waits_on_it_without_running_it_again() {
     let runs = chat.project().join("runs.txt");
     let (wait, mut restart) = (runs.clone(), home.cmd(&["daemon", "restart"]));
     let restarter = tokio::spawn(async move {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         while !wait.exists() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the command never ran"
+            );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let restarted = tokio::task::spawn_blocking(move || restart.status().unwrap());
