@@ -69,7 +69,7 @@ impl<'h> Chat<'h> {
     async fn turn(&mut self) -> Vec<SessionEvent> {
         let mut events = Vec::new();
         loop {
-            let item = tokio::time::timeout(Duration::from_secs(20), self.sub.next())
+            let item = tokio::time::timeout(STALL, self.sub.next())
                 .await
                 .expect("the turn stalled");
             let record = match item {
@@ -166,9 +166,10 @@ fn result(events: &[SessionEvent], id: &str) -> (String, bool) {
         .unwrap_or_else(|| panic!("no result for {id} in {events:?}"))
 }
 
-/// The output file's lines, once it has at least `count`.
+/// The output file's lines, once it has at least `count`. A command's output can take as
+/// long to start as a turn's next event.
 async fn lines(file: &Path, count: usize) -> Vec<String> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + STALL;
     loop {
         let text = std::fs::read_to_string(file).unwrap_or_default();
         let lines: Vec<String> = text.lines().map(str::to_string).collect();
@@ -182,6 +183,10 @@ async fn lines(file: &Path, count: usize) -> Vec<String> {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+/// How long a turn may go without an event before a test gives up on it. Under a full
+/// parallel run, reaching a command's first output took over 10 s once.
+const STALL: Duration = Duration::from_secs(20);
 
 /// The pid of the last background job, as the OS knows it: Git Bash numbers its own.
 const LAST_JOB_PID: &str = if cfg!(windows) {
