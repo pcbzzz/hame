@@ -16,6 +16,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(2);
 
 /// A connection to the daemon that reconnects on the next use once it's lost, e.g. across
 /// a daemon restart. A call that was in flight when it was lost fails and isn't repeated.
+/// Only the first connection may start the daemon: one stopped on purpose stays stopped.
 #[derive(Debug)]
 pub struct Connection {
     options: ConnectOptions,
@@ -36,7 +37,11 @@ impl Connection {
     pub async fn client(&self) -> Result<Arc<Client>, ClientError> {
         let mut client = self.client.lock().await;
         if client.is_closed() {
-            *client = Arc::new(Client::connect(self.options.clone()).await?);
+            let options = ConnectOptions {
+                auto_start: None,
+                ..self.options.clone()
+            };
+            *client = Arc::new(Client::connect(options).await?);
         }
 
         Ok(Arc::clone(&client))

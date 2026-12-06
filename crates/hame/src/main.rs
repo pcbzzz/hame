@@ -1,7 +1,8 @@
-//! The `hame` command: subcommands are the CLI, and `hame daemon` runs the daemon
-//! itself.
+//! The `hame` command: no arguments opens the TUI, subcommands are the CLI, and
+//! `hame daemon` runs the daemon itself.
 
 mod provider;
+mod tui;
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -86,12 +87,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     });
 
     match cli.command {
-        None => {
-            use clap::CommandFactory;
-            Cli::command().print_help()?;
-            println!();
-            Ok(ExitCode::SUCCESS)
-        }
+        None => tui::run(connect_options(paths, "tui")?).await,
         Some(Command::Daemon { action: None }) => run_daemon(paths).await,
         Some(Command::Daemon {
             action: Some(DaemonAction::Stop),
@@ -107,9 +103,14 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
 
 /// Connects to the daemon, starting it if needed.
 async fn connect(paths: Paths) -> anyhow::Result<Client> {
+    Ok(Client::connect(connect_options(paths, "cli")?).await?)
+}
+
+/// Connecting as `kind`, starting the daemon if needed.
+fn connect_options(paths: Paths, kind: &str) -> anyhow::Result<ConnectOptions> {
     let exe = std::env::current_exe().context("finding the hame executable")?;
-    let options = ConnectOptions::new(paths, "cli").auto_start(AutoStart::new(exe));
-    Ok(Client::connect(options).await?)
+
+    Ok(ConnectOptions::new(paths, kind).auto_start(AutoStart::new(exe)))
 }
 
 async fn run_daemon(paths: Paths) -> anyhow::Result<ExitCode> {

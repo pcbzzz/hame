@@ -1,6 +1,6 @@
 [package]
 name = "hame"
-description = "The hame command: CLI, and entry point for the daemon"
+description = "The hame command: the TUI, the CLI, and entry point for the daemon"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -24,6 +24,10 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 zeroize.workspace = true
+crossterm.workspace = true
+futures-util.workspace = true
+ratatui.workspace = true
+unicode-width.workspace = true
 
 [dev-dependencies]
 dunce.workspace = true

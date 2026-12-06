@@ -124,7 +124,6 @@ Idle, running, waiting for approval and error are stored as events, so a client 
 ## Open
 
 - Whether queued items can optionally be delivered all at once instead of one per turn.
-- Key bindings in the TUI for steer, queue and send now.
 - Retrying a failed turn from the same point without sending a new message.
 
 ## Sources

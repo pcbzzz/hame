@@ -15,7 +15,7 @@ Grouped by area. When one is settled, record it in [decisions.md](decisions.md) 
 - **Auto-mode reviewer:** default model per provider and exactly what context it sees. See [tools.md](architecture/tools.md).
 - **Tool details:** rule pattern syntax, shell parser for splitting commands, default timeouts and truncation limits.
 - **Session migration** between nodes: wanted? (The address design allows it.)
-- **Agent loop:** queue delivery (one per turn or all at once), TUI key bindings, and the wording of "continue" after a cut-off. See [agent-loop.md](architecture/agent-loop.md).
+- **Agent loop:** queue delivery (one per turn or all at once) and the wording of "continue" after a cut-off. See [agent-loop.md](architecture/agent-loop.md).
 - **MCP:** daemon-wide servers, per-session servers, or both? Not discussed yet.
 - **Event log details:** whether to write crash checkpoints and how often, the phase 1 event type list, and whether long sessions need snapshots. See [event-log.md](architecture/event-log.md).
 
