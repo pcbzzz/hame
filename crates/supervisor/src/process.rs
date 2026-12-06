@@ -157,7 +157,7 @@ impl Registry {
 
         dir.create_private_dir()
             .map_err(ProcessError::io(format!("creating {}", dir.display())))?;
-        let output = open_private_append(Path::new(&spec.output)).map_err(|source| {
+        let output = open_output(Path::new(&spec.output)).map_err(|source| {
             let _ = std::fs::remove_dir_all(&dir);
             ProcessError::Io {
                 context: format!("creating {}", spec.output),
@@ -323,14 +323,21 @@ fn exited(status: std::process::ExitStatus) -> ProcessState {
     }
 }
 
-fn open_private_append(path: &Path) -> std::io::Result<std::fs::File> {
+/// A command's output file, private to the user. Stdout and stderr share the handle, so
+/// they share its position and keep their order.
+fn open_output(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
+    options.create(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.append(true).mode(0o600);
     }
+    // Git Bash's programs can't write through an append-only handle (their writes fail
+    // and the output is lost), so Windows gets a plain write handle. The file is new for
+    // each command, so writing starts at its end anyway.
+    #[cfg(windows)]
+    options.write(true);
 
     options.open(path)
 }
