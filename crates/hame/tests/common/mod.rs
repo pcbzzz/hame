@@ -149,6 +149,29 @@ pub async fn next<T: DeserializeOwned>(sub: &mut Subscription<T>) -> T {
         .expect("stream failed")
 }
 
+/// Reads a whole HTTP request, head and body. Closing a socket with unread input resets
+/// the connection on Windows, and the client loses the reply.
+fn read_request(stream: &mut std::net::TcpStream) -> Vec<u8> {
+    use std::io::Read;
+
+    let mut request = Vec::new();
+    let mut byte = [0u8; 1];
+    while !request.ends_with(b"\r\n\r\n") && stream.read_exact(&mut byte).is_ok() {
+        request.push(byte[0]);
+    }
+    let length = String::from_utf8_lossy(&request)
+        .to_lowercase()
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:").map(str::to_string))
+        .map_or(0, |n| n.trim().parse().unwrap());
+    let mut body = vec![0u8; length];
+    if stream.read_exact(&mut body).is_ok() {
+        request.extend(body);
+    }
+
+    request
+}
+
 /// A tiny HTTP server that answers every request with one canned response and records
 /// each request's first line and headers.
 pub struct FakeHttp {
@@ -159,7 +182,7 @@ pub struct FakeHttp {
 impl FakeHttp {
     pub fn start(status: u16, body: impl Into<String>) -> Self {
         let body: String = body.into();
-        use std::io::{Read, Write};
+        use std::io::Write;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -167,11 +190,10 @@ impl FakeHttp {
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
-                let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).unwrap_or(0);
+                let request = read_request(&mut stream);
                 log.lock()
                     .unwrap()
-                    .push(String::from_utf8_lossy(&buf[..n]).to_string());
+                    .push(String::from_utf8_lossy(&request).to_string());
                 let reply = format!(
                     "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
@@ -264,26 +286,13 @@ pub struct ScriptedApi {
 
 impl ScriptedApi {
     pub fn start(responses: Vec<String>) -> Self {
-        use std::io::Read;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {
             let mut responses = responses.into_iter();
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
-                // The whole request is read: closing a socket with unread input resets the
-                // connection on Windows, and the client loses the reply.
-                let mut request = Vec::new();
-                let mut byte = [0u8; 1];
-                while !request.ends_with(b"\r\n\r\n") && stream.read_exact(&mut byte).is_ok() {
-                    request.push(byte[0]);
-                }
-                let head = String::from_utf8_lossy(&request).to_lowercase();
-                let length = head
-                    .lines()
-                    .find_map(|line| line.strip_prefix("content-length:"))
-                    .map_or(0, |n| n.trim().parse().unwrap());
-                let _ = stream.read_exact(&mut vec![0u8; length]);
+                let request = read_request(&mut stream);
                 let body = match request.starts_with(b"GET ") {
                     true => r#"{"data":[],"has_more":false}"#.to_string(),
                     false => responses.next().unwrap_or_else(|| TEXT_REPLY.to_string()),
