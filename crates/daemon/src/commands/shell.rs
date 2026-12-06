@@ -14,6 +14,8 @@ use hame_platform::paths::Paths;
 use hame_platform::process::{ProcessGroup, Signal};
 use hame_proto::control::session::SessionId;
 use hame_shell::{SearchPath, Shell};
+
+use super::powershell::{PowerShell, PowerShellExe};
 use tokio::sync::OnceCell;
 use tracing::{info, warn};
 
@@ -189,28 +191,34 @@ struct Scripts {
 }
 
 impl Scripts {
-    /// Writes the scripts into `dir`, each named after its contents, so a running command
-    /// never has its script replaced under it.
     fn write(login: &LoginShell, dir: &Path) -> std::io::Result<Self> {
-        use std::hash::{Hash, Hasher};
-
-        dir.create_private_dir()?;
-        let write = |name: &str, text: String| -> std::io::Result<PathBuf> {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            text.hash(&mut hasher);
-            let file = dir.join(format!("{name}-{:016x}.sh", hasher.finish()));
-            if !file.exists() {
-                file.write_private_atomic(text.as_bytes())?;
-            }
-            Ok(file)
-        };
-
         Ok(Self {
-            capture: write("capture", login.capture_script())?,
-            check: write("check", login.check_script())?,
-            wrapper: write("wrapper", login.wrapper_script())?,
+            capture: write_script(dir, "capture", "sh", &login.capture_script())?,
+            check: write_script(dir, "check", "sh", &login.check_script())?,
+            wrapper: write_script(dir, "wrapper", "sh", &login.wrapper_script())?,
         })
     }
+}
+
+/// Writes a script into `dir`, named after its contents, so a running command never has
+/// its script replaced under it.
+pub(crate) fn write_script(
+    dir: &Path,
+    name: &str,
+    extension: &str,
+    text: &str,
+) -> std::io::Result<PathBuf> {
+    use std::hash::{Hash, Hasher};
+
+    dir.create_private_dir()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    let file = dir.join(format!("{name}-{:016x}.{extension}", hasher.finish()));
+    if !file.exists() {
+        file.write_private_atomic(text.as_bytes())?;
+    }
+
+    Ok(file)
 }
 
 /// A shell's process for a snapshot: no window on Windows, and its own process group (a
@@ -328,6 +336,7 @@ pub(crate) struct SessionShell {
 #[derive(Debug)]
 pub(crate) struct Shells {
     login: Option<(LoginShell, Scripts)>,
+    powershell: Option<PowerShell>,
     paths: Paths,
     home: PathBuf,
     /// The daemon's own `PATH`, for sessions without a snapshot.
@@ -336,23 +345,29 @@ pub(crate) struct Shells {
 }
 
 impl Shells {
-    /// Writes the login shell's scripts to the state folder.
+    /// Writes the shells' scripts to the state folder.
     pub(crate) fn new(
         login: Option<LoginShell>,
+        powershell: Option<PowerShellExe>,
         paths: Paths,
         home: PathBuf,
         fallback: SearchPath,
     ) -> std::io::Result<Self> {
+        let dir = paths.state.join("scripts");
         let login = match login {
             Some(login) => {
-                let scripts = Scripts::write(&login, &paths.state.join("scripts"))?;
+                let scripts = Scripts::write(&login, &dir)?;
                 Some((login, scripts))
             }
             None => None,
         };
+        let powershell = powershell
+            .map(|exe| PowerShell::new(exe, &dir))
+            .transpose()?;
 
         Ok(Self {
             login,
+            powershell,
             paths,
             home,
             fallback,
@@ -369,6 +384,11 @@ impl Shells {
             .expect("commands run only where a login shell was found");
 
         (login, scripts)
+    }
+
+    /// PowerShell, where it's installed (Windows).
+    pub(crate) fn powershell(&self) -> Option<&PowerShell> {
+        self.powershell.as_ref()
     }
 
     /// The kind of shell commands are parsed as, if there is one.
@@ -462,7 +482,7 @@ impl Shells {
 }
 
 /// A path as the shell takes it: on Windows the `C:/...` form Git Bash itself prints.
-fn for_shell(path: &Path) -> String {
+pub(crate) fn for_shell(path: &Path) -> String {
     let text = path.display().to_string();
     if cfg!(windows) {
         text.replace('\\', "/")

@@ -78,7 +78,7 @@ pub(crate) fn protected(path: &Path) -> bool {
 /// `path` made absolute against `cwd` (`~` against `home`), with `.` and `..` removed
 /// lexically. Symlinks aren't followed; tools that touch files canonicalize first.
 pub(crate) fn resolve(path: &str, cwd: &Path, home: &Path) -> PathBuf {
-    let joined = if let Some(rest) = path.strip_prefix("~/") {
+    let joined = if let Some(rest) = path.strip_prefix("~/").or(path.strip_prefix("~\\")) {
         home.join(rest)
     } else if path == "~" {
         home.to_path_buf()
@@ -86,6 +86,12 @@ pub(crate) fn resolve(path: &str, cwd: &Path, home: &Path) -> PathBuf {
         cwd.join(path)
     };
     normalize(&joined)
+}
+
+/// Whether `path` starts with a Windows drive (`C:`).
+pub(crate) fn has_drive(path: &str) -> bool {
+    let mut chars = path.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.next() == Some(':')
 }
 
 pub fn normalize(path: &Path) -> PathBuf {

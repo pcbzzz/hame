@@ -143,6 +143,12 @@ impl Gate for ConfiguredGate {
                 Access::Command(_) => Some(self.shells.session(session).await),
                 _ => None,
             };
+            let parsed = match (access, self.shells.powershell()) {
+                (Access::PowerShell(command), Some(powershell)) => {
+                    Some(powershell.parse(command).await)
+                }
+                _ => None,
+            };
             let ctx = Context {
                 mode: settings.mode.value,
                 cwd: &cwd,
@@ -156,7 +162,7 @@ impl Gate for ConfiguredGate {
                 forbidden: &forbidden,
                 session_dirs: &session_dirs,
             };
-            access.decide(tool, &ctx)
+            access.decide(tool, &ctx, parsed.as_ref())
         })
     }
 
@@ -244,6 +250,7 @@ mod tests {
                         path: "/bin/zsh".into(),
                         kind: hame_shell::Shell::Zsh,
                     }),
+                    None,
                     paths.clone(),
                     root.join("user"),
                     hame_shell::SearchPath::new("/usr/bin:/bin"),

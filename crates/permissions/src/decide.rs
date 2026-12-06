@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use hame_proto::control::config::PermissionMode;
 
+use hame_shell::powershell::Parsed;
 use hame_shell::{Command, SearchPath, Shell};
 
 use crate::commands::Vouched;
@@ -19,6 +20,8 @@ const MAX_SUGGESTIONS: usize = 5;
 #[derive(Debug, Clone, Copy)]
 pub enum Request<'a> {
     Command(&'a str),
+    /// A PowerShell command, as PowerShell's parser read it.
+    PowerShell(&'a Parsed),
     /// Read a file (absolute, normalized).
     Read(&'a Path),
     /// Create, change or delete a file (absolute, normalized).
@@ -89,6 +92,7 @@ impl Context<'_> {
             Request::Read(path) => self.read(path),
             Request::Write(path) => self.write(path),
             Request::Command(command) => self.run(command),
+            Request::PowerShell(parsed) => self.run_powershell(parsed),
             Request::Tool {
                 name,
                 needs_approval,
@@ -97,7 +101,7 @@ impl Context<'_> {
         }
     }
 
-    fn read(&self, path: &Path) -> Decision {
+    pub(crate) fn read(&self, path: &Path) -> Decision {
         let rules = self.rules;
         if self.forbidden(path) {
             return Decision::deny(format!(
@@ -136,7 +140,7 @@ impl Context<'_> {
         )
     }
 
-    fn write(&self, path: &Path) -> Decision {
+    pub(crate) fn write(&self, path: &Path) -> Decision {
         let rules = self.rules;
         if self.forbidden(path) {
             return Decision::deny(format!(
@@ -377,11 +381,11 @@ impl Context<'_> {
 
     /// Read-only commands still ask when an argument is a path leading out of the project
     /// (absolute, `~` or `..`), and `cd` asks when it leaves it.
-    fn reads_stay_inside(&self, command: &Vouched) -> bool {
+    pub(crate) fn reads_stay_inside(&self, command: &Vouched) -> bool {
         let words = command.words();
         let paths_inside = words[1..].iter().all(|arg| {
             let looks_like_path =
-                arg.starts_with('/') || arg.starts_with('~') || arg.contains("..");
+                arg.starts_with(['/', '\\', '~']) || arg.contains("..") || paths::has_drive(arg);
             if !looks_like_path {
                 return true;
             }
@@ -426,13 +430,17 @@ impl Context<'_> {
     }
 
     /// Whether `check` passes judged from every folder in `cwds`; never when none is known.
-    fn in_every(&self, cwds: &Option<Vec<PathBuf>>, check: impl Fn(&Context) -> bool) -> bool {
+    pub(crate) fn in_every(
+        &self,
+        cwds: &Option<Vec<PathBuf>>,
+        check: impl Fn(&Context) -> bool,
+    ) -> bool {
         cwds.as_ref()
             .is_some_and(|dirs| dirs.iter().all(|dir| check(&self.moved_to(dir))))
     }
 
     /// This context with commands run from `dir`.
-    fn moved_to<'b>(&'b self, dir: &'b Path) -> Context<'b> {
+    pub(crate) fn moved_to<'b>(&'b self, dir: &'b Path) -> Context<'b> {
         Context {
             cwd: dir,
             ..self.clone()
@@ -492,19 +500,19 @@ impl Context<'_> {
     }
 
     /// `path` made absolute against the working directory (`~` against home).
-    fn resolve(&self, path: &str) -> PathBuf {
+    pub(crate) fn resolve(&self, path: &str) -> PathBuf {
         paths::resolve(path, self.cwd, self.home)
     }
 
-    fn in_project(&self, path: &Path) -> bool {
+    pub(crate) fn in_project(&self, path: &Path) -> bool {
         self.roots.iter().any(|root| path.starts_with(root))
     }
 
-    fn in_session(&self, path: &Path) -> bool {
+    pub(crate) fn in_session(&self, path: &Path) -> bool {
         self.session_dirs.iter().any(|dir| path.starts_with(dir))
     }
 
-    fn forbidden(&self, path: &Path) -> bool {
+    pub(crate) fn forbidden(&self, path: &Path) -> bool {
         self.forbidden.iter().any(|dir| path.starts_with(dir)) && !self.in_session(path)
     }
 }

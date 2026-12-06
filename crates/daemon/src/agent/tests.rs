@@ -404,7 +404,7 @@ impl Gate for FixedGate {
                 forbidden: &[],
                 session_dirs: &[],
             };
-            access.decide(tool, &ctx)
+            access.decide(tool, &ctx, None)
         })
     }
 

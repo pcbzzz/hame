@@ -14,6 +14,7 @@
 
 mod command;
 mod options;
+pub mod powershell;
 mod script;
 mod search_path;
 

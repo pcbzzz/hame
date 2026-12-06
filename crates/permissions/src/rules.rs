@@ -73,7 +73,11 @@ impl Rule {
         let spec = match spec {
             None | Some("*" | "") => None,
             Some(spec) => Some(match tool {
-                "Bash" => Spec::command(spec).map_err(|e| pattern_error(e.to_string()))?,
+                "Bash" => Spec::command(spec, false).map_err(|e| pattern_error(e.to_string()))?,
+                // PowerShell compares names without regard to case.
+                "PowerShell" => {
+                    Spec::command(spec, true).map_err(|e| pattern_error(e.to_string()))?
+                }
                 "Read" | "Edit" | "Write" => {
                     Spec::path(spec, anchors).map_err(|e| pattern_error(e.to_string()))?
                 }
@@ -88,14 +92,22 @@ impl Rule {
         })
     }
 
-    /// Whether this rule covers a command (its words joined by spaces).
+    /// Whether this rule covers a Bash command (its words joined by spaces).
     pub fn matches_command(&self, command: &str) -> bool {
-        self.tool == "Bash"
-            && match &self.spec {
-                None => true,
-                Some(Spec::Command(re)) => re.is_match(command),
-                Some(Spec::Path(_) | Spec::Other) => false,
-            }
+        self.tool == "Bash" && self.matches_spec(command)
+    }
+
+    /// Whether this rule covers a PowerShell command (its words joined by spaces).
+    pub fn matches_powershell(&self, command: &str) -> bool {
+        self.tool == "PowerShell" && self.matches_spec(command)
+    }
+
+    fn matches_spec(&self, command: &str) -> bool {
+        match &self.spec {
+            None => true,
+            Some(Spec::Command(re)) => re.is_match(command),
+            Some(Spec::Path(_) | Spec::Other) => false,
+        }
     }
 
     /// Whether this rule covers reading `path` (absolute, normalized).
@@ -156,7 +168,7 @@ impl Rule {
 impl Spec {
     /// `*` matches any text; without one the rule is exact. A trailing ` *` (or legacy
     /// `:*`) also matches the bare command: `ls *` matches `ls` and `ls -la`, not `lsof`.
-    fn command(spec: &str) -> Result<Spec, regex::Error> {
+    fn command(spec: &str, any_case: bool) -> Result<Spec, regex::Error> {
         let spec = match spec.strip_suffix(":*") {
             Some(base) => format!("{base} *"),
             None => spec.to_string(),
@@ -172,7 +184,8 @@ impl Spec {
             None => to_regex(&spec),
         };
 
-        Regex::new(&format!("(?s)^{body}$")).map(Spec::Command)
+        let flags = if any_case { "si" } else { "s" };
+        Regex::new(&format!("(?{flags})^{body}$")).map(Spec::Command)
     }
 
     /// A gitignore pattern anchored by its prefix: `//abs` at the filesystem root, `~/x` at

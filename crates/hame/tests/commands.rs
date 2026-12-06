@@ -1,5 +1,5 @@
-//! The Bash tool end to end: a real daemon and supervisor, with the model replaced by a
-//! local server scripting its tool calls (docs/architecture/tools.md#bash).
+//! The Bash and PowerShell tools end to end: a real daemon and supervisor, with the model
+//! replaced by a local server scripting its tool calls (docs/architecture/tools.md#bash).
 
 mod common;
 
@@ -34,12 +34,10 @@ impl<'h> Chat<'h> {
         if cfg!(windows)
             && let Ok(bash) = std::env::var("HAME_TEST_GIT_BASH")
         {
+            let config = home.paths().config.join("config.toml");
+            let before = std::fs::read_to_string(&config).unwrap_or_default();
             std::fs::create_dir_all(&home.paths().config).unwrap();
-            std::fs::write(
-                home.paths().config.join("config.toml"),
-                format!("[shell]\ngit_bash = '{bash}'\n"),
-            )
-            .unwrap();
+            std::fs::write(&config, format!("{before}[shell]\ngit_bash = '{bash}'\n")).unwrap();
         }
         home.status();
         add_provider(home, &api.base_url);
@@ -536,4 +534,100 @@ async fn a_broken_profile_still_lets_commands_run_and_says_why_once() {
     assert!(first.starts_with("one\n"), "{first}");
     assert!(first.contains("shell setup couldn't be loaded"), "{first}");
     assert_eq!(result(&events, "b"), ("two".into(), false));
+}
+
+/// The PowerShell tool, on Windows.
+#[cfg(windows)]
+mod powershell {
+    use super::*;
+
+    fn powershell(id: &str, command: &str) -> String {
+        let input = serde_json::json!({ "command": command }).to_string();
+        tool_call(id, "PowerShell", &input)
+    }
+
+    #[tokio::test]
+    async fn powershell_commands_run_and_their_folder_carries_over() {
+        let home = Home::new();
+        let mut chat = Chat::start(
+            &home,
+            vec![
+                powershell(
+                    "a",
+                    "Set-Location src; (Get-Location).Path; $env:HAME_COMMAND",
+                ),
+                powershell("b", "(Get-Location).Path; exit 3"),
+                powershell("c", "(Get-Location).Path; Get-Item missing"),
+            ],
+        )
+        .await;
+        let project = chat.project();
+        std::fs::create_dir(project.join("src")).unwrap();
+
+        chat.send("go").await;
+        let events = chat.turn().await;
+
+        let src = project.join("src").display().to_string();
+        // The wrapper's own variables are gone before the command runs.
+        assert_eq!(result(&events, "a"), (src.clone(), false));
+        assert_eq!(result(&events, "b"), (format!("Exit code 3\n{src}"), true));
+        // A failed cmdlet fails the call, and the next command starts back in the working
+        // directory.
+        let (text, is_error) = result(&events, "c");
+        assert!(
+            is_error && text.starts_with(&format!("Exit code 1\n{}", project.display())),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_deny_rule_blocks_a_powershell_command_under_any_alias() {
+        let home = Home::new();
+        std::fs::create_dir_all(&home.paths().config).unwrap();
+        std::fs::write(
+            home.paths().config.join("config.toml"),
+            "[permissions]\ndeny = [\"PowerShell(Remove-Item *)\"]\n",
+        )
+        .unwrap();
+        let mut chat = Chat::start(&home, vec![powershell("d", "del -r kept")]).await;
+        let kept = chat.project().join("kept");
+        std::fs::create_dir(&kept).unwrap();
+
+        chat.send("go").await;
+        let events = chat.turn().await;
+
+        let (text, is_error) = result(&events, "d");
+        assert!(is_error && text.starts_with("Permission denied"), "{text}");
+        assert!(kept.exists());
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_stops_everything_a_powershell_command_started() {
+        let home = Home::new();
+        let mut chat = Chat::start(
+            &home,
+            vec![powershell(
+                "i",
+                "$p = Start-Process -PassThru -WindowStyle Hidden ping '-n 30 127.0.0.1'; $p.Id; $p.WaitForExit()",
+            )],
+        )
+        .await;
+        let (output, paths, session) = (chat.output("i"), home.paths(), chat.session);
+        let interrupter = tokio::spawn(async move {
+            let child = lines(&output, 1).await.remove(0);
+            let client = Client::connect(ConnectOptions::new(paths, "test"))
+                .await
+                .unwrap();
+            client.call(SessionInterrupt { session }).await.unwrap();
+            child
+        });
+
+        chat.send("go").await;
+        let events = chat.turn().await;
+        let child = interrupter.await.unwrap();
+
+        let (text, is_error) = result(&events, "i");
+        assert!(is_error && text.contains("interrupted"), "{text}");
+        gone(&child).await;
+    }
 }

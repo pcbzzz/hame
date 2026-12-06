@@ -6,6 +6,7 @@
 mod commands;
 mod decide;
 pub mod paths;
+mod powershell;
 mod rules;
 
 pub use decide::{Context, Decision, Request};

@@ -7,6 +7,7 @@
 //! so a restarted daemon finds a running command again and a background exit reaches its
 //! session as a notice even if it happened while no daemon ran.
 
+pub(crate) mod powershell;
 pub(crate) mod shell;
 #[cfg(test)]
 mod tests;
@@ -40,12 +41,20 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 /// in the output file.
 pub(crate) const OUTPUT_LIMIT: usize = 30_000;
 
+/// Which shell a command runs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunShell {
+    Bash,
+    PowerShell,
+}
+
 /// What a session asks to run.
 #[derive(Debug, Clone)]
 pub(crate) struct Run {
     pub session: SessionId,
     /// The tool call's id.
     pub id: String,
+    pub shell: RunShell,
     pub command: String,
     pub background: bool,
     pub timeout: Duration,
@@ -196,8 +205,14 @@ impl CommandService {
         pause: watch::Receiver<bool>,
     ) -> Result<Outcome, String> {
         let client = self.client().await?;
-        let shell = self.shells.session(run.session).await;
-        let problem = shell.problem.lock().expect("shell poisoned").take();
+        // Only Bash has a snapshot of the user's shell.
+        let shell = match run.shell {
+            RunShell::Bash => Some(self.shells.session(run.session).await),
+            RunShell::PowerShell => None,
+        };
+        let problem = shell
+            .as_ref()
+            .and_then(|shell| shell.problem.lock().expect("shell poisoned").take());
         let file = self.output_file(run.session, &run.id);
         let id = run.id.clone();
         let known = self
@@ -235,7 +250,7 @@ impl CommandService {
                 // guard always finds the command it has to stop.
                 let start = tokio::spawn({
                     let (service, run, file) = (Arc::clone(self), run.clone(), file.clone());
-                    async move { service.spawn(&client, &run, &shell, &file).await }
+                    async move { service.spawn(&client, &run, shell.as_deref(), &file).await }
                 });
                 let started = guard.starting.insert(start).await;
                 guard.starting = None;
@@ -319,12 +334,13 @@ impl CommandService {
             .join(format!("{id}.output"))
     }
 
-    /// Records the command, then has the supervisor start it in the session's folder.
+    /// Records the command, then has the supervisor start it in the session's folder:
+    /// in `shell`, the session's Bash, or in PowerShell when there's none.
     async fn spawn(
         &self,
         client: &SupervisorClient,
         run: &Run,
-        shell: &shell::SessionShell,
+        shell: Option<&shell::SessionShell>,
         file: &Path,
     ) -> Result<ProcessInfo, String> {
         let session = run.session;
@@ -345,12 +361,17 @@ impl CommandService {
             true => info.current_dir,
             false => info.working_dir,
         };
-        let (argv, env) = self.shells.command(
-            shell,
-            Path::new(&dir),
-            &run.command,
-            &self.cwd_file(session, &run.id),
-        );
+        let cwd_file = self.cwd_file(session, &run.id);
+        let (argv, env) = match shell {
+            Some(shell) => self
+                .shells
+                .command(shell, Path::new(&dir), &run.command, &cwd_file),
+            None => self
+                .shells
+                .powershell()
+                .expect("PowerShell commands run only where it's installed")
+                .command(Path::new(&dir), &run.command, &cwd_file),
+        };
         let command = Command {
             id: run.id.clone(),
             session,

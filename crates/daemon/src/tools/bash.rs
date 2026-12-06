@@ -1,5 +1,6 @@
 //! Bash: runs a shell command under the supervisor, in the session's current folder, with
-//! the session's snapshot of the user's shell (docs/architecture/tools.md#bash).
+//! the session's snapshot of the user's shell (docs/architecture/tools.md#bash). Its
+//! running and results are shared with PowerShell.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Access, INTERRUPTED_TOOL, Tool, ToolContext, ToolOutput, def, parse};
-use crate::commands::{CommandService, Outcome, Output, Run};
+use crate::commands::{CommandService, Outcome, Output, Run, RunShell};
 
 /// How long a foreground command runs before it moves to the background.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(2 * 60);
@@ -62,28 +63,7 @@ impl Tool for Bash {
     }
 
     fn run(&self, input: Value, ctx: ToolContext) -> BoxFuture<'_, ToolOutput> {
-        Box::pin(async move {
-            let input: Input = match parse(input) {
-                Ok(input) => input,
-                Err(output) => return output,
-            };
-            let timeout = input
-                .timeout
-                .map_or(DEFAULT_TIMEOUT, Duration::from_millis)
-                .min(MAX_TIMEOUT);
-            let run = Run {
-                session: ctx.session,
-                id: ctx.call.clone(),
-                command: input.command,
-                background: input.run_in_background,
-                timeout,
-            };
-
-            match self.commands.run(run, ctx.pause).await {
-                Ok(outcome) => result(&ctx.call, outcome),
-                Err(message) => ToolOutput::error(format!("The command couldn't run: {message}")),
-            }
-        })
+        Box::pin(run(&self.commands, RunShell::Bash, input, ctx))
     }
 
     fn outlives_restart(&self) -> bool {
@@ -95,16 +75,51 @@ impl Tool for Bash {
     }
 
     fn interrupted(&self, ctx: &ToolContext) -> ToolOutput {
-        let file = self.commands.output_file(ctx.session, &ctx.call);
-        let output = Output::read(&file);
-        let mut text = INTERRUPTED_TOOL.to_string();
-        if !output.text.is_empty() {
-            text.push_str("\nOutput so far:\n");
-            text.push_str(&shown(&output, &file));
-        }
-
-        ToolOutput::error(text)
+        interrupted(&self.commands, ctx)
     }
+}
+
+/// Runs a command tool's call in `shell`.
+pub(super) async fn run(
+    commands: &Arc<CommandService>,
+    shell: RunShell,
+    input: Value,
+    ctx: ToolContext,
+) -> ToolOutput {
+    let input: Input = match parse(input) {
+        Ok(input) => input,
+        Err(output) => return output,
+    };
+    let timeout = input
+        .timeout
+        .map_or(DEFAULT_TIMEOUT, Duration::from_millis)
+        .min(MAX_TIMEOUT);
+    let run = Run {
+        session: ctx.session,
+        id: ctx.call.clone(),
+        shell,
+        command: input.command,
+        background: input.run_in_background,
+        timeout,
+    };
+
+    match commands.run(run, ctx.pause).await {
+        Ok(outcome) => result(&ctx.call, outcome),
+        Err(message) => ToolOutput::error(format!("The command couldn't run: {message}")),
+    }
+}
+
+/// A command tool's result for a call an interrupt stopped: the output so far.
+pub(super) fn interrupted(commands: &CommandService, ctx: &ToolContext) -> ToolOutput {
+    let file = commands.output_file(ctx.session, &ctx.call);
+    let output = Output::read(&file);
+    let mut text = INTERRUPTED_TOOL.to_string();
+    if !output.text.is_empty() {
+        text.push_str("\nOutput so far:\n");
+        text.push_str(&shown(&output, &file));
+    }
+
+    ToolOutput::error(text)
 }
 
 /// The call's result for how its command ended.

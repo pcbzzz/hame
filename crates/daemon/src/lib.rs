@@ -26,6 +26,7 @@ use interprocess::local_socket::tokio::prelude::*;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
+pub use commands::powershell::{Edition, PowerShellExe};
 pub use commands::shell::LoginShell;
 pub use secrets::SecretStoreKind;
 
@@ -37,6 +38,8 @@ pub struct Options {
     pub home: PathBuf,
     /// The shell commands run in; without one there's no Bash tool.
     pub shell: Option<LoginShell>,
+    /// PowerShell, on Windows; without it there's no PowerShell tool.
+    pub powershell: Option<PowerShellExe>,
     /// Where commands find programs when a session has no snapshot of the user's shell:
     /// the daemon's `PATH`, from whoever started it. A Windows `PATH` isn't a shell's (`;`,
     /// drive letters), so it reads as empty there and wrappers named by path ask.
@@ -75,6 +78,7 @@ impl Options {
             paths,
             home,
             shell,
+            powershell: PowerShellExe::find(),
             search_path: SearchPath::new(&std::env::var("PATH").unwrap_or_default()),
             secret_store,
             program: std::env::current_exe().map_err(OptionsError::NoProgram)?,
@@ -270,6 +274,7 @@ impl Shared {
             paths,
             home,
             shell,
+            powershell,
             search_path,
             secret_store,
             program,
@@ -282,10 +287,18 @@ impl Shared {
             }
             None => warn!("no bash or zsh found: sessions get no Bash tool"),
         }
-        let bash = shell.is_some();
+        if let Some(powershell) = &powershell {
+            info!(powershell = %powershell.path.display(), "PowerShell commands run in this PowerShell");
+        }
         let shells = Arc::new(
-            commands::shell::Shells::new(shell, paths.clone(), home.clone(), search_path)
-                .map_err(io_err("writing the shell's scripts"))?,
+            commands::shell::Shells::new(
+                shell,
+                powershell,
+                paths.clone(),
+                home.clone(),
+                search_path,
+            )
+            .map_err(io_err("writing the shells' scripts"))?,
         );
         let (wake, mut notices) = tokio::sync::mpsc::unbounded_channel();
         let commands = commands::CommandService::new(
@@ -311,7 +324,7 @@ impl Shared {
             tools::Tools::builtin(
                 Arc::new(tools::FileStates::default()),
                 blobs.clone(),
-                bash.then(|| Arc::clone(&commands)),
+                Arc::clone(&commands),
             ),
             Arc::new(agent::gate::ConfiguredGate {
                 config: Arc::clone(&config),

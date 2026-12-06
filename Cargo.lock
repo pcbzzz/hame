@@ -1177,7 +1177,10 @@ dependencies = [
 name = "hame-shell"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "getopts",
+ "serde",
+ "serde_json",
  "tree-sitter",
  "tree-sitter-bash",
  "tree-sitter-zsh",

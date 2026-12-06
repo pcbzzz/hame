@@ -7,6 +7,7 @@ mod edit;
 mod files;
 mod glob;
 mod grep;
+mod powershell;
 mod read;
 mod task_stop;
 mod write;
@@ -19,6 +20,7 @@ use futures_util::future::BoxFuture;
 use hame_permissions::{Context, Decision, Request};
 use hame_proto::control::session::SessionId;
 use hame_proto::conversation::{Block, ToolDef};
+use hame_shell::powershell::Parsed;
 use hame_store::Blobs;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -78,6 +80,8 @@ impl ToolContext {
 pub(crate) enum Access {
     /// Run a shell command.
     Command(String),
+    /// Run a PowerShell command.
+    PowerShell(String),
     /// Read a file or folder (absolute).
     Read(PathBuf),
     /// Create, change or delete a file (absolute).
@@ -96,16 +100,20 @@ impl Access {
     /// tool's input.
     pub(crate) fn detail(&self, input: &Value) -> String {
         match self {
-            Access::Command(command) => command.clone(),
+            Access::Command(command) | Access::PowerShell(command) => command.clone(),
             Access::Read(path) | Access::Write(path) => path.display().to_string(),
             Access::Other { .. } => input.to_string(),
         }
     }
 
-    /// Decides a call to `tool` with this access under `ctx`'s rules and mode.
-    pub(crate) fn decide(&self, tool: &str, ctx: &Context) -> Decision {
+    /// Decides a call to `tool` with this access under `ctx`'s rules and mode. A PowerShell
+    /// command comes with how PowerShell's parser read it.
+    pub(crate) fn decide(&self, tool: &str, ctx: &Context, parsed: Option<&Parsed>) -> Decision {
         let request = match self {
             Access::Command(command) => Request::Command(command),
+            Access::PowerShell(_) => Request::PowerShell(
+                parsed.expect("PowerShell commands are parsed before they're decided"),
+            ),
             Access::Read(path) => Request::Read(path),
             Access::Write(path) => Request::Write(path),
             Access::Other {
@@ -191,13 +199,22 @@ impl Tools {
     pub(crate) fn builtin(
         files: Arc<FileStates>,
         blobs: Blobs,
-        commands: Option<Arc<CommandService>>,
+        commands: Arc<CommandService>,
     ) -> Self {
         let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
-        if let Some(commands) = commands {
+        let shells = &commands.shells;
+        if shells.kind().is_some() {
             tools.push(Arc::new(bash::Bash {
                 commands: Arc::clone(&commands),
             }));
+        }
+        if let Some(powershell) = shells.powershell() {
+            tools.push(Arc::new(powershell::PowerShellTool {
+                commands: Arc::clone(&commands),
+                edition: powershell.exe.edition,
+            }));
+        }
+        if shells.kind().is_some() || shells.powershell().is_some() {
             tools.push(Arc::new(task_stop::TaskStop { commands }));
         }
         tools.extend([
