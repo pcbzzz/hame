@@ -69,13 +69,17 @@ impl ProcessGroup {
         }
     }
 
-    /// Puts the just-started leader, by its process handle, in a new job named after its
-    /// pid, so `signal` reaches everything it starts. Processes it starts before this call
-    /// returns stay outside, a window of the leader's first instructions.
+    /// Puts the just-started leader in a new job named after its pid, so `signal` reaches
+    /// everything it starts. Processes it starts before this call returns stay outside, a
+    /// window of the leader's first instructions.
     #[cfg(windows)]
-    pub fn adopt(self, process: std::os::windows::io::RawHandle) -> std::io::Result<()> {
+    pub fn adopt(self, process: std::os::windows::io::BorrowedHandle<'_>) -> std::io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle};
         use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
+        let process = process.as_raw_handle();
         let name = self.job_name();
         // SAFETY: a null security descriptor is allowed, and `name` is a NUL-terminated
         // UTF-16 string that outlives the call.
@@ -84,13 +88,33 @@ impl ProcessGroup {
         if job.is_null() {
             return Err(std::io::Error::last_os_error());
         }
-        // The job lives on while a process in it runs, so the handle can close here.
         let job = owned(job);
 
-        // SAFETY: both handles are live; the process handle belongs to the caller's child.
+        // SAFETY: both handles are live for the call.
         #[allow(unsafe_code)]
         let assigned = unsafe { AssignProcessToJobObject(raw(&job), process) };
-        match assigned {
+        if assigned == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        // A job's name lasts only while a handle to it is open, so the leader holds one:
+        // `signal` finds the job for as long as the leader runs, even from a later supervisor.
+        let mut copy = std::ptr::null_mut();
+        // SAFETY: all three handles are live, and `copy` is writable. The copy belongs to the
+        // leader and closes when it exits.
+        #[allow(unsafe_code)]
+        let duplicated = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                raw(&job),
+                process,
+                &mut copy,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
+        };
+        match duplicated {
             0 => Err(std::io::Error::last_os_error()),
             _ => Ok(()),
         }

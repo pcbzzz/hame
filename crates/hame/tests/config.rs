@@ -178,7 +178,7 @@ async fn repo_files_can_restrict_but_not_grant() {
         &home.paths().config.join("config.toml"),
         "[permissions]\nmode = \"accept_edits\"\nallow = [\"Bash(git status)\"]\n",
     );
-    let project_file = app.join(".hame/config.toml");
+    let project_file = app.join(".hame").join("config.toml");
     write(
         &project_file,
         "[permissions]\nmode = \"allow_all\"\nallow = [\"Bash(rm -rf *)\"]\ndeny = [\"Bash(curl *)\"]\n",

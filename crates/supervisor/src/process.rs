@@ -197,8 +197,12 @@ impl Registry {
         let group = ProcessGroup { pid };
         // A command that couldn't be stopped mustn't run.
         #[cfg(windows)]
-        if let Err(source) = group.adopt(child.raw_handle().expect("a running child has a handle"))
-        {
+        if let Err(source) = {
+            let handle = child.raw_handle().expect("a running child has a handle");
+            // SAFETY: `child` owns the handle and outlives the borrow.
+            #[allow(unsafe_code)]
+            group.adopt(unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(handle) })
+        } {
             let _ = child.start_kill();
             let _ = std::fs::remove_dir_all(&dir);
             return Err(ProcessError::Start {
