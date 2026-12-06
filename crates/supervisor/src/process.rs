@@ -180,9 +180,11 @@ impl Registry {
             command.current_dir(cwd);
         }
         // Its own process group: signals reach everything it starts, and it isn't tied to
-        // any terminal or to this supervisor's group.
+        // any terminal or to this supervisor's group. On Windows, no console window either.
         #[cfg(unix)]
         command.process_group(0);
+        #[cfg(windows)]
+        command.creation_flags(hame_platform::process::CREATE_NO_WINDOW);
 
         let mut child = command.spawn().map_err(|source| {
             let _ = std::fs::remove_dir_all(&dir);
@@ -193,6 +195,17 @@ impl Registry {
         })?;
         let pid = child.id().expect("a child just started has a pid");
         let group = ProcessGroup { pid };
+        // A command that couldn't be stopped mustn't run.
+        #[cfg(windows)]
+        if let Err(source) = group.adopt(child.raw_handle().expect("a running child has a handle"))
+        {
+            let _ = child.start_kill();
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(ProcessError::Start {
+                program: program.clone(),
+                source,
+            });
+        }
         let meta = Meta {
             id: spec.id.clone(),
             pid,
