@@ -34,5 +34,6 @@ pub use projects::Projects;
 pub use providers::Providers;
 pub use sessions::inbox::Inbox;
 pub use sessions::subscription::{Item, Subscription};
+pub use sessions::tasks::TaskLists;
 pub use sessions::{Sessions, Written};
 pub use store::{Store, StoreOptions, Tx};

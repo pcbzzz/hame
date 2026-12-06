@@ -3,6 +3,7 @@
 
 pub(crate) mod inbox;
 pub(crate) mod subscription;
+pub(crate) mod tasks;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -190,6 +191,7 @@ impl Sessions<'_> {
         let (id, seq) = (session.id, session.last_seq + 1);
         self.project(id, &event)?;
         self.0.inbox().project(id, seq, &event)?;
+        self.0.tasks().project(id, &event)?;
         for attachment in event.attachments() {
             self.0.conn.execute(
                 "INSERT OR IGNORE INTO attachments (hash) VALUES (?1)",
@@ -282,6 +284,8 @@ impl Sessions<'_> {
             | SessionEvent::ResponseCompleted { .. }
             | SessionEvent::ResponseAborted { .. }
             | SessionEvent::ToolResult { .. }
+            | SessionEvent::TaskChanged { .. }
+            | SessionEvent::TaskDeleted { .. }
             | SessionEvent::Unknown => {}
         }
 

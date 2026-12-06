@@ -21,6 +21,8 @@ pub type Seq = u64;
 pub type InputId = Uuid;
 /// A permission prompt.
 pub type PromptId = Uuid;
+/// A task in a session's task list: "1", "2", ... in order of creation, never reused.
+pub type TaskId = String;
 
 /// Whether the agent is working, derived from turn events.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +101,31 @@ pub enum Answer {
 pub struct Remember {
     pub rules: Vec<String>,
     pub scope: GrantScope,
+}
+
+/// Where a task stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+/// A task in the agent's task list for a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Task {
+    pub id: TaskId,
+    /// A short imperative title ("Fix the login bug").
+    pub subject: String,
+    pub description: String,
+    /// Shown while it's in progress instead of the subject ("Fixing the login bug").
+    pub active_form: Option<String>,
+    pub status: TaskStatus,
+    /// Tasks that can't start until this one is done.
+    pub blocks: Vec<TaskId>,
+    /// Tasks this one waits for.
+    pub blocked_by: Vec<TaskId>,
 }
 
 /// Why a response stopped before it finished.
@@ -226,6 +253,12 @@ pub enum SessionEvent {
     },
     #[serde(rename = "permission.answered")]
     PermissionAnswered { id: PromptId, answer: Answer },
+    /// A task was added to the session's task list or changed; this is all of it now.
+    #[serde(rename = "task.changed")]
+    TaskChanged { task: Task },
+    /// A task was taken off the list.
+    #[serde(rename = "task.deleted")]
+    TaskDeleted { id: TaskId },
     /// An event type from a newer daemon that this build doesn't know.
     #[serde(other)]
     Unknown,
@@ -482,6 +515,23 @@ pub struct History {
     pub events: Vec<EventRecord>,
 }
 
+/// A session's task list, in order of creation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionTasks {
+    pub session: SessionId,
+}
+
+impl Method for SessionTasks {
+    type Service = Control;
+    const NAME: &'static str = "session.tasks";
+    type Output = Tasks;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tasks {
+    pub tasks: Vec<Task>,
+}
+
 /// Stops the running turn (stream and tools); the inbox is kept.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionInterrupt {
@@ -664,6 +714,18 @@ mod tests {
                     }),
                 },
             },
+            SessionEvent::TaskChanged {
+                task: Task {
+                    id: "2".into(),
+                    subject: "Run the tests".into(),
+                    description: "All of them".into(),
+                    active_form: Some("Running the tests".into()),
+                    status: TaskStatus::InProgress,
+                    blocks: vec!["3".into()],
+                    blocked_by: vec!["1".into()],
+                },
+            },
+            SessionEvent::TaskDeleted { id: "2".into() },
         ] {
             let (kind, version, payload) = event.encode().unwrap();
             assert!(payload.get("type").is_none(), "type is stored separately");

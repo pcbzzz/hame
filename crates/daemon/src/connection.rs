@@ -14,7 +14,8 @@ use hame_proto::control::provider::{ProviderAdd, ProviderList, ProviderRemove, P
 use hame_proto::control::session::{
     History, InputCancel, InputEdit, InputSend, InputSent, InputSetMode, PermissionAnswer,
     SessionArchive, SessionCreate, SessionEvent, SessionHistory, SessionInfo, SessionInterrupt,
-    SessionList, SessionRename, SessionSubscribe, SessionUnarchive, Sessions, SubscriptionItem,
+    SessionList, SessionRename, SessionSubscribe, SessionTasks, SessionUnarchive, Sessions,
+    SubscriptionItem, Tasks,
 };
 use hame_proto::control::{Control, DaemonRestart, DaemonShutdown, DaemonStatus, Status};
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
@@ -142,6 +143,20 @@ impl Handler for ControlHandler {
                 call.run(async |p: SessionHistory| {
                     let events = store.history(p.session, p.before_seq, p.until_seq).await?;
                     Ok(History { events })
+                })
+                .await;
+            }
+            SessionTasks::NAME => {
+                call.run(async |p: SessionTasks| {
+                    let tasks = store
+                        .read(move |r| {
+                            r.sessions()
+                                .get(p.session)?
+                                .ok_or(StoreError::NotFound(p.session))?;
+                            r.tasks().list(p.session)
+                        })
+                        .await?;
+                    Ok(Tasks { tasks })
                 })
                 .await;
             }

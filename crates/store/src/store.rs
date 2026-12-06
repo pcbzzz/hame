@@ -18,6 +18,7 @@ use crate::providers::Providers;
 use crate::sessions::Sessions;
 use crate::sessions::inbox::Inbox;
 use crate::sessions::subscription::Subscription;
+use crate::sessions::tasks::TaskLists;
 
 /// Tuning knobs, mainly so tests can force edge cases.
 #[derive(Debug, Clone, Copy)]
@@ -174,6 +175,10 @@ impl<'c> Tx<'c> {
 
     pub fn inbox(&self) -> Inbox<'_> {
         Inbox(self)
+    }
+
+    pub fn tasks(&self) -> TaskLists<'_> {
+        TaskLists(self)
     }
 
     pub fn providers(&self) -> Providers<'_> {

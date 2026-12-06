@@ -11,7 +11,8 @@ use crate::StoreError;
 /// deleted. From then on migrations are append-only: one that has shipped is never edited,
 /// and every change is a new migration.
 const MIGRATIONS: &[M<'static>] = &[
-    // 1: sessions with their event logs and inboxes; providers (secrets live in the keychain
+    // 1: sessions with their event logs, inboxes and task lists (a deleted task keeps its
+    // row with no task, so its id isn't reused); providers (secrets live in the keychain
     // or a private file) and the model lists their APIs last reported; trusted projects, by canonical path; "don't ask again" grants for a session,
     // project or workspace (keyed by the session id or the folder); and every attachment an
     // event refers to, so attachment files nothing refers to can be swept; and commands the
@@ -51,6 +52,13 @@ const MIGRATIONS: &[M<'static>] = &[
     ) STRICT;
 
     CREATE INDEX inbox_by_session ON inbox (session, position);
+
+    CREATE TABLE tasks (
+        session BLOB    NOT NULL REFERENCES sessions(id),
+        id      INTEGER NOT NULL,
+        task    TEXT,
+        PRIMARY KEY (session, id)
+    ) STRICT;
 
     CREATE TABLE providers (
         name              TEXT PRIMARY KEY,

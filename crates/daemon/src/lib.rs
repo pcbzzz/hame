@@ -323,6 +323,7 @@ impl Shared {
                 Arc::new(tools::FileStates::default()),
                 blobs.clone(),
                 Arc::clone(&commands),
+                &store,
             ),
             Arc::new(agent::gate::ConfiguredGate {
                 config: Arc::clone(&config),

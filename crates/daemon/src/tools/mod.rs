@@ -10,6 +10,7 @@ mod grep;
 mod powershell;
 mod read;
 mod task_stop;
+mod tasks;
 mod write;
 
 use std::collections::BTreeMap;
@@ -21,7 +22,7 @@ use hame_permissions::{Context, Decision, Request};
 use hame_proto::control::session::SessionId;
 use hame_proto::conversation::{Block, ToolDef};
 use hame_shell::powershell::Parsed;
-use hame_store::Blobs;
+use hame_store::{Blobs, Store};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::sync::watch;
@@ -195,11 +196,13 @@ impl Tools {
         }
     }
 
-    /// The built-in tools. `files` remembers what each session has read.
+    /// The built-in tools. `files` remembers what each session has read; the task list
+    /// lives in `store`.
     pub(crate) fn builtin(
         files: Arc<FileStates>,
         blobs: Blobs,
         commands: Arc<CommandService>,
+        store: &Arc<Store>,
     ) -> Self {
         let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
         let shells = &commands.shells;
@@ -229,6 +232,7 @@ impl Tools {
             Arc::new(glob::Glob),
             Arc::new(grep::Grep),
         ] as [Arc<dyn Tool>; 5]);
+        tools.extend(tasks::tools(store));
 
         Self::with(tools)
     }

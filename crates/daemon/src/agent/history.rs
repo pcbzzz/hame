@@ -134,6 +134,8 @@ impl Builder {
                 }
             }
             SessionEvent::Created { .. }
+            | SessionEvent::TaskChanged { .. }
+            | SessionEvent::TaskDeleted { .. }
             | SessionEvent::CurrentDirChanged { .. }
             | SessionEvent::Renamed { .. }
             | SessionEvent::Archived

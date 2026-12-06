@@ -166,6 +166,15 @@ The conversion happens when a request is built for a model, from what the model 
 
 **Decided:** Claude Code's current task tools. **TaskCreate** (`subject`, `description`, optional `activeForm`), **TaskUpdate** (`taskId`, and any of `subject`, `description`, `activeForm`, `status`: pending, in progress, completed or deleted, `addBlocks`, `addBlockedBy`), **TaskGet** (`taskId`) and **TaskList**. Tasks are session events, so every client shows the same list. All four are deferred.
 
+**Built:**
+
+- Tasks are numbered 1, 2, 3, ... per session, and a deleted task's number isn't reused.
+- Every change records a `task.changed` event carrying the whole task, or `task.deleted`. A link changes both tasks: `addBlocks: ["3"]` on task 1 records task 1 blocking 3 and task 3 blocked by 1. Deleting a task removes it from every other task's links.
+- The store keeps the current list in a table projected from those events, like the inbox. `session.tasks` returns it, so a client doesn't replay the history to show the list.
+- Each call reads the list and records its change in one transaction, so calls running in parallel see each other's changes and never take the same number.
+- They never ask for permission, and they work in read-only mode: they touch nothing but the list.
+- Results follow Claude Code's: `Task #1 created successfully: <subject>`, `Updated task #1 status, blocks`, TaskList's `#1 [in_progress] <subject> [blocked by #2]` (open blockers only) and `No tasks found`.
+
 ### AskUserQuestion
 
 **Decided:** 1 to 4 questions, each with a `question`, a `header` (at most 12 characters), 2 to 4 `options` (a short `label`, a `description`, an optional `preview`) and `multiSelect`. Clients add an "Other" free-text choice. The question and its answer are session events; the session waits (state "waiting for answer") until a client answers, and the first answer wins.
