@@ -148,7 +148,7 @@ impl Gate for ConfiguredGate {
                 cwd: &cwd,
                 roots: &roots,
                 home: &self.home,
-                shell: Some(self.shells.login.kind),
+                shell: self.shells.kind(),
                 search_path: search_path
                     .as_ref()
                     .map_or(&self.shells.fallback, |shell| &shell.search_path),
@@ -239,10 +239,10 @@ mod tests {
             paths: paths.clone(),
             home: root.join("user"),
             shells: Arc::new(Shells::new(
-                LoginShell {
+                Some(LoginShell {
                     path: "/bin/zsh".into(),
                     kind: hame_shell::Shell::Zsh,
-                },
+                }),
                 paths.clone(),
                 root.join("user"),
                 hame_shell::SearchPath::new("/usr/bin:/bin".as_ref()),

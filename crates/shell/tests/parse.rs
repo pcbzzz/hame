@@ -452,7 +452,7 @@ fn redirect_targets_are_found_in_plain_and_other_commands() {
 #[test]
 fn login_shells_without_a_grammar_get_none() {
     assert_eq!(Shell::from_path("/bin/zsh"), Some(Shell::Zsh));
-    assert_eq!(Shell::from_path("/bin/sh"), Some(Shell::Bash));
+    assert_eq!(Shell::from_path("/bin/sh"), None);
     assert_eq!(Shell::from_path("/usr/bin/fish"), None);
 }
 

@@ -35,8 +35,8 @@ pub struct Options {
     pub paths: Paths,
     /// What `~` means in permission rules and workspace paths.
     pub home: PathBuf,
-    /// The shell commands run in.
-    pub shell: LoginShell,
+    /// The shell commands run in; without one there's no Bash tool.
+    pub shell: Option<LoginShell>,
     /// Where commands find programs when a session has no snapshot of the user's shell:
     /// the daemon's `PATH`, from whoever started it.
     pub search_path: SearchPath,
@@ -71,7 +71,10 @@ impl Options {
         Ok(Self {
             paths,
             home,
-            shell: LoginShell::from_env(std::env::var("SHELL").ok().as_deref()),
+            shell: LoginShell::find(
+                std::env::var("SHELL").ok().as_deref(),
+                &std::env::var_os("PATH").unwrap_or_default(),
+            ),
             search_path: SearchPath::new(&std::env::var_os("PATH").unwrap_or_default()),
             secret_store,
             program: std::env::current_exe().map_err(OptionsError::NoProgram)?,
@@ -248,6 +251,10 @@ impl Shared {
             program,
         } = options;
         let connector = Connector::new().map_err(RunError::Http)?;
+        if shell.is_none() {
+            warn!("no bash or zsh found: sessions get no Bash tool");
+        }
+        let bash = shell.is_some();
         let shells = Arc::new(commands::shell::Shells::new(
             shell,
             paths.clone(),
@@ -278,7 +285,7 @@ impl Shared {
             tools::Tools::builtin(
                 Arc::new(tools::FileStates::default()),
                 blobs.clone(),
-                Arc::clone(&commands),
+                bash.then(|| Arc::clone(&commands)),
             ),
             Arc::new(agent::gate::ConfiguredGate {
                 config: Arc::clone(&config),

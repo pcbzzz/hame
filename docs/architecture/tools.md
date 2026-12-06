@@ -131,7 +131,7 @@ The conversion happens when a request is built for a model, from what the model 
 
 **Which shell (decided)**, like Claude Code:
 
-- **bash or zsh, never anything else.** Permission checks parse only those two, and models write bash. Your `$SHELL` is used if it's bash or zsh; otherwise zsh, then bash, from `PATH` or the usual folders (`/bin`, `/usr/bin`, `/usr/local/bin`, `/opt/homebrew/bin`). With neither found, there's no Bash tool, and the session says why.
+- **bash or zsh, never anything else.** Permission checks parse only those two, and models write bash. Your `$SHELL` is used if it's bash or zsh; otherwise zsh, then bash, from `PATH` or the usual folders (`/bin`, `/usr/bin`, `/usr/local/bin`, `/opt/homebrew/bin`). With neither found, there's no Bash tool, and the daemon logs why when it starts.
 - **On Windows, Git Bash:** a path set in config, else `C:\Program Files\Git\bin\bash.exe` (or its `(x86)` twin), else the `bash.exe` beside the `git.exe` on `PATH` (`..\..\bin\bash.exe`). Without it there's no Bash tool, only PowerShell.
 - **The daemon looks once, when it starts.** It keeps the environment it started with, so after installing Git Bash or changing `PATH`, restart it (`hame daemon restart`, from a new terminal so the client passes the new environment on); running turns carry on and new sessions get the new tool set.
 

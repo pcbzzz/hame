@@ -191,13 +191,16 @@ impl Tools {
     pub(crate) fn builtin(
         files: Arc<FileStates>,
         blobs: Blobs,
-        commands: Arc<CommandService>,
+        commands: Option<Arc<CommandService>>,
     ) -> Self {
-        Self::with(vec![
-            Arc::new(bash::Bash {
+        let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
+        if let Some(commands) = commands {
+            tools.push(Arc::new(bash::Bash {
                 commands: Arc::clone(&commands),
-            }),
-            Arc::new(task_stop::TaskStop { commands }),
+            }));
+            tools.push(Arc::new(task_stop::TaskStop { commands }));
+        }
+        tools.extend([
             Arc::new(read::Read {
                 files: Arc::clone(&files),
                 blobs,
@@ -208,7 +211,9 @@ impl Tools {
             Arc::new(edit::Edit { files }),
             Arc::new(glob::Glob),
             Arc::new(grep::Grep),
-        ])
+        ] as [Arc<dyn Tool>; 5]);
+
+        Self::with(tools)
     }
 
     pub(crate) fn defs(&self) -> Vec<ToolDef> {

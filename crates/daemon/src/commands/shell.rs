@@ -3,6 +3,7 @@
 //! every command can load them without starting a login shell (D85).
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -22,7 +23,10 @@ const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Set by the last line of a snapshot, so loading one proves the whole file ran.
 const SNAPSHOT_DONE: &str = "__hame_snapshot_done";
 
-/// The shell commands run in: the login shell when it's bash or zsh, otherwise `/bin/sh`.
+/// Folders searched for zsh and bash after `PATH`, as Claude Code does.
+const USUAL_FOLDERS: [&str; 4] = ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"];
+
+/// The shell commands run in: bash or zsh, the only shells permission checks can read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginShell {
     pub path: PathBuf,
@@ -30,17 +34,48 @@ pub struct LoginShell {
 }
 
 impl LoginShell {
-    /// The shell for a `SHELL` value.
-    pub fn from_env(shell: Option<&str>) -> Self {
-        match shell.and_then(|path| Some((path, Shell::from_path(path)?))) {
-            Some((path, kind)) => Self {
-                path: PathBuf::from(path),
+    /// `shell` (the `SHELL` value) when it's bash or zsh, otherwise zsh, then bash, from
+    /// `path` (the `PATH` value) or the usual folders. `None` when neither is installed.
+    pub fn find(shell: Option<&str>, path: &OsStr) -> Option<Self> {
+        let login = shell.and_then(|shell| {
+            let kind = Shell::from_path(shell)?;
+            Some(Self {
+                path: PathBuf::from(shell),
                 kind,
-            },
-            None => Self {
-                path: PathBuf::from("/bin/sh"),
-                kind: Shell::Bash,
-            },
+            })
+        });
+        let folders: Vec<PathBuf> = std::env::split_paths(path)
+            .filter(|dir| dir.is_absolute())
+            .chain(USUAL_FOLDERS.map(PathBuf::from))
+            .collect();
+        let installed = [("zsh", Shell::Zsh), ("bash", Shell::Bash)]
+            .into_iter()
+            .flat_map(|(name, kind)| {
+                folders.iter().map(move |dir| Self {
+                    path: dir.join(name),
+                    kind,
+                })
+            });
+
+        login
+            .into_iter()
+            .chain(installed)
+            .find(|shell| shell.runs())
+    }
+
+    /// Whether the file is there and executable.
+    fn runs(&self) -> bool {
+        let Ok(meta) = std::fs::metadata(&self.path) else {
+            return false;
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            meta.is_file() && meta.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        {
+            meta.is_file()
         }
     }
 
@@ -194,7 +229,7 @@ pub(crate) struct SessionShell {
 /// Every session's shell, snapshotted on first use and reused until the file is gone.
 #[derive(Debug)]
 pub(crate) struct Shells {
-    pub login: LoginShell,
+    login: Option<LoginShell>,
     paths: Paths,
     home: PathBuf,
     /// The daemon's own `PATH`, for sessions without a snapshot.
@@ -204,7 +239,7 @@ pub(crate) struct Shells {
 
 impl Shells {
     pub(crate) fn new(
-        login: LoginShell,
+        login: Option<LoginShell>,
         paths: Paths,
         home: PathBuf,
         fallback: SearchPath,
@@ -216,6 +251,19 @@ impl Shells {
             fallback,
             sessions: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The shell commands run in. Commands come only from the Bash tool, which exists only
+    /// when a login shell was found.
+    pub(crate) fn login(&self) -> &LoginShell {
+        self.login
+            .as_ref()
+            .expect("commands run only where a login shell was found")
+    }
+
+    /// The kind of shell commands are parsed as, if there is one.
+    pub(crate) fn kind(&self) -> Option<Shell> {
+        self.login.as_ref().map(|login| login.kind)
     }
 
     /// The session's shell, taking its snapshot on first use.
@@ -240,7 +288,7 @@ impl Shells {
         }
 
         let taken = match dir.create_private_dir() {
-            Ok(()) => self.login.snapshot(&file, &self.home).await,
+            Ok(()) => self.login().snapshot(&file, &self.home).await,
             Err(e) => Err(format!("couldn't create {}: {e}", dir.display())),
         };
         let path = taken.and_then(|path| {

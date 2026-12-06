@@ -64,11 +64,11 @@ pub struct Parsed {
 }
 
 impl Shell {
-    /// The shell for a login shell path like `/bin/zsh`, if we can parse its commands. `sh`
-    /// is parsed as bash: the grammars agree on everything plain.
+    /// The shell for a path like `/bin/zsh`: bash or zsh, the shells we can parse. `sh` isn't
+    /// bash: it's often dash, which lacks what bash commands use.
     pub fn from_path(path: &str) -> Option<Shell> {
         match Path::new(path).file_name()?.to_str()? {
-            "bash" | "sh" => Some(Shell::Bash),
+            "bash" => Some(Shell::Bash),
             "zsh" => Some(Shell::Zsh),
             _ => None,
         }

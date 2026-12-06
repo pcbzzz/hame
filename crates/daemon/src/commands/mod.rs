@@ -345,7 +345,8 @@ impl CommandService {
             true => info.current_dir,
             false => info.working_dir,
         };
-        let script = self.shells.login.wrapper(
+        let login = self.shells.login();
+        let script = login.wrapper(
             shell.snapshot.as_deref(),
             Path::new(&dir),
             &run.command,
@@ -363,11 +364,7 @@ impl CommandService {
 
         let spawn = Spawn {
             id: run.id.clone(),
-            argv: vec![
-                self.shells.login.path.display().to_string(),
-                "-c".into(),
-                script,
-            ],
+            argv: vec![login.path.display().to_string(), "-c".into(), script],
             cwd: Some(dir),
             env: Vec::new(),
             output: file.display().to_string(),
