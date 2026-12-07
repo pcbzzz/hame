@@ -82,6 +82,19 @@ impl Home {
         self.cmd(args).output().expect("run hame")
     }
 
+    /// Sets Git Bash in the global config on Windows, as a user would. Without it every
+    /// command test fails at whatever step first misses the shell, never saying why.
+    pub fn use_git_bash(&self) {
+        if cfg!(windows) {
+            let bash = std::env::var("HAME_TEST_GIT_BASH")
+                .expect("set HAME_TEST_GIT_BASH to Git Bash's bash.exe to run these tests");
+            let config = self.paths().config.join("config.toml");
+            let before = std::fs::read_to_string(&config).unwrap_or_default();
+            std::fs::create_dir_all(&self.paths().config).unwrap();
+            std::fs::write(&config, format!("{before}[shell]\ngit_bash = '{bash}'\n")).unwrap();
+        }
+    }
+
     pub fn status(&self) -> Status {
         let out = self.run(&["status", "--json"]);
         assert!(

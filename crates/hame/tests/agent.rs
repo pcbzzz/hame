@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use common::{FakeHttp, Home, add_provider, session};
 use hame_client::Subscription;
+use hame_proto::control::blob::BlobPut;
 use hame_proto::control::session::SendMode;
 use hame_proto::control::session::{
     InputCancel, InputEdit, InputSend, InputSetMode, PermissionAnswer, SessionInterrupt,
@@ -14,6 +15,7 @@ use hame_proto::control::session::{
 };
 use hame_proto::control::session::{SessionEvent, SubscriptionItem, TurnOutcome};
 use hame_proto::conversation::{Block, StopReason};
+use hame_proto::rpc::message::ErrorCode;
 
 /// A real Anthropic response, recorded by `crates/llm/examples/record.rs`.
 const RECORDED_TEXT: &str = include_str!("../../llm/tests/fixtures/anthropic/text.sse");
@@ -219,4 +221,34 @@ async fn interrupt_and_inbox_calls_reach_the_daemon() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("not found"), "{error}");
+}
+
+#[tokio::test]
+async fn an_image_cleaned_up_before_its_message_is_refused_rather_than_sent_missing() {
+    // A 1×1 PNG.
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let home = Home::new();
+    home.status();
+    let (client, session) = session(&home).await;
+    let attachment = client.call(BlobPut { data: PNG.into() }).await.unwrap();
+
+    // The restart sweeps attachments no event refers to.
+    assert!(home.cmd(&["daemon", "restart"]).status().unwrap().success());
+    let client =
+        hame_client::Client::connect(hame_client::ConnectOptions::new(home.paths(), "test"))
+            .await
+            .unwrap();
+    let sent = client
+        .call(InputSend {
+            session,
+            text: "What is this?".into(),
+            attachments: vec![attachment],
+            mode: SendMode::Queue,
+        })
+        .await;
+
+    assert!(
+        matches!(&sent, Err(hame_proto::rpc::client::Error::Remote(e)) if e.code == ErrorCode::InvalidParams),
+        "{sent:?}"
+    );
 }

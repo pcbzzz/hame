@@ -128,3 +128,28 @@ impl Listing {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_file_picker_leaves_out_ignored_files() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["src/main.rs", "target/debug/main.rs"] {
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        std::fs::write(dir.path().join(".gitignore"), "target/\n").unwrap();
+
+        let found = FileIndex::default().search(dir.path(), "main", 10);
+
+        let paths: Vec<_> = found
+            .files
+            .iter()
+            .map(|f| f.path.replace('\\', "/"))
+            .collect();
+        assert_eq!(paths, ["src/main.rs"]);
+    }
+}

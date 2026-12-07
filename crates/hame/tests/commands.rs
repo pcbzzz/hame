@@ -29,16 +29,7 @@ struct Chat<'h> {
 impl<'h> Chat<'h> {
     async fn start(home: &'h Home, responses: Vec<String>) -> Self {
         let api = ScriptedApi::start(responses);
-        // Git Bash comes from the global config, as a user would set it. Without it every
-        // Bash test fails at whatever step first misses the tool, never saying why.
-        if cfg!(windows) {
-            let bash = std::env::var("HAME_TEST_GIT_BASH")
-                .expect("set HAME_TEST_GIT_BASH to Git Bash's bash.exe to run these tests");
-            let config = home.paths().config.join("config.toml");
-            let before = std::fs::read_to_string(&config).unwrap_or_default();
-            std::fs::create_dir_all(&home.paths().config).unwrap();
-            std::fs::write(&config, format!("{before}[shell]\ngit_bash = '{bash}'\n")).unwrap();
-        }
+        home.use_git_bash();
         home.status();
         add_provider(home, &api.base_url);
         let (client, session) = session(home).await;

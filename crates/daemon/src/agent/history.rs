@@ -549,6 +549,41 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_commands_output_waits_for_the_next_message_instead_of_splitting_a_tool_call_from_its_result()
+     {
+        let events = [
+            delivered("go", InputMode::Queue),
+            turn_started(),
+            started(),
+            block(0, tool_use("a")),
+            completed(StopReason::ToolUse),
+            SessionEvent::ShellStarted {
+                id: "s".into(),
+                command: "ls".into(),
+            },
+            SessionEvent::ShellEnded {
+                id: "s".into(),
+                output: "file\n".into(),
+                lines_left: 0,
+                end: ShellEnd::Exited {
+                    code: Some(0),
+                    signal: None,
+                },
+            },
+            result("a", "done"),
+            delivered("more", InputMode::Steer),
+        ];
+
+        let messages = messages(&events);
+
+        assert_eq!(messages.len(), 3);
+        let after_call = texts(&messages[2]);
+        assert_eq!(after_call[0], "result:a:done");
+        assert!(after_call[1].contains("$ ls\nfile"), "{after_call:?}");
+        assert!(after_call[2].contains("more"), "{after_call:?}");
+    }
+
+    #[test]
     fn a_tool_round_trip_with_a_steer() {
         let events = [
             delivered("list files", InputMode::Queue),
