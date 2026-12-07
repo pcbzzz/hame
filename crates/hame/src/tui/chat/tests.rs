@@ -16,6 +16,9 @@ fn session(state: SessionState) -> SessionInfo {
         archived: false,
         last_seq: 0,
         state,
+        model: None,
+        reasoning: None,
+        mode: None,
     }
 }
 

@@ -56,7 +56,10 @@ impl ContextSource for SessionContext {
             sections.insert("date".into(), today());
             match self.config.resolve(&session.current_dir).await {
                 Ok((resolution, _)) => {
-                    sections.insert("mode".into(), mode(resolution.settings.mode.value));
+                    sections.insert(
+                        "mode".into(),
+                        mode(session.mode.unwrap_or(resolution.settings.mode.value)),
+                    );
                 }
                 Err(e) => {
                     warn!(error = %e.message, "couldn't read the permission mode for the context")

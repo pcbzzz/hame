@@ -8,7 +8,7 @@ use futures_util::future::BoxFuture;
 use hame_permissions::{Anchors, Context, Decision, Rule, RuleSet};
 use hame_platform::paths::Paths;
 use hame_proto::control::config::{Level, Sourced};
-use hame_proto::control::session::{GrantScope, Remember, SessionId};
+use hame_proto::control::session::{GrantScope, Remember, SessionId, SessionInfo};
 use hame_store::{Grant, Store};
 use tracing::warn;
 
@@ -20,8 +20,7 @@ use crate::tools::Access;
 pub(crate) trait Gate: Send + Sync {
     fn check<'a>(
         &'a self,
-        session: SessionId,
-        working_dir: &'a str,
+        session: &'a SessionInfo,
         tool: &'a str,
         access: &'a Access,
     ) -> BoxFuture<'a, Decision>;
@@ -64,12 +63,13 @@ impl ConfiguredGate {
 impl Gate for ConfiguredGate {
     fn check<'a>(
         &'a self,
-        session: SessionId,
-        working_dir: &'a str,
+        session: &'a SessionInfo,
         tool: &'a str,
         access: &'a Access,
     ) -> BoxFuture<'a, Decision> {
         Box::pin(async move {
+            let (working_dir, own_mode) = (session.current_dir.as_str(), session.mode);
+            let session = session.id;
             let resolution = match self.config.resolve(working_dir).await {
                 Ok((resolution, _)) => resolution,
                 Err(e) => {
@@ -150,7 +150,7 @@ impl Gate for ConfiguredGate {
                 _ => None,
             };
             let ctx = Context {
-                mode: settings.mode.value,
+                mode: own_mode.unwrap_or(settings.mode.value),
                 cwd: &cwd,
                 roots: &roots,
                 home: &self.home,
@@ -223,6 +223,7 @@ fn parse_rule(text: &str, root: &Path, cwd: &Path, home: &Path) -> Option<Rule> 
 mod tests {
     use super::*;
     use crate::commands::shell::LoginShell;
+    use hame_proto::control::config::PermissionMode;
     use uuid::Uuid;
 
     struct Env {
@@ -282,12 +283,57 @@ mod tests {
         }
 
         async fn check(&self, session: SessionId, wd: &str, access: Access) -> Decision {
-            self.gate.check(session, wd, "Shell", &access).await
+            self.check_in(None, session, wd, access).await
+        }
+
+        /// Checks `access` for a session whose own mode is `mode`.
+        async fn check_in(
+            &self,
+            mode: Option<PermissionMode>,
+            session: SessionId,
+            wd: &str,
+            access: Access,
+        ) -> Decision {
+            let session = SessionInfo {
+                id: session,
+                title: None,
+                working_dir: wd.to_string(),
+                current_dir: wd.to_string(),
+                created_at: 0,
+                archived: false,
+                last_seq: 0,
+                state: Default::default(),
+                model: None,
+                reasoning: None,
+                mode,
+            };
+
+            self.gate.check(&session, "Shell", &access).await
         }
     }
 
     fn is_ask(d: &Decision) -> bool {
         matches!(d, Decision::Ask { .. })
+    }
+
+    #[tokio::test]
+    async fn a_sessions_own_mode_decides_in_place_of_the_configs() {
+        let env = env().await;
+        let app = env.project("app").await;
+        let s = Uuid::now_v7();
+        let edit = || Access::Write(Path::new(&app).join("src/main.rs"));
+
+        let config = env.check(s, &app, edit()).await;
+        let read_only = env
+            .check_in(Some(PermissionMode::ReadOnly), s, &app, edit())
+            .await;
+        let accept_edits = env
+            .check_in(Some(PermissionMode::AcceptEdits), s, &app, edit())
+            .await;
+
+        assert!(is_ask(&config), "{config:?}");
+        assert!(matches!(read_only, Decision::Deny { .. }), "{read_only:?}");
+        assert_eq!(accept_edits, Decision::Allow);
     }
 
     #[tokio::test]

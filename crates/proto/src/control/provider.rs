@@ -153,6 +153,31 @@ impl ProviderAdd {
     }
 }
 
+/// Every model of the providers added, as their APIs report them.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProviderModels {}
+
+impl Method for ProviderModels {
+    type Service = Control;
+    const NAME: &'static str = "provider.models";
+    type Output = Models;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Models {
+    pub providers: Vec<ProviderModelList>,
+}
+
+/// One provider's models, or why they couldn't be listed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderModelList {
+    pub provider: String,
+    /// The model used when none is chosen.
+    pub default_model: String,
+    pub models: Vec<ModelInfo>,
+    pub error: Option<String>,
+}
+
 /// The providers added, without their secrets, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ProviderList {}

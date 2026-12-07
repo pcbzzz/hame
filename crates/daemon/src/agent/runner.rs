@@ -18,7 +18,7 @@ use hame_llm::{BlockKind, Event, EventStream, LlmError, Request};
 use hame_permissions::Decision;
 use hame_proto::control::session::{
     AbortReason, Answer, EventRecord, InputId, InputMode, LiveKind, LiveTool, PromptId, Question,
-    QuestionReply, SessionEvent, SessionId, TurnOutcome,
+    QuestionReply, SessionEvent, SessionId, SessionInfo, TurnOutcome,
 };
 use hame_proto::conversation::{Block, Message, StopReason};
 use hame_store::{Blobs, Store, StoreError};
@@ -294,8 +294,8 @@ impl Runner {
             return Ok(None);
         };
         let since = *self.control.interrupt.borrow();
-        let working_dir = self.working_dir().await?;
-        let choice = match self.models.choose(&working_dir).await {
+        let info = self.info().await?;
+        let choice = match self.models.choose(&info).await {
             Ok(choice) => choice,
             Err(message) => return self.end(TurnOutcome::Failed { message }).await.map(Some),
         };
@@ -320,22 +320,20 @@ impl Runner {
         })
     }
 
-    async fn working_dir(&self) -> Result<String, StoreError> {
+    async fn info(&self) -> Result<SessionInfo, StoreError> {
         let session = self.session;
 
-        Ok(self
-            .store
+        self.store
             .read(move |r| r.sessions().get(session))
             .await?
-            .ok_or(StoreError::NotFound(session))?
-            .working_dir)
+            .ok_or(StoreError::NotFound(session))
     }
 
     async fn turn(&mut self, first: InputId) -> Result<End, StoreError> {
         let session = self.session;
         let since = *self.control.interrupt.borrow();
-        let working_dir = self.working_dir().await?;
-        let choice = self.models.choose(&working_dir).await;
+        let info = self.info().await?;
+        let choice = self.models.choose(&info).await;
         let (model, reasoning) = match &choice {
             Ok(c) => (c.name.clone(), c.reasoning.clone()),
             Err(_) => (String::new(), None),
@@ -649,6 +647,7 @@ impl Runner {
         prior: &Prior,
     ) -> Result<ToolsEnd, StoreError> {
         let working_dir = ctx.working_dir.display().to_string();
+        let info = self.info().await?;
         let mut approved = Vec::new();
         let mut stopped = false;
         let calls = blocks.iter().filter_map(|b| match b {
@@ -712,10 +711,7 @@ impl Runner {
                                 continue;
                             }
                         };
-                        let decision = self
-                            .gate
-                            .check(self.session, &working_dir, name, &access)
-                            .await;
+                        let decision = self.gate.check(&info, name, &access).await;
                         if let Decision::Deny { reason } = decision {
                             let output = ToolOutput::error(format!("Permission denied: {reason}."));
                             self.tool_result(id.clone(), output).await?;
@@ -728,11 +724,7 @@ impl Runner {
             } else {
                 match &prior.prompt {
                     Some((prompt, call)) if call == id => self.answer(*prompt, since).await?,
-                    _ => match self
-                        .gate
-                        .check(self.session, &working_dir, name, &access)
-                        .await
-                    {
+                    _ => match self.gate.check(&info, name, &access).await {
                         Decision::Allow => {
                             approved.push((id.clone(), tool, input.clone()));
                             continue;

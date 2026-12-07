@@ -114,7 +114,10 @@ struct Models {
 }
 
 impl ModelSource for Models {
-    fn choose<'a>(&'a self, _working_dir: &'a str) -> BoxFuture<'a, Result<ModelChoice, String>> {
+    fn choose<'a>(
+        &'a self,
+        _session: &'a SessionInfo,
+    ) -> BoxFuture<'a, Result<ModelChoice, String>> {
         Box::pin(async move {
             if let Some(message) = &self.fail {
                 return Err(message.clone());
@@ -370,13 +373,12 @@ struct FixedGate {
 impl Gate for FixedGate {
     fn check<'a>(
         &'a self,
-        _session: SessionId,
-        working_dir: &'a str,
+        session: &'a SessionInfo,
         tool: &'a str,
         access: &'a Access,
     ) -> BoxFuture<'a, Decision> {
         Box::pin(async move {
-            let cwd = std::path::PathBuf::from(working_dir);
+            let cwd = std::path::PathBuf::from(&session.current_dir);
             let home = std::path::PathBuf::from("/home/test");
             let anchors = Anchors {
                 root: &cwd,

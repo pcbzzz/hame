@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hame_llm::{Connector, Provider};
-use hame_proto::control::provider::{ModelInfo, ProviderAdd, ProviderInfo, Secret};
+use hame_proto::control::provider::{
+    ModelInfo, ProviderAdd, ProviderInfo, ProviderModelList, Secret,
+};
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
 use hame_store::Store;
 use tracing::{info, warn};
@@ -164,6 +166,62 @@ impl ProviderService {
                 warn!(provider, error = %e, "couldn't refresh the model list; using the cached one");
                 Ok(cached)
             }
+        }
+    }
+
+    /// Every provider's models: the cached list while it's fresh, otherwise fetched again,
+    /// falling back to the cache if the provider can't be reached.
+    pub async fn all_models(&self) -> Result<Vec<ProviderModelList>, ErrorBody> {
+        let mut lists = Vec::new();
+        for provider in self.list().await? {
+            let listed = match self.connect(&provider.name).await {
+                Ok((_, adapter)) => self.models(&provider.name, &*adapter).await,
+                Err(e) => Err(e),
+            };
+            let (models, error) = match listed {
+                Ok(models) => (models, None),
+                Err(e) => (Vec::new(), Some(e)),
+            };
+            lists.push(ProviderModelList {
+                default_model: provider.provider_type.default_model().to_string(),
+                provider: provider.name,
+                models,
+                error,
+            });
+        }
+
+        Ok(lists)
+    }
+
+    async fn models(
+        &self,
+        provider: &str,
+        adapter: &dyn Provider,
+    ) -> Result<Vec<ModelInfo>, String> {
+        let (cached, fetched_at) = {
+            let provider = provider.to_string();
+            self.store
+                .read(move |tx| {
+                    Ok((
+                        tx.models().list(&provider)?,
+                        tx.models().fetched_at(&provider)?,
+                    ))
+                })
+                .await
+                .map_err(|e| e.to_string())?
+        };
+        let fresh = fetched_at.is_some_and(|t| now_ms() - t < MODEL_LIST_TTL.as_millis() as i64);
+        if fresh {
+            return Ok(cached);
+        }
+
+        match self.refresh_models(provider, adapter).await {
+            Ok(models) => Ok(models),
+            Err(e) if !cached.is_empty() => {
+                warn!(provider, error = %e, "couldn't refresh the model list; using the cached one");
+                Ok(cached)
+            }
+            Err(e) => Err(e),
         }
     }
 

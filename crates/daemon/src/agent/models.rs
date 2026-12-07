@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use hame_llm::Provider;
+use hame_proto::control::session::SessionInfo;
 
 use crate::config::ConfigService;
 use crate::providers::ProviderService;
@@ -25,27 +26,31 @@ pub(crate) struct ModelChoice {
 
 /// Picks the model for a turn. An interface so tests can supply a scripted model.
 pub(crate) trait ModelSource: Send + Sync {
-    fn choose<'a>(&'a self, working_dir: &'a str) -> BoxFuture<'a, Result<ModelChoice, String>>;
+    fn choose<'a>(&'a self, session: &'a SessionInfo)
+    -> BoxFuture<'a, Result<ModelChoice, String>>;
 }
 
-/// The real source: config for the model and reasoning level, the providers added for the
-/// rest.
+/// The real source: the session's own model and reasoning level, else the config's, and the
+/// providers added for the rest.
 pub(crate) struct ConfiguredModels {
     pub config: Arc<ConfigService>,
     pub providers: Arc<ProviderService>,
 }
 
 impl ModelSource for ConfiguredModels {
-    fn choose<'a>(&'a self, working_dir: &'a str) -> BoxFuture<'a, Result<ModelChoice, String>> {
+    fn choose<'a>(
+        &'a self,
+        session: &'a SessionInfo,
+    ) -> BoxFuture<'a, Result<ModelChoice, String>> {
         Box::pin(async move {
             let (resolution, _) = self
                 .config
-                .resolve(working_dir)
+                .resolve(&session.working_dir)
                 .await
                 .map_err(|e| e.message)?;
             let settings = resolution.settings;
-            let name = match settings.model {
-                Some(model) => model.value,
+            let name = match session.model.clone().or(settings.model.map(|m| m.value)) {
+                Some(model) => model,
                 None => self.default_model().await?,
             };
             let (provider_name, model) = name
@@ -63,7 +68,10 @@ impl ModelSource for ConfiguredModels {
                     .and_then(|m| m.max_output_tokens)
                     .unwrap_or(DEFAULT_MAX_TOKENS),
                 model: model.to_string(),
-                reasoning: settings.reasoning.map(|r| r.value),
+                reasoning: session
+                    .reasoning
+                    .clone()
+                    .or(settings.reasoning.map(|r| r.value)),
                 provider: adapter,
                 name,
             })

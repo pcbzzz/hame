@@ -8,6 +8,7 @@ pub(crate) mod tasks;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use hame_proto::control::config::PermissionMode;
 use hame_proto::control::session::{
     EventRecord, Seq, SessionEvent, SessionId, SessionInfo, SessionState, TurnOutcome,
 };
@@ -26,8 +27,8 @@ pub struct Written {
 }
 
 /// The `sessions` columns [`SessionInfo::from_row`] reads.
-const COLUMNS: &str =
-    "id, title, working_dir, current_dir, created_at, archived_at, last_seq, state";
+const COLUMNS: &str = "id, title, working_dir, current_dir, created_at, archived_at, last_seq, \
+     state, model, reasoning, mode";
 
 /// Sessions and their event logs.
 #[derive(Debug)]
@@ -260,6 +261,16 @@ impl Sessions<'_> {
                     params![id, dir],
                 )?;
             }
+            SessionEvent::SettingsChanged {
+                model,
+                reasoning,
+                mode,
+            } => {
+                conn.execute(
+                    "UPDATE sessions SET model = ?2, reasoning = ?3, mode = ?4 WHERE id = ?1",
+                    params![id, model, reasoning, mode.map(Named)],
+                )?;
+            }
             SessionEvent::TurnStarted { .. }
             | SessionEvent::PermissionAnswered { .. }
             | SessionEvent::QuestionAnswered { .. } => {
@@ -323,6 +334,11 @@ impl FromRow for SessionInfo {
             archived: row.get::<_, Option<i64>>("archived_at")?.is_some(),
             last_seq: row.get("last_seq")?,
             state: row.get::<_, Named<SessionState>>("state")?.0,
+            model: row.get("model")?,
+            reasoning: row.get("reasoning")?,
+            mode: row
+                .get::<_, Option<Named<PermissionMode>>>("mode")?
+                .map(|m| m.0),
         })
     }
 }

@@ -10,7 +10,8 @@ use hame_client::{Client, ConnectOptions, Connection, FeedItem, SessionFeed};
 use hame_proto::control::DaemonStatus;
 use hame_proto::control::config::ProjectAdd;
 use hame_proto::control::session::{
-    SessionArchive, SessionCreate, SessionList, SessionRename, SessionSubscribe, SessionUnarchive,
+    SessionArchive, SessionCreate, SessionList, SessionRename, SessionSetDir, SessionSubscribe,
+    SessionUnarchive,
 };
 use hame_proto::control::session::{SessionEvent, SessionInfo, SubscriptionItem};
 use hame_proto::rpc::client;
@@ -384,4 +385,24 @@ async fn a_feed_resumes_after_a_daemon_restart_with_only_the_events_it_missed() 
         (2, SessionEvent::Renamed { .. })
     ));
     assert_eq!(item().await, SubscriptionItem::CaughtUp { seq: 2 });
+}
+
+#[tokio::test]
+async fn a_sessions_folder_moves_only_inside_its_project() {
+    let home = Home::new();
+    let client = home.client().await;
+    let session = new_session(&home, &client, None).await;
+    std::fs::create_dir_all(home.folder("project").join("src")).unwrap();
+    std::fs::create_dir_all(home.folder("elsewhere")).unwrap();
+    let move_to = |dir: &str| SessionSetDir {
+        session: session.id,
+        dir: dir.into(),
+    };
+
+    let inside = client.call(move_to("src")).await.unwrap();
+    let outside = client.call(move_to("../../elsewhere")).await;
+
+    let src = dunce::canonicalize(home.folder("project").join("src")).unwrap();
+    assert_eq!(inside.current_dir, src.display().to_string());
+    assert!(matches!(outside, Err(client::Error::Remote(e)) if e.code == ErrorCode::InvalidParams));
 }

@@ -27,7 +27,10 @@ const MIGRATIONS: &[M<'static>] = &[
         created_at  INTEGER NOT NULL,
         archived_at INTEGER,
         last_seq    INTEGER NOT NULL,
-        state       TEXT    NOT NULL DEFAULT 'idle'
+        state       TEXT    NOT NULL DEFAULT 'idle',
+        model       TEXT,
+        reasoning   TEXT,
+        mode        TEXT
     ) STRICT;
 
     CREATE TABLE events (

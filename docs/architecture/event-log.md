@@ -54,6 +54,8 @@ events(
 | `input.mode_changed` | item id, mode | only while it's in the inbox |
 | `input.cancelled` | item id | only while it's in the inbox |
 | `input.delivered` | item id, text, mode | leaves the inbox and enters the conversation in one event, so delivery is atomic |
+| `session.settings_changed` | the session's own model, reasoning level and permission mode, each unset to follow the config | projected onto the session; `session.set_model` and `session.set_mode` |
+| `session.current_dir_changed` | folder | where tools run next; `session.set_dir` moves it within the project |
 | `turn.started` | model, reasoning level | the session is running |
 | `response.started` | model | one model response; its `seq` identifies it to live deltas |
 | `block.completed` | index, block | a finished block of the current response |

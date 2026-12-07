@@ -13,6 +13,7 @@ use uuid::Uuid;
 use crate::conversation::{Attachment, Block, StopReason, Usage};
 
 use crate::control::Control;
+use crate::control::config::PermissionMode;
 use crate::rpc::{Done, Method, Streaming};
 
 pub type SessionId = Uuid;
@@ -204,6 +205,15 @@ pub struct SessionInfo {
     pub last_seq: Seq,
     #[serde(default)]
     pub state: SessionState,
+
+    /// The session's own model (`provider/model`), reasoning level and permission mode, in
+    /// place of the config's; `None` follows the config.
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub reasoning: Option<String>,
+    #[serde(default)]
+    pub mode: Option<PermissionMode>,
 }
 
 /// One stored event with its position.
@@ -253,6 +263,13 @@ pub enum SessionEvent {
     /// else (or back in the session's working directory).
     #[serde(rename = "session.current_dir_changed")]
     CurrentDirChanged { dir: String },
+    /// The session's own model, reasoning level and mode, each `None` to follow the config.
+    #[serde(rename = "session.settings_changed")]
+    SettingsChanged {
+        model: Option<String>,
+        reasoning: Option<String>,
+        mode: Option<PermissionMode>,
+    },
     #[serde(rename = "turn.started")]
     TurnStarted {
         model: String,
@@ -586,6 +603,47 @@ pub struct Tasks {
 }
 
 /// Stops the running turn (stream and tools); the inbox is kept.
+/// Sets the session's own model and reasoning level; `None` follows the config.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionSetModel {
+    pub session: SessionId,
+    /// `provider/model`.
+    pub model: Option<String>,
+    pub reasoning: Option<String>,
+}
+
+impl Method for SessionSetModel {
+    type Service = Control;
+    const NAME: &'static str = "session.set_model";
+    type Output = SessionInfo;
+}
+
+/// Sets the session's own permission mode; `None` follows the config.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionSetMode {
+    pub session: SessionId,
+    pub mode: Option<PermissionMode>,
+}
+
+impl Method for SessionSetMode {
+    type Service = Control;
+    const NAME: &'static str = "session.set_mode";
+    type Output = SessionInfo;
+}
+
+/// Moves the session's current folder, inside its project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionSetDir {
+    pub session: SessionId,
+    pub dir: String,
+}
+
+impl Method for SessionSetDir {
+    type Service = Control;
+    const NAME: &'static str = "session.set_dir";
+    type Output = SessionInfo;
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionInterrupt {
     pub session: SessionId,

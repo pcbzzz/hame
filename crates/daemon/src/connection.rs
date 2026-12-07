@@ -10,12 +10,14 @@ use hame_proto::control::config::{
     ConfigResolve, ConfigSubscribe, ProjectAdd, ProjectList, ProjectRemove, Projects, Resolution,
     WorkspaceAdd, WorkspaceList, WorkspaceRemove, Workspaces,
 };
-use hame_proto::control::provider::{ProviderAdd, ProviderList, ProviderRemove, Providers};
+use hame_proto::control::provider::{
+    Models, ProviderAdd, ProviderList, ProviderModels, ProviderRemove, Providers,
+};
 use hame_proto::control::session::{
     History, InputCancel, InputEdit, InputSend, InputSent, InputSetMode, PermissionAnswer,
     QuestionAnswer, SessionArchive, SessionCreate, SessionEvent, SessionHistory, SessionInfo,
-    SessionInterrupt, SessionList, SessionRename, SessionSubscribe, SessionTasks, SessionUnarchive,
-    Sessions, SubscriptionItem, Tasks,
+    SessionInterrupt, SessionList, SessionRename, SessionSetDir, SessionSetMode, SessionSetModel,
+    SessionSubscribe, SessionTasks, SessionUnarchive, Sessions, SubscriptionItem, Tasks,
 };
 use hame_proto::control::{Control, DaemonRestart, DaemonShutdown, DaemonStatus, Status};
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
@@ -107,6 +109,32 @@ impl Handler for ControlHandler {
                     Ok(Sessions { sessions })
                 })
                 .await;
+            }
+            SessionSetModel::NAME => {
+                call.run(async |p: SessionSetModel| self.set_model(p).await)
+                    .await;
+            }
+            SessionSetMode::NAME => {
+                call.run(async |p: SessionSetMode| {
+                    let id = p.session;
+                    Ok(store
+                        .write(move |w| {
+                            let session = w.sessions().get(id)?.ok_or(StoreError::NotFound(id))?;
+                            let event = SessionEvent::SettingsChanged {
+                                model: session.model,
+                                reasoning: session.reasoning,
+                                mode: p.mode,
+                            };
+                            w.sessions().append(id, event)
+                        })
+                        .await?
+                        .session)
+                })
+                .await;
+            }
+            SessionSetDir::NAME => {
+                call.run(async |p: SessionSetDir| self.set_dir(p).await)
+                    .await;
             }
             SessionRename::NAME => {
                 call.run(async |p: SessionRename| {
@@ -280,6 +308,13 @@ impl Handler for ControlHandler {
                 })
                 .await;
             }
+            ProviderModels::NAME => {
+                call.run(async |_: ProviderModels| {
+                    let providers = shared.providers.all_models().await?;
+                    Ok(Models { providers })
+                })
+                .await;
+            }
             ProviderList::NAME => {
                 call.run(async |_: ProviderList| {
                     let providers = shared.providers.list().await?;
@@ -323,6 +358,73 @@ impl ControlHandler {
             .await?;
 
         Ok(created.session)
+    }
+
+    /// Sets the session's own model, after checking its provider has been added.
+    async fn set_model(&self, params: SessionSetModel) -> Result<SessionInfo, ErrorBody> {
+        if let Some(model) = &params.model {
+            let invalid = |message: String| ErrorBody::new(ErrorCode::InvalidParams, message);
+            let (provider, _) = model.split_once('/').ok_or_else(|| {
+                invalid(format!(
+                    "model `{model}` should be written as provider/model"
+                ))
+            })?;
+            let providers = self.shared.providers.list().await?;
+            if !providers.iter().any(|p| p.name == provider) {
+                return Err(invalid(format!("there's no provider named `{provider}`")));
+            }
+        }
+        let id = params.session;
+        let written = self
+            .shared
+            .store
+            .write(move |w| {
+                let session = w.sessions().get(id)?.ok_or(StoreError::NotFound(id))?;
+                let event = SessionEvent::SettingsChanged {
+                    model: params.model,
+                    reasoning: params.reasoning,
+                    mode: session.mode,
+                };
+                w.sessions().append(id, event)
+            })
+            .await?;
+
+        Ok(written.session)
+    }
+
+    /// Moves the session's current folder: `dir` is taken from the current folder and must
+    /// stay inside the session's project.
+    async fn set_dir(&self, params: SessionSetDir) -> Result<SessionInfo, ErrorBody> {
+        let id = params.session;
+        let session = self
+            .shared
+            .store
+            .read(move |r| r.sessions().get(id))
+            .await?
+            .ok_or(StoreError::NotFound(id))?;
+        let target = std::path::Path::new(&session.current_dir).join(&params.dir);
+        let (target, dir) = self
+            .shared
+            .config
+            .locate(&target.display().to_string())
+            .await?;
+        let (home, _) = self.shared.config.locate(&session.working_dir).await?;
+        if target.project.is_none() || target.project != home.project {
+            return Err(ErrorBody::new(
+                ErrorCode::InvalidParams,
+                format!("{} is outside the session's project", dir.display()),
+            ));
+        }
+        let event = SessionEvent::CurrentDirChanged {
+            dir: dir.display().to_string(),
+        };
+
+        Ok(self
+            .shared
+            .store
+            .write(move |w| w.sessions().append(id, event))
+            .await?
+            .session)
     }
 
     /// Refuses provider changes from remote clients.

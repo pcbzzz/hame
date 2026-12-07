@@ -142,6 +142,7 @@ impl Builder {
             | SessionEvent::QuestionAsked { .. }
             | SessionEvent::QuestionAnswered { .. }
             | SessionEvent::CurrentDirChanged { .. }
+            | SessionEvent::SettingsChanged { .. }
             | SessionEvent::Renamed { .. }
             | SessionEvent::Archived
             | SessionEvent::Unarchived
