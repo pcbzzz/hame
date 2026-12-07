@@ -105,12 +105,12 @@ A waiting item shows a clickable `[send now]`, the same as Ctrl+Enter, for termi
 
 /compact, /fork and /rewind come with compaction and forks.
 
-**Daemon work this needs:**
-- `session.set_model`, `session.set_mode` and `provider.models`: in protocol.md's phase 1 list, not built. A session's own model, reasoning level and mode override the config file's for that session and are recorded as events.
+**Daemon calls the TUI uses** beyond sessions, input and prompts:
+- `session.set_model`, `session.set_mode` and `provider.models`: a session's own model, reasoning level and mode override the config file's for that session, recorded as `session.settings_changed`.
 - `session.set_dir` for /cd.
-- `files.search` for `@`: walks the folder with the `ignore` crate (following ignore files) and fuzzy-matches with `nucleo-matcher`. A folder's list is reused for 5 s, because a 72k-file tree walks in 130–180 ms against 5 ms to match. fff was the first choice, but every crates.io release is a nightly tag, the newest didn't compile, and it brings libgit2, LMDB and a file watcher.
-- `blob.put` and attachments on `input.send`, for pasted images: the image is stored like any other attachment and the message refers to it.
-- `session.shell` for `!`: runs a command in the session's shell through the supervisor, records the command and its output as an event, and the next request includes them.
+- `files.search` for `@`: walks the folder with the `ignore` crate (following ignore files) and fuzzy-matches with `nucleo-matcher`. A folder's list is reused for 5 s, because a 72k-file tree walks in 130–180 ms against 5 ms to match. Not fff: its crates.io releases are all nightly tags, the newest didn't compile, and it brings libgit2, LMDB and a file watcher.
+- `blob.put` for pasted images, then carried by `input.send` as attachments.
+- `session.shell` for `!`: the daemon owns the command, not the call, so it outlives the client and a daemon restart (the next daemon waits on it, like a tool call's command). An interrupt stops it, and so does the 10-minute limit, the Bash tool's longest. Its output reaches the model with the next delivered message.
 
 **First run.** No provider: a short screen picks a provider type, takes the key at a hidden field and calls `provider.add` (verified). Folder not trusted: the same screen asks to trust it as a project. Both are also `/login` and `/trust` later.
 

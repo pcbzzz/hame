@@ -8,7 +8,8 @@
 use std::collections::{HashMap, HashSet};
 
 use hame_proto::control::session::{
-    AbortReason, Answer, InputKind, InputMode, PromptId, QuestionReply, SessionEvent, TurnOutcome,
+    AbortReason, Answer, InputKind, InputMode, PromptId, QuestionReply, SessionEvent, ShellEnd,
+    TurnOutcome,
 };
 use hame_proto::conversation::{Block, Message, Role, StopReason};
 
@@ -20,6 +21,42 @@ pub(crate) fn steer_text(text: &str) -> String {
         "The user sent this message while you were working:\n{text}\n\nThis is how messages \
          sent mid-turn reach you: inside the running turn, alongside the latest tool results, \
          rather than as a new turn. Take it into account as you continue."
+    )
+}
+
+/// A person's `!` command and its output, as the model is told it.
+fn shell_text(command: &str, output: &str, lines_left: u64, end: &ShellEnd) -> String {
+    let mut shown = format!("$ {command}");
+    let output = output.trim_end_matches('\n');
+    if !output.is_empty() {
+        shown = format!("{shown}\n{output}");
+    }
+    if lines_left > 0 {
+        shown = format!("{shown}\n[{lines_left} more lines not shown]");
+    }
+    let how = match end {
+        ShellEnd::Exited { code: Some(0), .. }
+        | ShellEnd::Exited {
+            code: None,
+            signal: None,
+        } => String::new(),
+        ShellEnd::Exited {
+            code: Some(code), ..
+        } => format!("\nIt exited with code {code}."),
+        ShellEnd::Exited {
+            signal: Some(signal),
+            ..
+        } => {
+            format!("\nIt was ended by signal {signal}.")
+        }
+        ShellEnd::Interrupted => "\nThe user stopped it.".to_string(),
+        ShellEnd::TimedOut => "\nIt was stopped at the time limit.".to_string(),
+        ShellEnd::Lost => "\nIt was lost: the process supervisor stopped while it ran.".to_string(),
+        ShellEnd::Failed { message } => format!("\nIt couldn't start: {message}"),
+    };
+
+    format!(
+        "The user ran this command in the session's shell:\n<user-shell>\n{shown}\n</user-shell>{how}"
     )
 }
 
@@ -55,6 +92,11 @@ struct Builder {
     /// Whether a turn is running. A steer delivered outside one (it started the turn) is
     /// an ordinary message.
     in_turn: bool,
+    /// Running `!` commands, by id.
+    shells: HashMap<String, String>,
+    /// Ended `!` commands, carried by the next delivered message so they never land
+    /// between a tool call and its result.
+    shell_runs: Vec<Block>,
 }
 
 impl Builder {
@@ -74,7 +116,26 @@ impl Builder {
                 let images = attachments.iter().map(|attachment| Block::Image {
                     attachment: attachment.clone(),
                 });
-                self.push(Role::User, images.chain([Block::text(text)]).collect());
+                let shell_runs = std::mem::take(&mut self.shell_runs);
+                let blocks = shell_runs
+                    .into_iter()
+                    .chain(images)
+                    .chain([Block::text(text)]);
+                self.push(Role::User, blocks.collect());
+            }
+            SessionEvent::ShellStarted { id, command } => {
+                self.shells.insert(id.clone(), command.clone());
+            }
+            SessionEvent::ShellEnded {
+                id,
+                output,
+                lines_left,
+                end,
+            } => {
+                if let Some(command) = self.shells.remove(id) {
+                    let text = shell_text(&command, output, *lines_left, end);
+                    self.shell_runs.push(Block::text(text));
+                }
             }
             SessionEvent::ResponseStarted { .. } => self.response = Some(Vec::new()),
             SessionEvent::BlockCompleted { block, .. } => {

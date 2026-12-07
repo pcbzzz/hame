@@ -308,6 +308,7 @@ impl Shared {
             store.clone(),
             Arc::clone(&shells),
             wake,
+            shutdown.subscribe(),
         );
 
         let providers = Arc::new(providers::ProviderService::new(

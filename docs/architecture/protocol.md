@@ -116,7 +116,7 @@ Who's connecting:
 
 | Area | Calls |
 |---|---|
-| Sessions | create (in a trusted project), list, rename, archive, subscribe (the newest page after a cursor, then live), page back through history, set the session's own model and reasoning level (`session.set_model`) and mode (`session.set_mode`), move its folder (`session.set_dir`) |
+| Sessions | create (in a trusted project), list, rename, archive, subscribe (the newest page after a cursor, then live), page back through history, set the session's own model and reasoning level (`session.set_model`) and mode (`session.set_mode`), move its folder (`session.set_dir`), run a person's `!` command (`session.shell`) |
 | Attachments | store an image for a message to carry (`blob.put`); fetch an attachment by hash (`blob.get`) |
 | Files | fuzzy-search a folder's files for the `@` picker (`files.search`) |
 | Config | resolve or subscribe to a folder's effective settings; add, remove or list projects (trust) and workspaces |

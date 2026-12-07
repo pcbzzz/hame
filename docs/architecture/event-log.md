@@ -56,6 +56,8 @@ events(
 | `input.delivered` | item id, text, attachments, mode | leaves the inbox and enters the conversation in one event, so delivery is atomic |
 | `session.settings_changed` | the session's own model, reasoning level and permission mode, each unset to follow the config | projected onto the session; `session.set_model` and `session.set_mode` |
 | `session.current_dir_changed` | folder | where tools run next; `session.set_dir` moves it within the project |
+| `shell.started` | id, command | a person's `!` command (`session.shell`), run under the supervisor in the session's shell and folder |
+| `shell.ended` | id, start of the output, lines left out, how it ended (exit code or signal, interrupted, timed out, lost, failed to start) | the next delivered message carries the command and output to the model, so it never lands between a tool call and its result |
 | `turn.started` | model, reasoning level | the session is running |
 | `response.started` | model | one model response; its `seq` identifies it to live deltas |
 | `block.completed` | index, block | a finished block of the current response |

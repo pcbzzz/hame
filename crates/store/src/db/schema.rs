@@ -105,7 +105,8 @@ const MIGRATIONS: &[M<'static>] = &[
     CREATE TABLE commands (
         id         TEXT PRIMARY KEY,
         session    BLOB    NOT NULL REFERENCES sessions(id),
-        background INTEGER NOT NULL
+        background INTEGER NOT NULL,
+        by_user    INTEGER NOT NULL
     ) STRICT;
     ",
     ),

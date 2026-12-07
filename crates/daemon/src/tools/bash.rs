@@ -100,6 +100,7 @@ pub(super) async fn run(
         shell,
         command: input.command,
         background: input.run_in_background,
+        by_user: false,
         timeout,
     };
 

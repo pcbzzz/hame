@@ -268,6 +268,20 @@ pub enum SessionEvent {
     /// else (or back in the session's working directory).
     #[serde(rename = "session.current_dir_changed")]
     CurrentDirChanged { dir: String },
+    /// A person's `!` command started in the session's shell.
+    #[serde(rename = "shell.started")]
+    ShellStarted { id: String, command: String },
+    /// It ended. The next message delivered carries the command and its output to the
+    /// model.
+    #[serde(rename = "shell.ended")]
+    ShellEnded {
+        id: String,
+        /// The start of its output, stdout and stderr together.
+        output: String,
+        /// Lines left out after `output`.
+        lines_left: u64,
+        end: ShellEnd,
+    },
     /// The session's own model, reasoning level and mode, each `None` to follow the config.
     #[serde(rename = "session.settings_changed")]
     SettingsChanged {
@@ -636,6 +650,43 @@ impl Method for SessionSetMode {
     type Service = Control;
     const NAME: &'static str = "session.set_mode";
     type Output = SessionInfo;
+}
+
+/// How a `!` command ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ShellEnd {
+    Exited {
+        code: Option<i32>,
+        signal: Option<i32>,
+    },
+    /// Stopped by an interrupt.
+    Interrupted,
+    /// Stopped at the time limit.
+    TimedOut,
+    /// The process supervisor stopped while it ran.
+    Lost,
+    /// It couldn't start.
+    Failed { message: String },
+}
+
+/// Runs a person's `!` command in the session's shell and folder, recorded as
+/// `shell.started` and `shell.ended`. Answered once it has started; an interrupt stops it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellRun {
+    pub session: SessionId,
+    pub command: String,
+}
+
+impl Method for ShellRun {
+    type Service = Control;
+    const NAME: &'static str = "session.shell";
+    type Output = ShellRunning;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellRunning {
+    pub id: String,
 }
 
 /// Moves the session's current folder, inside its project.

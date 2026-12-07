@@ -20,8 +20,11 @@ use std::time::Duration;
 
 use hame_platform::fs::PrivatePath;
 use hame_platform::paths::Paths;
-use hame_proto::control::session::{InboxItem, InputKind, InputMode, SessionEvent, SessionId};
+use hame_proto::control::session::{
+    InboxItem, InputKind, InputMode, SessionEvent, SessionId, ShellEnd,
+};
 use hame_proto::rpc::client::Subscription;
+use hame_proto::rpc::message::{ErrorBody, ErrorCode};
 use hame_proto::supervisor::{
     Forget, List, ProcessInfo, ProcessState, Signal, Spawn, StopSignal, Watch,
 };
@@ -36,6 +39,9 @@ use shell::Shells;
 
 /// How long a stopped command gets to exit after SIGTERM before it's killed.
 const STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// A person's `!` command is stopped after this long, the Bash tool's longest timeout.
+const USER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// The most output a result shows, in characters (Claude Code's Bash limit); the rest stays
 /// in the output file.
@@ -57,6 +63,8 @@ pub(crate) struct Run {
     pub shell: RunShell,
     pub command: String,
     pub background: bool,
+    /// A person's `!` command rather than a tool call's.
+    pub by_user: bool,
     pub timeout: Duration,
 }
 
@@ -136,6 +144,11 @@ pub(crate) struct CommandService {
     waiters: Mutex<HashMap<String, oneshot::Sender<ProcessInfo>>>,
     /// Sessions given a notice, to start a turn if they're idle.
     wake: mpsc::UnboundedSender<SessionId>,
+
+    /// Running `!` commands, by id: their session and what stops them.
+    user_runs: Mutex<HashMap<String, (SessionId, oneshot::Sender<()>)>>,
+    /// Set when the daemon stops: a `!` command keeps running, for the next daemon.
+    shutdown: watch::Receiver<bool>,
 }
 
 impl std::fmt::Debug for CommandService {
@@ -151,6 +164,7 @@ impl CommandService {
         store: Arc<Store>,
         shells: Arc<Shells>,
         wake: mpsc::UnboundedSender<SessionId>,
+        shutdown: watch::Receiver<bool>,
     ) -> Arc<Self> {
         Arc::new(Self {
             paths,
@@ -160,6 +174,8 @@ impl CommandService {
             supervisor: tokio::sync::Mutex::new(None),
             waiters: Mutex::new(HashMap::new()),
             wake,
+            user_runs: Mutex::new(HashMap::new()),
+            shutdown,
         })
     }
 
@@ -171,14 +187,14 @@ impl CommandService {
         interrupted: &[SessionId],
     ) -> Result<(), StoreError> {
         let interrupted = interrupted.to_vec();
-        let (left, stop) = self
+        let (left, stop, by_user) = self
             .store
             .read(move |r| {
                 let mut stop = Vec::new();
                 for session in interrupted {
                     stop.extend(r.commands().foreground(session)?);
                 }
-                Ok((r.commands().any()?, stop))
+                Ok((r.commands().any()?, stop, r.commands().by_user()?))
             })
             .await?;
         if !left {
@@ -191,6 +207,12 @@ impl CommandService {
         for command in stop {
             info!(id = %command.id, "stopping a command whose turn was interrupted");
             self.stop(&command.id).await;
+        }
+        // Waits on each again; the command text isn't needed for one already started.
+        for command in by_user {
+            if let Some(shell) = self.user_shell() {
+                self.watch_user(command.session, command.id, shell, String::new());
+            }
         }
 
         Ok(())
@@ -297,6 +319,124 @@ impl CommandService {
         }
     }
 
+    /// Starts a person's `!` command in the session's shell, recorded as `shell.started`;
+    /// `shell.ended` follows once it ends, is interrupted or reaches its time limit.
+    pub(crate) async fn run_for_user(
+        self: &Arc<Self>,
+        session: SessionId,
+        command: String,
+    ) -> Result<String, ErrorBody> {
+        let shell = self.user_shell().ok_or_else(|| {
+            ErrorBody::new(ErrorCode::InvalidParams, "no shell to run commands in")
+        })?;
+        let id = format!("shell_{}", Uuid::now_v7().simple());
+        let event = SessionEvent::ShellStarted {
+            id: id.clone(),
+            command: command.clone(),
+        };
+        self.store
+            .write(move |w| w.sessions().append(session, event))
+            .await?;
+
+        self.watch_user(session, id.clone(), shell, command);
+
+        Ok(id)
+    }
+
+    /// Stops a session's running `!` commands.
+    pub(crate) fn interrupt_user(&self, session: SessionId) {
+        let mut runs = self.user_runs.lock().expect("user runs poisoned");
+        let ids: Vec<String> = runs
+            .iter()
+            .filter(|(_, (s, _))| *s == session)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            if let Some((_, stop)) = runs.remove(&id) {
+                let _ = stop.send(());
+            }
+        }
+    }
+
+    /// The shell `!` commands run in: the login shell, else PowerShell.
+    fn user_shell(&self) -> Option<RunShell> {
+        match (self.shells.kind(), self.shells.powershell()) {
+            (Some(_), _) => Some(RunShell::Bash),
+            (None, Some(_)) => Some(RunShell::PowerShell),
+            (None, None) => None,
+        }
+    }
+
+    /// Runs (or, after a restart, waits on) a `!` command and records its end. Dropping
+    /// the run on an interrupt stops the command; a stopping daemon leaves it running.
+    fn watch_user(
+        self: &Arc<Self>,
+        session: SessionId,
+        id: String,
+        shell: RunShell,
+        command: String,
+    ) {
+        let (stop, stopped) = oneshot::channel();
+        self.user_runs
+            .lock()
+            .expect("user runs poisoned")
+            .insert(id.clone(), (session, stop));
+        let run = Run {
+            session,
+            id: id.clone(),
+            shell,
+            command,
+            background: false,
+            by_user: true,
+            timeout: USER_TIMEOUT,
+        };
+        let service = Arc::clone(self);
+
+        tokio::spawn(async move {
+            let file = service.output_file(session, &id);
+            let ran = tokio::select! {
+                ran = service.run(run, service.shutdown.clone()) => Some(ran),
+                _ = stopped => None,
+            };
+            let (output, end) = match ran {
+                Some(Ok(Outcome::Exited { state, output, .. })) => {
+                    let end = match state {
+                        ProcessState::Exited { code, signal, .. } => {
+                            ShellEnd::Exited { code, signal }
+                        }
+                        ProcessState::Lost { .. } | ProcessState::Running => ShellEnd::Lost,
+                    };
+                    (output, end)
+                }
+                Some(Ok(Outcome::Background { .. })) => {
+                    service.stop(&id).await;
+                    (Output::read(&file), ShellEnd::TimedOut)
+                }
+                Some(Err(message)) => (Output::read(&file), ShellEnd::Failed { message }),
+                None => (Output::read(&file), ShellEnd::Interrupted),
+            };
+            service
+                .user_runs
+                .lock()
+                .expect("user runs poisoned")
+                .remove(&id);
+
+            let event = SessionEvent::ShellEnded {
+                id: id.clone(),
+                output: output.text,
+                lines_left: output.lines_left as u64,
+                end,
+            };
+            if let Err(e) = service
+                .store
+                .write(move |w| w.sessions().append(session, event))
+                .await
+            {
+                warn!(%id, error = %e, "couldn't record the end of a ! command");
+            }
+        });
+    }
+
     /// Whether a command with this id is waiting to have its end handled.
     pub(crate) async fn known(&self, id: &str) -> bool {
         let id = id.to_string();
@@ -376,6 +516,7 @@ impl CommandService {
             id: run.id.clone(),
             session,
             background: run.background,
+            by_user: run.by_user,
         };
         self.store
             .write(move |w| w.commands().add(&command))

@@ -18,7 +18,8 @@ use hame_proto::control::session::{
     History, InputCancel, InputEdit, InputSend, InputSent, InputSetMode, PermissionAnswer,
     QuestionAnswer, SessionArchive, SessionCreate, SessionEvent, SessionHistory, SessionInfo,
     SessionInterrupt, SessionList, SessionRename, SessionSetDir, SessionSetMode, SessionSetModel,
-    SessionSubscribe, SessionTasks, SessionUnarchive, Sessions, SubscriptionItem, Tasks,
+    SessionSubscribe, SessionTasks, SessionUnarchive, Sessions, ShellRun, ShellRunning,
+    SubscriptionItem, Tasks,
 };
 use hame_proto::control::{Control, DaemonRestart, DaemonShutdown, DaemonStatus, Status};
 use hame_proto::conversation::Attachment;
@@ -194,6 +195,13 @@ impl Handler for ControlHandler {
                 })
                 .await;
             }
+            ShellRun::NAME => {
+                call.run(async |p: ShellRun| {
+                    let id = shared.commands.run_for_user(p.session, p.command).await?;
+                    Ok(ShellRunning { id })
+                })
+                .await;
+            }
             SessionInterrupt::NAME => {
                 call.run(async |p: SessionInterrupt| {
                     store
@@ -201,6 +209,7 @@ impl Handler for ControlHandler {
                         .await?
                         .ok_or(StoreError::NotFound(p.session))?;
                     shared.agents.interrupt(p.session);
+                    shared.commands.interrupt_user(p.session);
                     Ok(Done {})
                 })
                 .await;

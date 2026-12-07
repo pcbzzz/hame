@@ -16,6 +16,8 @@ pub struct Command {
     pub session: SessionId,
     /// Whether its call already returned; its exit is then told as a notice.
     pub background: bool,
+    /// A person's `!` command rather than a tool call's.
+    pub by_user: bool,
 }
 
 /// Sessions' running commands.
@@ -26,8 +28,13 @@ impl Commands<'_> {
     /// Records a command before it starts.
     pub fn add(&self, command: &Command) -> Result<(), StoreError> {
         self.0.conn.execute(
-            "INSERT INTO commands (id, session, background) VALUES (?1, ?2, ?3)",
-            params![command.id, command.session, command.background],
+            "INSERT INTO commands (id, session, background, by_user) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                command.id,
+                command.session,
+                command.background,
+                command.by_user
+            ],
         )?;
 
         Ok(())
@@ -36,7 +43,7 @@ impl Commands<'_> {
     pub fn get(&self, id: &str) -> Result<Option<Command>, StoreError> {
         self.0
             .conn
-            .prepare_cached("SELECT id, session, background FROM commands WHERE id = ?1")?
+            .prepare_cached("SELECT id, session, background, by_user FROM commands WHERE id = ?1")?
             .query_row([id], Command::from_row)
             .optional()
             .map_err(Into::into)
@@ -52,13 +59,23 @@ impl Commands<'_> {
             .map_err(Into::into)
     }
 
-    /// A session's commands whose calls are still waiting on them.
+    /// A session's tool calls' commands whose calls are still waiting on them.
     pub fn foreground(&self, session: SessionId) -> Result<Vec<Command>, StoreError> {
         let mut stmt = self.0.conn.prepare_cached(
-            "SELECT id, session, background FROM commands
-             WHERE session = ?1 AND background = 0 ORDER BY id",
+            "SELECT id, session, background, by_user FROM commands
+             WHERE session = ?1 AND background = 0 AND by_user = 0 ORDER BY id",
         )?;
         let rows = stmt.query_map([session], Command::from_row)?;
+
+        rows.collect::<Result<_, _>>().map_err(Into::into)
+    }
+
+    /// Every session's `!` commands.
+    pub fn by_user(&self) -> Result<Vec<Command>, StoreError> {
+        let mut stmt = self.0.conn.prepare_cached(
+            "SELECT id, session, background, by_user FROM commands WHERE by_user = 1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], Command::from_row)?;
 
         rows.collect::<Result<_, _>>().map_err(Into::into)
     }
@@ -77,7 +94,7 @@ impl Commands<'_> {
         self.0
             .conn
             .query_row(
-                "DELETE FROM commands WHERE id = ?1 RETURNING id, session, background",
+                "DELETE FROM commands WHERE id = ?1 RETURNING id, session, background, by_user",
                 [id],
                 Command::from_row,
             )
@@ -92,6 +109,7 @@ impl FromRow for Command {
             id: row.get("id")?,
             session: row.get("session")?,
             background: row.get("background")?,
+            by_user: row.get("by_user")?,
         })
     }
 }

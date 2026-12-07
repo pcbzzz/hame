@@ -303,6 +303,8 @@ impl Sessions<'_> {
             | SessionEvent::TaskChanged { .. }
             | SessionEvent::TaskDeleted { .. }
             | SessionEvent::ContextUpdated { .. }
+            | SessionEvent::ShellStarted { .. }
+            | SessionEvent::ShellEnded { .. }
             | SessionEvent::Unknown => {}
         }
 
