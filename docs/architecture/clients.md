@@ -41,7 +41,7 @@ Build it first: it's the fastest way to exercise the daemon and protocol before 
 
 **Proposed** (D90), from a survey of Claude Code, Codex (also ratatui), opencode, Gemini CLI, Crush and pi as of December 2026. What nearly all of them share is the baseline; where they differ, the choice is ours.
 
-**Startup.** `hame` opens the latest session whose folder is the current one, or a new session there if none; no list first. `hame --new` always starts one. `/resume` (and `hame --resume`) opens a picker: sessions of this folder first, typing filters, Enter opens. With no provider added, the first screen asks for one (below).
+**Startup.** `hame` opens the latest session whose folder is the current one, or an empty draft there if none; no list first. A draft is only on screen: the session is created when its first message is sent, so opening and closing `hame` leaves nothing behind. `hame --new` and `/new` open a draft. `/resume` (and `hame --resume`) opens a picker: sessions of this folder first, typing filters, Enter opens. With no provider added, the first screen asks for one (below).
 
 **Screen.** Fullscreen on the alternate screen: the transcript scrolls in its own pane and the composer and footer stay at the bottom. Claude Code, Codex and pi all moved to this default in 2026; writing into native scrollback (Codex's old mode) needs per-terminal workarounds, and Windows Terminal drops rows written through scroll regions. Owning the screen means owning what the terminal gave for free:
 - Scrolling with the wheel and PageUp/PageDown; scrolling up stops following, and a "↓ N new" marker jumps back.
@@ -94,7 +94,7 @@ A waiting item shows a clickable `[send now]`, the same as Ctrl+Enter, for termi
 
 | Command | Does | Needs from the daemon |
 |---|---|---|
-| /new, /resume, /rename, /archive | Sessions | — |
+| /new, /resume, /rename, /archive | Sessions (/new opens a draft) | — |
 | /model [name] | Pick the session's model and reasoning level from the provider's list | `session.set_model`, `provider.models` |
 | /mode [name] | Set the permission mode (Shift+Tab cycles) | `session.set_mode` |
 | /trust | Trust this folder as a project | — |
