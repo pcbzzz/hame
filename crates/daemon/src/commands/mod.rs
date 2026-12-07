@@ -540,6 +540,7 @@ impl CommandService {
                 let item = InboxItem {
                     id: Uuid::now_v7(),
                     text: notice,
+                    attachments: Vec::new(),
                     mode: InputMode::Steer,
                     kind: InputKind::Notice,
                 };

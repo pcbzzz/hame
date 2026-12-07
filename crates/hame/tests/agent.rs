@@ -67,6 +67,7 @@ async fn a_message_streams_a_reply_from_the_provider() {
         .call(InputSend {
             session,
             text: "Say hello".into(),
+            attachments: Vec::new(),
             mode: SendMode::Queue,
         })
         .await
@@ -130,6 +131,7 @@ async fn without_a_provider_the_turn_fails_with_how_to_fix_it() {
         .call(InputSend {
             session,
             text: "hi".into(),
+            attachments: Vec::new(),
             mode: SendMode::Queue,
         })
         .await
@@ -211,6 +213,7 @@ async fn interrupt_and_inbox_calls_reach_the_daemon() {
         .call(InputSend {
             session: uuid::Uuid::now_v7(),
             text: "hi".into(),
+            attachments: Vec::new(),
             mode: SendMode::Queue,
         })
         .await

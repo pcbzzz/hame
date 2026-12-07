@@ -21,7 +21,7 @@ use hame_proto::control::session::{
     AbortReason, Answer, InboxItem, InputId, InputKind, InputMode, PromptId, QuestionReply,
     SendMode, SessionEvent, SessionId, SessionState, TurnOutcome,
 };
-use hame_proto::conversation::Block;
+use hame_proto::conversation::{Attachment, Block};
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
 use hame_store::{Blobs, Store, StoreError};
 use tokio::sync::watch;
@@ -131,6 +131,7 @@ impl Agents {
         self: &Arc<Self>,
         session: SessionId,
         text: String,
+        attachments: Vec<Attachment>,
         mode: SendMode,
     ) -> Result<InputId, ErrorBody> {
         let info = self
@@ -149,6 +150,7 @@ impl Agents {
         let item = InboxItem {
             id,
             text,
+            attachments,
             mode: match mode {
                 SendMode::Steer => InputMode::Steer,
                 SendMode::Queue | SendMode::Now => InputMode::Queue,

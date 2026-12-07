@@ -20,7 +20,7 @@ impl Inbox<'_> {
     /// The messages waiting in a session's inbox, oldest first.
     pub fn waiting(&self, session: SessionId) -> Result<Vec<InboxItem>, StoreError> {
         let mut stmt = self.0.conn.prepare_cached(
-            "SELECT id, text, mode, kind FROM inbox WHERE session = ?1 ORDER BY position",
+            "SELECT id, text, attachments, mode, kind FROM inbox WHERE session = ?1 ORDER BY position",
         )?;
         let rows = stmt.query_map([session], InboxItem::from_row)?;
 
@@ -39,6 +39,7 @@ impl Inbox<'_> {
         let event = SessionEvent::InputDelivered {
             id: item,
             text: waiting.text,
+            attachments: waiting.attachments,
             mode: waiting.mode,
             kind: waiting.kind,
         };
@@ -58,13 +59,14 @@ impl Inbox<'_> {
         match event {
             SessionEvent::InputAdded { item } => {
                 conn.execute(
-                    "INSERT INTO inbox (id, session, position, text, mode, kind)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT INTO inbox (id, session, position, text, attachments, mode, kind)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     params![
                         item.id,
                         session,
                         seq,
                         item.text,
+                        serde_json::to_string(&item.attachments).expect("attachments serialize"),
                         Named(item.mode),
                         Named(item.kind)
                     ],
@@ -108,7 +110,7 @@ impl Inbox<'_> {
         self.0
             .conn
             .prepare_cached(
-                "SELECT id, text, mode, kind FROM inbox WHERE id = ?1 AND session = ?2",
+                "SELECT id, text, attachments, mode, kind FROM inbox WHERE id = ?1 AND session = ?2",
             )?
             .query_row([id, session], InboxItem::from_row)
             .optional()?
@@ -121,6 +123,15 @@ impl FromRow for InboxItem {
         Ok(InboxItem {
             id: row.get("id")?,
             text: row.get("text")?,
+            attachments: serde_json::from_str(&row.get::<_, String>("attachments")?).map_err(
+                |e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        0,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                },
+            )?,
             mode: row.get::<_, Named<InputMode>>("mode")?.0,
             kind: row.get::<_, Named<InputKind>>("kind")?.0,
         })

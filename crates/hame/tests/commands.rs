@@ -58,6 +58,7 @@ impl<'h> Chat<'h> {
             .call(InputSend {
                 session: self.session,
                 text: text.into(),
+                attachments: Vec::new(),
                 mode: SendMode::Queue,
             })
             .await

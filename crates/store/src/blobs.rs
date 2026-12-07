@@ -50,11 +50,7 @@ impl Blobs {
     /// The stored bytes for `hash`, or `None` if nothing is stored under it. Anything but a
     /// well-formed hash is `None`, so a hash from a client can't name another file.
     pub fn get(&self, hash: &str) -> std::io::Result<Option<Vec<u8>>> {
-        let well_formed = hash.len() == 64
-            && hash
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-        if !well_formed {
+        if !well_formed(hash) {
             return Ok(None);
         }
 
@@ -63,6 +59,11 @@ impl Blobs {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    /// Whether anything is stored under `hash`.
+    pub fn contains(&self, hash: &str) -> bool {
+        well_formed(hash) && self.path(hash).exists()
     }
 
     /// Deletes every file whose hash isn't in `referenced`, and returns how many. Run while
@@ -95,4 +96,12 @@ impl Blobs {
     fn path(&self, hash: &str) -> PathBuf {
         self.dir.join(&hash[..2]).join(&hash[2..])
     }
+}
+
+/// Whether `hash` is a lowercase hex BLAKE3 hash, the only names blob files have.
+fn well_formed(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }

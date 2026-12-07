@@ -1,7 +1,6 @@
 //! Read: a file's lines, numbered like `cat -n`; images as image blocks; notebooks as
 //! their cells.
 
-use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -13,15 +12,12 @@ use serde_json::{Value, json};
 
 use super::files::FileStates;
 use super::{Access, Tool, ToolContext, ToolOutput, absolute, blocking, def, input_path, parse};
+use crate::images;
 
 /// A read without `limit` can be at most this big.
 const MAX_BYTES: u64 = 256 * 1024;
 /// Nor longer than this, in estimated tokens.
 const MAX_TOKENS: usize = 25_000;
-/// Images are scaled down to fit in this many pixels each way.
-const MAX_IMAGE_SIDE: u32 = 2000;
-/// And must encode to at most this many bytes of base64.
-const MAX_IMAGE_BASE64: usize = 5 * 1024 * 1024;
 /// A PDF up to this many pages can be read without `pages`.
 const MAX_PDF_PAGES_WHOLE: u32 = 10;
 /// At most this many pages per read.
@@ -108,7 +104,7 @@ fn read(
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     match extension.as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" => image(blobs, &path, &extension),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" => image(blobs, &path),
         "pdf" => pdf(blobs, &path, input.pages.as_deref()),
         _ if input.pages.is_some() => Err(ToolOutput::error("`pages` only applies to PDFs.")),
         _ => input.text(files, ctx, &path, meta.len(), extension == "ipynb"),
@@ -225,7 +221,7 @@ fn pdf(blobs: &Blobs, path: &Path, pages: Option<&str>) -> Result<ToolOutput, To
             .map_err(|e| ToolOutput::error(format!("Couldn't cut out the pages: {e}")))?;
         out
     };
-    let encoded = encoded_len(&data);
+    let encoded = images::encoded_len(&data);
     if encoded > MAX_PDF_BASE64 {
         return Err(ToolOutput::error(format!(
             "Those pages are too large to send ({} MB encoded); read fewer pages at a time.",
@@ -284,56 +280,15 @@ fn page_list(spec: &str, count: u32) -> Result<Vec<u32>, ToolOutput> {
 }
 
 /// An image block, scaled down to fit the model's limits.
-fn image(blobs: &Blobs, path: &Path, extension: &str) -> Result<ToolOutput, ToolOutput> {
+fn image(blobs: &Blobs, path: &Path) -> Result<ToolOutput, ToolOutput> {
     let bytes = std::fs::read(path)
         .map_err(|e| ToolOutput::error(format!("Couldn't read {}: {e}", path.display())))?;
-    let media_type = match extension {
-        "png" => "image/png",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        _ => "image/jpeg",
-    };
-    let decoded = image::load_from_memory(&bytes)
-        .map_err(|e| ToolOutput::error(format!("Couldn't decode the image: {e}")))?;
-    let (bytes, media_type, dimensions) =
-        if decoded.width() <= MAX_IMAGE_SIDE && decoded.height() <= MAX_IMAGE_SIDE {
-            (bytes, media_type, (decoded.width(), decoded.height()))
-        } else {
-            let scaled = decoded.resize(
-                MAX_IMAGE_SIDE,
-                MAX_IMAGE_SIDE,
-                image::imageops::FilterType::Lanczos3,
-            );
-            let mut out = Cursor::new(Vec::new());
-            scaled
-                .write_to(&mut out, image::ImageFormat::Png)
-                .map_err(|e| ToolOutput::error(format!("Couldn't scale the image: {e}")))?;
-            (
-                out.into_inner(),
-                "image/png",
-                (scaled.width(), scaled.height()),
-            )
-        };
-    let encoded = encoded_len(&bytes);
-    if encoded > MAX_IMAGE_BASE64 {
-        return Err(ToolOutput::error(format!(
-            "The image is too large to send ({} MB encoded, the limit is 5 MB).",
-            encoded / (1024 * 1024)
-        )));
-    }
-    let attachment = blobs
-        .put(&bytes, media_type, Some(dimensions))
-        .map_err(|e| ToolOutput::error(format!("Couldn't store the image: {e}")))?;
+    let attachment = images::store(blobs, bytes).map_err(|e| ToolOutput::error(e.to_string()))?;
 
     Ok(ToolOutput {
         content: vec![Block::Image { attachment }],
         is_error: false,
     })
-}
-
-/// The size of `bytes` once base64-encoded, which is what the API's limits count.
-fn encoded_len(bytes: &[u8]) -> usize {
-    bytes.len().div_ceil(3) * 4
 }
 
 /// A notebook's cells as text: each cell's type and source, then its text outputs.

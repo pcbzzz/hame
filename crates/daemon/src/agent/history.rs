@@ -61,13 +61,20 @@ impl Builder {
     fn event(&mut self, event: &SessionEvent) {
         match event {
             SessionEvent::InputDelivered {
-                text, mode, kind, ..
+                text,
+                attachments,
+                mode,
+                kind,
+                ..
             } => {
                 let text = match (kind, mode) {
                     (InputKind::Message, InputMode::Steer) if self.in_turn => steer_text(text),
                     _ => text.clone(),
                 };
-                self.push(Role::User, vec![Block::text(text)]);
+                let images = attachments.iter().map(|attachment| Block::Image {
+                    attachment: attachment.clone(),
+                });
+                self.push(Role::User, images.chain([Block::text(text)]).collect());
             }
             SessionEvent::ResponseStarted { .. } => self.response = Some(Vec::new()),
             SessionEvent::BlockCompleted { block, .. } => {
@@ -401,6 +408,7 @@ mod tests {
         SessionEvent::InputDelivered {
             id: Uuid::nil(),
             text: text.into(),
+            attachments: Vec::new(),
             mode,
             kind: InputKind::Message,
         }

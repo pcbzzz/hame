@@ -7,6 +7,7 @@ mod commands;
 mod config;
 mod connection;
 mod files;
+mod images;
 mod providers;
 mod secrets;
 mod tools;

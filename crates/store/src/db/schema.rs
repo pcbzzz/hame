@@ -50,6 +50,8 @@ const MIGRATIONS: &[M<'static>] = &[
         session  BLOB    NOT NULL REFERENCES sessions(id),
         position INTEGER NOT NULL,
         text     TEXT    NOT NULL,
+        -- JSON array of attachments.
+        attachments TEXT NOT NULL,
         mode     TEXT    NOT NULL,
         kind     TEXT    NOT NULL
     ) STRICT;

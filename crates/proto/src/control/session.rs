@@ -71,6 +71,9 @@ pub enum InputKind {
 pub struct InboxItem {
     pub id: InputId,
     pub text: String,
+    /// Images sent with the message, stored with `blob.put`.
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
     pub mode: InputMode,
     #[serde(default)]
     pub kind: InputKind,
@@ -255,6 +258,8 @@ pub enum SessionEvent {
     InputDelivered {
         id: InputId,
         text: String,
+        #[serde(default)]
+        attachments: Vec<Attachment>,
         mode: InputMode,
         #[serde(default)]
         kind: InputKind,
@@ -355,6 +360,8 @@ impl SessionEvent {
             SessionEvent::ToolResult { content, .. } => {
                 content.iter().flat_map(Block::attachments).collect()
             }
+            SessionEvent::InputAdded { item } => item.attachments.iter().collect(),
+            SessionEvent::InputDelivered { attachments, .. } => attachments.iter().collect(),
             _ => Vec::new(),
         }
     }
@@ -672,6 +679,9 @@ pub enum SendMode {
 pub struct InputSend {
     pub session: SessionId,
     pub text: String,
+    /// Images stored with `blob.put`.
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
     pub mode: SendMode,
 }
 
@@ -774,6 +784,7 @@ mod tests {
                 item: InboxItem {
                     id: Uuid::nil(),
                     text: "hi".into(),
+                    attachments: Vec::new(),
                     mode: InputMode::Steer,
                     kind: InputKind::Notice,
                 },
@@ -790,6 +801,7 @@ mod tests {
             SessionEvent::InputDelivered {
                 id: Uuid::nil(),
                 text: "hello".into(),
+                attachments: Vec::new(),
                 mode: InputMode::Queue,
                 kind: InputKind::Message,
             },

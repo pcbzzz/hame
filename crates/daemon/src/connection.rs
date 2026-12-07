@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use hame_platform::socket::PeerCheck;
-use hame_proto::control::blob::{Blob, BlobGet};
+use hame_proto::control::blob::{Blob, BlobGet, BlobPut};
 use hame_proto::control::config::{
     ConfigResolve, ConfigSubscribe, ProjectAdd, ProjectList, ProjectRemove, Projects, Resolution,
     WorkspaceAdd, WorkspaceList, WorkspaceRemove, Workspaces,
@@ -21,6 +21,7 @@ use hame_proto::control::session::{
     SessionSubscribe, SessionTasks, SessionUnarchive, Sessions, SubscriptionItem, Tasks,
 };
 use hame_proto::control::{Control, DaemonRestart, DaemonShutdown, DaemonStatus, Status};
+use hame_proto::conversation::Attachment;
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
 use hame_proto::rpc::server::{Handler, Incoming, Items};
 use hame_proto::rpc::{Done, Method};
@@ -29,6 +30,7 @@ use interprocess::local_socket::tokio::Stream;
 
 use crate::Shared;
 use crate::agent::Sent;
+use crate::images::{self, ImageError};
 
 /// How long the shutdown answer gets to reach the client before the daemon starts exiting.
 const SHUTDOWN_ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
@@ -102,6 +104,7 @@ impl Handler for ControlHandler {
             }
             SessionCreate::NAME => call.run(async |p| self.create_session(p).await).await,
             BlobGet::NAME => call.run(async |p| self.blob(p).await).await,
+            BlobPut::NAME => call.run(async |p| self.put_blob(p).await).await,
             FilesSearch::NAME => call.run(async |p| self.search_files(p).await).await,
             SessionList::NAME => {
                 call.run(async |p: SessionList| {
@@ -204,7 +207,21 @@ impl Handler for ControlHandler {
             }
             InputSend::NAME => {
                 call.run(async |p: InputSend| {
-                    let id = shared.agents.send(p.session, p.text, p.mode).await?;
+                    // An attachment stored but not yet sent is swept when the daemon restarts.
+                    if let Some(gone) = p
+                        .attachments
+                        .iter()
+                        .find(|a| !shared.blobs.contains(&a.hash))
+                    {
+                        return Err(ErrorBody::new(
+                            ErrorCode::InvalidParams,
+                            format!("attachment {} is no longer stored; add it again", gone.hash),
+                        ));
+                    }
+                    let id = shared
+                        .agents
+                        .send(p.session, p.text, p.attachments, p.mode)
+                        .await?;
                     Ok(InputSent { id })
                 })
                 .await;
@@ -483,6 +500,21 @@ impl ControlHandler {
         })
         .await
         .map_err(|e| ErrorBody::new(ErrorCode::Internal, e.to_string()))
+    }
+
+    async fn put_blob(&self, params: BlobPut) -> Result<Attachment, ErrorBody> {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&params.data)
+            .map_err(|e| ErrorBody::new(ErrorCode::InvalidParams, format!("not base64: {e}")))?;
+        let blobs = self.shared.blobs.clone();
+
+        tokio::task::spawn_blocking(move || images::store(&blobs, bytes))
+            .await
+            .map_err(|e| ErrorBody::new(ErrorCode::Internal, e.to_string()))?
+            .map_err(|e| match e {
+                ImageError::Store(_) => ErrorBody::new(ErrorCode::Internal, e.to_string()),
+                _ => ErrorBody::new(ErrorCode::InvalidParams, e.to_string()),
+            })
     }
 
     async fn blob(&self, params: BlobGet) -> Result<Blob, ErrorBody> {

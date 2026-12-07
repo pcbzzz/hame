@@ -49,11 +49,11 @@ events(
 
 | Type | Holds | Notes |
 |---|---|---|
-| `input.added` | inbox item: id, text, mode (queue or steer) | |
+| `input.added` | inbox item: id, text, attachments, mode (queue or steer) | |
 | `input.edited` | item id, new text | only while it's in the inbox |
 | `input.mode_changed` | item id, mode | only while it's in the inbox |
 | `input.cancelled` | item id | only while it's in the inbox |
-| `input.delivered` | item id, text, mode | leaves the inbox and enters the conversation in one event, so delivery is atomic |
+| `input.delivered` | item id, text, attachments, mode | leaves the inbox and enters the conversation in one event, so delivery is atomic |
 | `session.settings_changed` | the session's own model, reasoning level and permission mode, each unset to follow the config | projected onto the session; `session.set_model` and `session.set_mode` |
 | `session.current_dir_changed` | folder | where tools run next; `session.set_dir` moves it within the project |
 | `turn.started` | model, reasoning level | the session is running |
@@ -109,12 +109,13 @@ If a subscriber falls behind the broadcast buffer, it gets a fresh newest page a
 
 ## Attachments
 
-**Built** (the `Blobs` store, the `attachments` table the sweep keeps, `blob.get`, and Read storing images and PDFs): binary attachments are stored outside the event log and sent only when asked for. An image or PDF read by a tool, or attached by the user, is stored once as a **file named by its BLAKE3 hash** in a `blobs/` folder of the daemon's data directory (e.g. `blobs/3f/a2c1…`); the event holds a reference (hash, media type, size, and for images their dimensions) in place of the content.
+**Built** (the `Blobs` store, the `attachments` table the sweep keeps, `blob.get`, `blob.put`, and Read storing images and PDFs): binary attachments are stored outside the event log and sent only when asked for. An image or PDF read by a tool, or attached by the user, is stored once as a **file named by its BLAKE3 hash** in a `blobs/` folder of the daemon's data directory (e.g. `blobs/3f/a2c1…`); the event holds a reference (hash, media type, size, and for images their dimensions) in place of the content.
 
 - **Files, not SQLite:** SQLite reads blobs faster than files only below about 100 KB; attachments are screenshots and PDFs of megabytes, which would also churn the WAL and swell the database for data written once and read rarely.
 - **BLAKE3** is the hash iroh-blobs uses, so the same files can later be served to remote nodes without renaming.
 - **The file is in place before its event:** an attachment is written to a temporary file, synced and renamed into place, and only then is the event referring to it committed. A crash leaves at worst a file nothing refers to, never an event pointing at a missing file; a sweep deletes unreferenced files.
 
+- **Clients store before sending:** `blob.put {data}` stores a pasted image (PNG, JPEG, GIF or WebP, scaled down like Read's to 2000 pixels a side) and returns its reference, which `input.send` then carries; the message's images come before its text in the request. A stored image no message refers to is swept at the next start, so `input.send` refuses a reference whose file is gone.
 - **Clients fetch on demand:** `blob.get {hash}` returns the content. A client shows a placeholder from the reference and fetches the attachment when it comes into view, so subscribing and paging never carry attachments.
 - **Requests to the model resolve references** when they're built, placing the attachment's bytes where the provider expects them. The same hash always yields the same bytes, so requests stay byte-identical for prompt caching.
 - **Identical content is stored once,** however many events refer to it.

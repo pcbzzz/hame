@@ -582,7 +582,7 @@ impl Fixture {
 
     async fn send(&self, text: &str, mode: SendMode) {
         self.agents
-            .send(self.session, text.into(), mode)
+            .send(self.session, text.into(), Vec::new(), mode)
             .await
             .unwrap();
     }

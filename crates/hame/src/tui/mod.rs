@@ -155,6 +155,7 @@ impl App {
                         self.call(InputSend {
                             session,
                             text,
+                            attachments: Vec::new(),
                             mode,
                         });
                     }

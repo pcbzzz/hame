@@ -116,6 +116,7 @@ mod tests {
         survives_the_wire(InputSend {
             session,
             text: "hi".into(),
+            attachments: Vec::new(),
             mode: SendMode::Now,
         });
         survives_the_wire(InputEdit {

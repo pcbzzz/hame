@@ -38,6 +38,7 @@ async fn add(
                     item: InboxItem {
                         id,
                         text,
+                        attachments: Vec::new(),
                         mode,
                         kind,
                     },
@@ -103,12 +104,14 @@ async fn items_wait_in_order_and_can_be_changed() {
             InboxItem {
                 id: a,
                 text: "first, edited".into(),
+                attachments: Vec::new(),
                 mode: InputMode::Queue,
                 kind: InputKind::Message,
             },
             InboxItem {
                 id: b,
                 text: "second".into(),
+                attachments: Vec::new(),
                 mode: InputMode::Steer,
                 kind: InputKind::Message,
             },
@@ -211,6 +214,7 @@ async fn delivery_takes_the_current_text_and_ends_waiting() {
         SessionEvent::InputDelivered {
             id,
             text: "final".into(),
+            attachments: Vec::new(),
             mode: InputMode::Steer,
             kind: InputKind::Message,
         }
@@ -252,6 +256,7 @@ async fn delivery_takes_the_current_text_and_ends_waiting() {
                 SessionEvent::InputDelivered {
                     id,
                     text: "x".into(),
+                    attachments: Vec::new(),
                     mode: InputMode::Queue,
                     kind: InputKind::Message,
                 }
