@@ -15,7 +15,7 @@ The loop that runs a session's turns: call the model, run the tools it asks for,
 
 ## Messages sent while the agent is working
 
-**Decided:** two delivery modes, with **queue as the default** and an option to steer instead.
+**Decided:** two delivery modes, with **steer as the default** (as Claude Code does) and queue as an option, plus send now (below).
 
 | Mode | Delivered |
 |---|---|

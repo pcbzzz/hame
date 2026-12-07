@@ -151,8 +151,8 @@ Generated on first start (phase 1); moves into `identity` in phase 2.
 ### D45. Tool calls from one response run in parallel
 All results are recorded and sent back together in one message.
 
-### D46. Messages sent mid-turn are queued by default, with an option to steer
-Queue delivers after the agent fully stops; steer delivers at the next safe point in the turn (after the whole tool batch). See [agent-loop.md](architecture/agent-loop.md).
+### D46. Messages sent mid-turn steer by default, with send now and queue as options
+Steer delivers at the next safe point in the turn (after the whole tool batch), as Claude Code does; send now interrupts the turn and delivers at once; queue delivers after the agent fully stops. See [agent-loop.md](architecture/agent-loop.md).
 
 ### D47. Stop reasons, interrupting and session states as in agent-loop.md
 Max tokens and refusals aren't errors; retryable errors retry or fail over; permanent errors put the session in a retryable error state. Interrupting records partial output as aborted and gives unfinished tool calls an "interrupted" result. Sessions have explicit states (idle, running, waiting for approval or answer, retrying, paused, error).
@@ -306,3 +306,7 @@ PowerShell rules are `PowerShell(...)`, matched without regard to case after bui
 ### D89. On Windows, private means only the user and SYSTEM, and both ends of the pipe check the user
 Private folders and files get a protected DACL letting in only the user and SYSTEM, and private files are created with it, never briefly open to others. The daemon's and supervisor's pipes get the same DACL and refuse remote clients. A client checks the user that the server's process runs as, and the server checks the client's. See [daemon.md](architecture/daemon.md#a-lock-file-plus-the-socket-decided-built).
 **Why:** folders inherit their parent's entries, so a `HAME_HOME` outside the user's profile would let other users read secrets and logs; the default pipe DACL lets everyone read. Pipe names are global and predictable, so without the client's check another user could create the pipe first and receive API keys from `hame provider add`. SYSTEM stays in because Windows services such as roaming profiles and backup run as it, as root can read `0700` folders on Unix.
+
+### D90. A fullscreen TUI that opens the folder's latest session
+`hame` opens the latest session in the current folder (or a new one) on the alternate screen, with `/` commands, `@` files, `!` shell commands, inline numbered prompts, and provider setup in the TUI. See [clients.md](architecture/clients.md#the-tui).
+**Why:** the harnesses surveyed in December 2026 (Claude Code, Codex, pi, Crush, opencode) default to fullscreen; writing into native scrollback needs per-terminal workarounds and Windows Terminal drops rows written through scroll regions.
