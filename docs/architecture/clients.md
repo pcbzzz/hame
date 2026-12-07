@@ -114,6 +114,25 @@ A waiting item shows a clickable `[send now]`, the same as Ctrl+Enter, for termi
 
 **First run.** No provider: a short screen picks a provider type, takes the key at a hidden field and calls `provider.add` (verified). Folder not trusted: the same screen asks to trust it as a project. Both are also `/login` and `/trust` later.
 
+**Architecture.** The screen is made of a few generic pieces, so a feature is data for one of them, not a view of its own. Codex shows both sides: its small `Renderable` trait composes well, while its bottom-pane view trait grew about 40 feature hooks (`try_consume_approval_request`, `current_patch_approval`, …). The rule here: feature behavior lives in the model and the action handler, never as a new method on a view trait.
+
+- **Model:** the session as the TUI knows it, folded from the feed (transcript entries, live blocks, inbox, tasks, the open prompt, model, mode, usage). Plain data, no drawing, tested without a terminal.
+- **Action:** one enum for everything the user can make happen: send (steer, queue, now), interrupt, answer a prompt, set the model or mode, open or close a view, copy, quit. Keys, slash commands, menu picks and clicks all produce actions, and one handler runs them. Views never call the daemon; the handler does, and results come back as model updates.
+- **Renderable:** anything drawn: `render(area, buf)`, `height(width)`, `cursor(area)`. Containers compose them (a column, a flex column, an inset), so a screen is a composition, not layout code.
+- **Cells:** the transcript is a list of cells, each a renderable that can collapse and gives the text to copy. A tool call's cell asks a **tool renderer** registered by tool name (Bash, Read, Edit and Write as diffs, Glob and Grep grouped, the task tools, a generic one for any other tool), so a new tool is one renderer.
+- **Views:** the bottom pane is a stack of views over the composer, with one small trait: a renderable that takes keys and pastes and answers ignored, handled (maybe with an action) or done (maybe with an action). There are four:
+  - **Composer:** the text box, with its paste, history and completion triggers.
+  - **Menu:** a filterable list of items, each a label, a detail, an optional shortcut letter and the action it runs, with optional multi-select and a row for typing your own answer. The `/` and `@` popups, the model, mode, resume and provider pickers, permission prompts and questions are all menus, built from data.
+  - **Form:** labeled fields, secret ones masked: provider setup.
+  - **Pager:** full-screen scrollable text: the expanded transcript, help, the task list.
+- **Prompts are derived, not pushed:** while the model has an open prompt, the stack shows the menu built from it; when its answer event arrives from any client, the model drops it and the menu goes.
+- **Commands:** a registry of name, description, argument hint, when it's available, and the action it makes. Built-in and custom (file) commands share it; the `/` menu and `/help` read it.
+- **Keymap:** a table from context (composer, menu, pager) and key to action. The help screen and the footer hints are generated from it, so they can't drift from the real bindings.
+- **Shared renderers:** markdown, highlighted code, diffs and "… +N lines" truncation are functions returning lines, used by cells and the pager alike. Colors come from one theme of named styles (user, tool, error, dim, each mode).
+- **Redraws:** anything that needs a frame asks one scheduler, which coalesces requests and draws at most 60 times a second.
+
+Modules: `tui/model`, `tui/action` (with the handler), `tui/keymap`, `tui/commands`, `tui/render` (renderable, containers, markdown, code, diff, theme), `tui/transcript` (cells, tool renderers), `tui/views` (composer, menu, form, pager, the stack).
+
 **Built on:** ratatui 0.30 with crossterm; ratatui-textarea for the composer (undo, word movement, wrapping); pulldown-cmark, syntect and two-face for markdown and code; diffy for diffs; one redraw task coalescing frame requests at up to 60 FPS. Snapshot tests with insta on ratatui's `TestBackend`, like Codex's.
 
 **Windows:** Windows Terminal reports Shift+Enter as `ESC[13;2u`, which crossterm passes as separate keys, so the TUI reassembles it; bracketed paste isn't available there (hence the burst detection); key releases arrive and are ignored. Codex keeps a crossterm fork for Windows paste and non-Latin Ctrl shortcuts; we start on upstream crossterm and measure.
