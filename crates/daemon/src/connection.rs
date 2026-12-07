@@ -10,6 +10,7 @@ use hame_proto::control::config::{
     ConfigResolve, ConfigSubscribe, ProjectAdd, ProjectList, ProjectRemove, Projects, Resolution,
     WorkspaceAdd, WorkspaceList, WorkspaceRemove, Workspaces,
 };
+use hame_proto::control::files::{FileMatches, FilesSearch};
 use hame_proto::control::provider::{
     Models, ProviderAdd, ProviderList, ProviderModels, ProviderRemove, Providers,
 };
@@ -101,6 +102,7 @@ impl Handler for ControlHandler {
             }
             SessionCreate::NAME => call.run(async |p| self.create_session(p).await).await,
             BlobGet::NAME => call.run(async |p| self.blob(p).await).await,
+            FilesSearch::NAME => call.run(async |p| self.search_files(p).await).await,
             SessionList::NAME => {
                 call.run(async |p: SessionList| {
                     let sessions = store
@@ -466,6 +468,23 @@ impl ControlHandler {
     }
 
     /// An attachment's content, for a client showing it.
+    async fn search_files(&self, params: FilesSearch) -> Result<FileMatches, ErrorBody> {
+        let dir = std::path::PathBuf::from(&params.dir);
+        if !dir.is_absolute() || !dir.is_dir() {
+            return Err(ErrorBody::new(
+                ErrorCode::InvalidParams,
+                format!("{} is not a folder", params.dir),
+            ));
+        }
+        let files = Arc::clone(&self.shared.files);
+
+        tokio::task::spawn_blocking(move || {
+            files.search(&dir, &params.query, params.limit as usize)
+        })
+        .await
+        .map_err(|e| ErrorBody::new(ErrorCode::Internal, e.to_string()))
+    }
+
     async fn blob(&self, params: BlobGet) -> Result<Blob, ErrorBody> {
         let blobs = self.shared.blobs.clone();
         let hash = params.hash.clone();

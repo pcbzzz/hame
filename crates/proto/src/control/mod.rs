@@ -3,6 +3,7 @@
 
 pub mod blob;
 pub mod config;
+pub mod files;
 pub mod provider;
 pub mod session;
 

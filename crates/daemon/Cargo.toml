@@ -29,6 +29,7 @@ jiff.workspace = true
 keyring.workspace = true
 lopdf.workspace = true
 notify.workspace = true
+nucleo-matcher.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml_edit.workspace = true

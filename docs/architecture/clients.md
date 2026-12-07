@@ -68,7 +68,7 @@ Questions use the same menu, one question at a time, with a last row for typing 
 
 **Composer features:**
 - **`/` commands:** a popup above the composer filters as you type (exact, then prefix, then substring matches; recently used first); Tab completes, Enter runs. Custom commands from `.hame/commands/*.md` and the user's commands folder, the file's text sent as a message with `$ARGUMENTS` filled in.
-- **`@` files:** a popup of fuzzy matches from the daemon's file search (fff, already decided above); Enter inserts the path. The message carries the path; the agent reads it.
+- **`@` files:** a popup of fuzzy matches from the daemon's file search; Enter inserts the path. The message carries the path; the agent reads it.
 - **`!` shell:** `!cargo test` runs the command in the session's shell through the supervisor, shows it in the transcript, and adds the command and its output to the context for the next message.
 - **Pastes** over 800 characters or 3 lines collapse to `[Pasted text +120 lines]`, expanded on send. Windows sends pastes as key events, so a burst of keys arriving under 8 ms apart is read as a paste (Codex's measured thresholds). Ctrl+V pastes an image from the clipboard as `[Image #1]`, sent as an attachment.
 - Ctrl+G edits the message in `$EDITOR`. Up on an empty composer recalls earlier messages; Ctrl+R searches them.
@@ -108,7 +108,7 @@ A waiting item shows a clickable `[send now]`, the same as Ctrl+Enter, for termi
 **Daemon work this needs:**
 - `session.set_model`, `session.set_mode` and `provider.models`: in protocol.md's phase 1 list, not built. A session's own model, reasoning level and mode override the config file's for that session and are recorded as events.
 - `session.set_dir` for /cd.
-- `files.search`: the fff-backed file picker for `@`.
+- `files.search` for `@`: walks the folder with the `ignore` crate (following ignore files) and fuzzy-matches with `nucleo-matcher`. A folder's list is reused for 5 s, because a 72k-file tree walks in 130–180 ms against 5 ms to match. fff was the first choice, but every crates.io release is a nightly tag, the newest didn't compile, and it brings libgit2, LMDB and a file watcher.
 - `blob.put` and attachments on `input.send`, for pasted images: the image is stored like any other attachment and the message refers to it.
 - `session.shell` for `!`: runs a command in the session's shell through the supervisor, records the command and its output as an event, and the next request includes them.
 

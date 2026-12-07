@@ -32,6 +32,7 @@ use tokio::sync::watch;
 use crate::commands::CommandService;
 
 pub(crate) use files::FileStates;
+pub(crate) use glob::walker;
 pub(crate) use question::{ANSWERS, AskUserQuestion};
 
 /// What a tool call produced.

@@ -316,4 +316,3 @@ What this means in practice: in Allow all mode, and for anything a rule or the r
 - Whether code mode is worth adding, and for which servers.
 - Which library renders PDF pages to images (pdfium, MuPDF or a pure-Rust renderer).
 - Each provider's image limits (images per request, pixel size), recorded in the model catalog.
-- Whether Grep should run on fff's regex mode once fff is in the daemon for the file picker, if it gives the same results faster.

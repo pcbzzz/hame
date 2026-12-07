@@ -6,6 +6,7 @@ mod agent;
 mod commands;
 mod config;
 mod connection;
+mod files;
 mod providers;
 mod secrets;
 mod tools;
@@ -167,6 +168,7 @@ pub(crate) struct Shared {
     pub agents: Arc<agent::Agents>,
     pub commands: Arc<commands::CommandService>,
     pub blobs: Blobs,
+    pub files: Arc<files::FileIndex>,
 }
 
 /// A started daemon: the only one for its folders, recovered from the last run and
@@ -365,6 +367,7 @@ impl Shared {
             agents,
             commands,
             blobs,
+            files: Arc::default(),
         })
     }
 }
