@@ -131,7 +131,7 @@ A waiting item shows a clickable `[send now]`, the same as Ctrl+Enter, for termi
 - **Shared renderers:** markdown, highlighted code, diffs and "… +N lines" truncation are functions returning lines, used by cells and the pager alike. Colors come from one theme of named styles (user, tool, error, dim, each mode).
 - **Redraws:** anything that needs a frame asks one scheduler, which coalesces requests and draws at most 60 times a second.
 
-Modules: `tui/model`, `tui/action` (with the handler), `tui/keymap`, `tui/commands`, `tui/render` (renderable, containers, markdown, code, diff, theme), `tui/transcript` (cells, tool renderers), `tui/views` (composer, menu, form, pager, the stack).
+Modules: `tui/model`, `tui/action` (with the handler), `tui/keymap`, `tui/commands`, `tui/frame` (the redraw scheduler), `tui/render` (renderable, containers, markdown, code, diff, theme), `tui/screen` (the rows around the transcript), `tui/transcript` (cells, tool renderers), `tui/views` (composer, menu, form, pager, prompts as menus).
 
 **Built on:** ratatui 0.30 with crossterm; ratatui-textarea for the composer (undo, word movement, wrapping); pulldown-cmark, syntect and two-face for markdown and code; diffy for diffs; one redraw task coalescing frame requests at up to 60 FPS. Snapshot tests with insta on ratatui's `TestBackend`, like Codex's.
 

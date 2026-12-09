@@ -1,26 +1,19 @@
-//! The chat screen's state: the transcript folded from a session's events, what's
-//! streaming, the inbox, the task list and the open prompt.
-
-mod question;
-mod view;
+//! The session as the TUI knows it, folded from its feed: the transcript, what's streaming,
+//! the inbox, the task list and the open prompt. Plain data, no drawing.
 
 use std::collections::{BTreeMap, HashSet};
 
 use hame_client::FeedItem;
 use hame_proto::control::session::{
-    Answer, EventRecord, InboxItem, InputId, InputKind, InputMode, LiveBlock, PromptId,
-    QuestionReply, Remember, SendMode, Seq, SessionEvent, SessionInfo, SessionState,
-    SubscriptionItem, Task, TurnOutcome,
+    Answer, EventRecord, InboxItem, InputKind, LiveBlock, PromptId, Question, Seq, SessionEvent,
+    SessionInfo, SessionState, SubscriptionItem, Task, TurnOutcome,
 };
 use hame_proto::conversation::Block;
 use serde_json::Value;
 
-use crate::tui::input::Input;
-use question::QuestionForm;
-
 /// A line of the transcript, from one stored event.
 #[derive(Debug, Clone, PartialEq)]
-enum Entry {
+pub enum Entry {
     User(String),
     /// Text the daemon delivered on its own, e.g. a background command finishing.
     Notice(String),
@@ -120,8 +113,8 @@ fn summary(input: &Value) -> String {
 }
 
 /// The prompt waiting on the user.
-#[derive(Debug)]
-enum Prompt {
+#[derive(Debug, Clone, PartialEq)]
+pub enum Prompt {
     Permission {
         id: PromptId,
         tool: String,
@@ -129,14 +122,18 @@ enum Prompt {
         reason: String,
         suggestions: Vec<String>,
     },
-    Question(QuestionForm),
+    /// Asked one question at a time; `answers` holds those given so far.
+    Question {
+        id: PromptId,
+        questions: Vec<Question>,
+        answers: Vec<String>,
+    },
 }
 
 impl Prompt {
-    fn id(&self) -> PromptId {
+    pub fn id(&self) -> PromptId {
         match self {
-            Prompt::Permission { id, .. } => *id,
-            Prompt::Question(form) => form.id,
+            Prompt::Permission { id, .. } | Prompt::Question { id, .. } => *id,
         }
     }
 
@@ -157,104 +154,84 @@ impl Prompt {
                 reason: reason.clone(),
                 suggestions: suggestions.clone(),
             }),
-            SessionEvent::QuestionAsked { id, questions, .. } => {
-                Some(Prompt::Question(QuestionForm::new(*id, questions.clone())))
-            }
+            SessionEvent::QuestionAsked { id, questions, .. } => Some(Prompt::Question {
+                id: *id,
+                questions: questions.clone(),
+                answers: Vec::new(),
+            }),
             _ => None,
         }
     }
 }
 
-#[derive(Debug)]
-struct Retry {
-    attempt: u32,
-    max_attempts: u32,
+#[derive(Debug, Clone, PartialEq)]
+pub struct Retry {
+    pub attempt: u32,
+    pub max_attempts: u32,
     /// Ms since the epoch.
-    retry_at: i64,
-    message: String,
+    pub retry_at: i64,
+    pub message: String,
 }
 
-/// What a key in the chat asks for.
-#[derive(Debug, PartialEq)]
-pub enum ChatAction {
-    Back,
-    Send {
-        text: String,
-        mode: SendMode,
-    },
-    Interrupt,
-    Permission {
-        id: PromptId,
-        answer: Answer,
-    },
-    Question {
-        id: PromptId,
-        reply: QuestionReply,
-    },
-    /// Takes a waiting item back out of the inbox; its text is already in the input.
-    TakeBack {
-        id: InputId,
-    },
-}
+/// A session, or a draft of one: a draft exists only on screen until its first message.
+#[derive(Debug, Default)]
+pub struct Model {
+    /// `None` for a draft.
+    pub session: Option<SessionInfo>,
+    /// The folder a draft starts in.
+    pub here: String,
 
-#[derive(Debug)]
-pub struct Chat {
-    pub session: SessionInfo,
-
-    entries: BTreeMap<Seq, Entry>,
+    pub entries: BTreeMap<Seq, Entry>,
     /// The oldest event received; earlier pages are fetched before it.
     oldest: Option<Seq>,
     /// Whether there are events before `oldest`.
-    more: bool,
+    pub more: bool,
     fetching: bool,
 
     /// The blocks of the response streaming now.
-    live: BTreeMap<usize, LiveBlock>,
-    retrying: Option<Retry>,
-    inbox: Vec<InboxItem>,
-    tasks: Vec<Task>,
-    prompt: Option<Prompt>,
+    pub live: BTreeMap<usize, LiveBlock>,
+    pub retrying: Option<Retry>,
+    pub inbox: Vec<InboxItem>,
+    pub tasks: Vec<Task>,
+    pub prompt: Option<Prompt>,
     /// Prompts answered, so an open one found while paging back is told apart.
     answered: HashSet<PromptId>,
-    model: Option<String>,
+    /// The model the last turn used.
+    pub model: Option<String>,
 
-    connected: bool,
-    /// The last failed call, shown until the next key.
+    pub connected: bool,
+    /// The last failure, shown until the next key.
     pub error: Option<String>,
-
-    input: Input,
-    /// Lines scrolled up from the bottom, and what the last render measured.
-    scroll: usize,
-    page: usize,
-    at_top: bool,
 }
 
-impl Chat {
-    pub fn new(session: SessionInfo) -> Self {
+impl Model {
+    /// A draft in `here`.
+    pub fn draft(here: String) -> Self {
         Self {
-            session,
-            entries: BTreeMap::new(),
-            oldest: None,
-            more: false,
-            fetching: false,
-            live: BTreeMap::new(),
-            retrying: None,
-            inbox: Vec::new(),
-            tasks: Vec::new(),
-            prompt: None,
-            answered: HashSet::new(),
-            model: None,
+            here,
             connected: true,
-            error: None,
-            input: Input::default(),
-            scroll: 0,
-            page: 10,
-            at_top: false,
+            ..Self::default()
         }
     }
 
-    pub fn set_tasks(&mut self, tasks: Vec<Task>) {
-        self.tasks = tasks;
+    pub fn open(session: SessionInfo) -> Self {
+        Self {
+            here: session.current_dir.clone(),
+            session: Some(session),
+            connected: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn state(&self) -> SessionState {
+        self.session
+            .as_ref()
+            .map_or(SessionState::Idle, |s| s.state)
+    }
+
+    /// The folder commands run in.
+    pub fn dir(&self) -> &str {
+        self.session.as_ref().map_or(&self.here, |s| &s.current_dir)
     }
 
     /// Applies an item of the session's feed.
@@ -335,13 +312,24 @@ impl Chat {
         if let Some(prompt) = Prompt::from_event(&record.event) {
             self.prompt = Some(prompt);
         }
+        let Some(session) = &mut self.session else {
+            return;
+        };
 
-        let session = &mut self.session;
         match &record.event {
             SessionEvent::Renamed { title } => session.title = title.clone(),
             SessionEvent::CurrentDirChanged { dir } => session.current_dir = dir.clone(),
             SessionEvent::Archived => session.archived = true,
             SessionEvent::Unarchived => session.archived = false,
+            SessionEvent::SettingsChanged {
+                model,
+                reasoning,
+                mode,
+            } => {
+                session.model = model.clone();
+                session.reasoning = reasoning.clone();
+                session.mode = *mode;
+            }
             SessionEvent::InputAdded { item } => self.inbox.push(item.clone()),
             SessionEvent::InputEdited { id, text } => {
                 if let Some(item) = self.inbox.iter_mut().find(|i| i.id == *id) {
@@ -426,17 +414,16 @@ impl Chat {
 
     fn waiting(&self) -> bool {
         matches!(
-            self.session.state,
+            self.state(),
             SessionState::WaitingForApproval | SessionState::WaitingForAnswer
         )
     }
 
     /// The `before_seq` of the history page to fetch now, if one is wanted: the reader
     /// scrolled to the top, or the session waits on a prompt older than what's here.
-    pub fn wants_history(&mut self) -> Option<Seq> {
-        let wanted = self.more
-            && !self.fetching
-            && (self.at_top || (self.waiting() && self.prompt.is_none()));
+    pub fn wants_history(&mut self, at_top: bool) -> Option<Seq> {
+        let wanted =
+            self.more && !self.fetching && (at_top || (self.waiting() && self.prompt.is_none()));
         if !wanted {
             return None;
         }
@@ -445,95 +432,41 @@ impl Chat {
         self.oldest
     }
 
-    /// The `history` page fetch failed; it can be asked for again.
+    /// The history page fetch failed; it can be asked for again.
     pub fn history_failed(&mut self) {
         self.fetching = false;
     }
 
-    /// Handles a key.
-    pub fn key(&mut self, key: ratatui::crossterm::event::KeyEvent) -> Option<ChatAction> {
-        use ratatui::crossterm::event::{KeyCode, KeyModifiers};
-
-        self.error = None;
-        match key.code {
-            KeyCode::PageUp => {
-                self.scroll += self.page;
-                return None;
-            }
-            KeyCode::PageDown => {
-                self.scroll = self.scroll.saturating_sub(self.page);
-                return None;
-            }
-            _ => {}
-        }
-
-        match &mut self.prompt {
-            Some(Prompt::Permission {
-                id, suggestions, ..
-            }) => {
-                let remember = (!suggestions.is_empty()).then(|| Remember {
-                    rules: suggestions.clone(),
-                    scope: hame_proto::control::session::GrantScope::Project,
-                });
-                let answer = match key.code {
-                    KeyCode::Char('y') => Answer::Allow { remember: None },
-                    KeyCode::Char('a') => Answer::Allow { remember },
-                    KeyCode::Char('n') => Answer::Deny { message: None },
-                    KeyCode::Esc => return Some(ChatAction::Back),
-                    _ => return None,
-                };
-                return Some(ChatAction::Permission { id: *id, answer });
-            }
-            Some(Prompt::Question(form)) => {
-                let id = form.id;
-                return form
-                    .key(key)
-                    .map(|reply| ChatAction::Question { id, reply });
-            }
-            None => {}
-        }
-
-        let plain = key.modifiers.is_empty();
-        let mode = match key.code {
-            KeyCode::Enter if plain => Some(SendMode::Queue),
-            KeyCode::Tab => Some(SendMode::Steer),
-            KeyCode::Char('g') if key.modifiers == KeyModifiers::CONTROL => Some(SendMode::Now),
-            _ => None,
+    /// Records an answer to the open question prompt's current question. Returns every
+    /// answer once the last question has one; that last answer isn't kept, so the prompt
+    /// still shows its last question if the reply doesn't get through.
+    pub fn answer_question(&mut self, id: PromptId, answer: String) -> Option<Vec<String>> {
+        let Some(Prompt::Question {
+            id: open,
+            questions,
+            answers,
+        }) = &mut self.prompt
+        else {
+            return None;
         };
-        if let Some(mode) = mode {
-            if self.input.text().trim().is_empty() {
-                return None;
-            }
-            self.scroll = 0;
-            return Some(ChatAction::Send {
-                text: self.input.take(),
-                mode,
-            });
+        if *open != id {
+            return None;
+        }
+        if answers.len() + 1 < questions.len() {
+            answers.push(answer);
+            return None;
         }
 
-        match key.code {
-            KeyCode::Up if self.input.is_empty() => {
-                let item = self.inbox.last()?;
-                self.input.set(item.text.clone());
-                Some(ChatAction::TakeBack { id: item.id })
-            }
-            KeyCode::Esc if self.session.state == SessionState::Running => {
-                Some(ChatAction::Interrupt)
-            }
-            KeyCode::Esc => Some(ChatAction::Back),
-            _ => {
-                self.input.key(key);
-                None
-            }
-        }
+        let mut all = answers.clone();
+        all.push(answer);
+        Some(all)
     }
 
-    /// Waiting items, in order, as (mode, text).
-    fn waiting_items(&self) -> impl Iterator<Item = (InputMode, &str)> {
+    /// Waiting messages, in order.
+    pub fn waiting_items(&self) -> impl Iterator<Item = &InboxItem> {
         self.inbox
             .iter()
             .filter(|item| item.kind == InputKind::Message)
-            .map(|item| (item.mode, item.text.as_str()))
     }
 }
 

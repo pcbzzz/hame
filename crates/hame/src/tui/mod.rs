@@ -1,89 +1,169 @@
-//! The terminal UI (docs/architecture/clients.md#the-tui): a sessions screen and a chat
-//! screen over one connection that carries on across daemon restarts.
+//! The terminal UI (docs/architecture/clients.md#the-tui): one session or draft on screen,
+//! over a connection that carries on across daemon restarts.
 
-mod chat;
-mod input;
-mod sessions;
+mod action;
+mod commands;
+mod frame;
+mod keymap;
+mod model;
+mod render;
+mod screen;
+mod transcript;
+mod views;
 
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::Context;
+use anyhow::Context as _;
 use futures_util::StreamExt;
 use hame_client::{ConnectOptions, Connection, FeedItem, SessionFeed};
-use hame_proto::control::config::ProjectAdd;
 use hame_proto::control::session::{
-    EventRecord, InputCancel, InputSend, PermissionAnswer, QuestionAnswer, SessionArchive,
-    SessionCreate, SessionHistory, SessionId, SessionInfo, SessionInterrupt, SessionList,
+    EventRecord, PromptId, SendMode, SessionHistory, SessionId, SessionInfo, SessionList,
     SessionTasks, Task,
 };
-use hame_proto::rpc::client;
-use hame_proto::rpc::message::ErrorCode;
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyEvent, KeyEventKind,
+};
+use ratatui::crossterm::execute;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use chat::{Chat, ChatAction};
-use sessions::{Sessions, SessionsAction};
+use action::Action;
+use frame::Frames;
+use keymap::Keymap;
+use model::{Model, Prompt};
+use render::{Column, Inset, Lines, Renderable};
+use transcript::Transcript;
+use views::composer::Composer;
+use views::menu::Menu;
+use views::{Outcome, View};
 
-/// How often the sessions screen reads the list, and the status line's clock ticks.
-const TICK: Duration = Duration::from_secs(1);
+/// How often the retry countdown redraws.
+const COUNTDOWN: Duration = Duration::from_secs(1);
+
+/// What `hame` opens with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// The latest session started in this folder, or a draft if there's none.
+    Latest,
+    /// A draft.
+    New,
+    /// A draft, with the session picker open.
+    Resume,
+}
 
 /// What background calls and the feed report back to the loop.
 enum Msg {
     Feed(SessionId, FeedItem),
-    Sessions(Vec<SessionInfo>),
     Tasks(SessionId, Vec<Task>),
     History(SessionId, Vec<EventRecord>),
     HistoryFailed(SessionId, String),
-    Created(SessionInfo),
-    Untrusted(String),
+    Sessions(Vec<SessionInfo>),
+    /// A draft became this session, its first message sent.
+    Created(Box<SessionInfo>),
+    /// The draft's folder isn't a project; the message waits on trusting it.
+    Untrusted {
+        text: String,
+        mode: SendMode,
+    },
     Failed(String),
     /// The connection can't be made again (e.g. a refused handshake).
     Fatal(String),
 }
 
-enum Screen {
-    Sessions(Sessions),
-    Chat(Box<Chat>),
+/// The open prompt's menu, and which prompt and question it was built for.
+struct PromptMenu {
+    id: PromptId,
+    question: usize,
+    menu: Menu,
 }
 
 struct App {
     connection: Arc<Connection>,
     tx: mpsc::UnboundedSender<Msg>,
-    screen: Screen,
-    /// Forwards the open chat's feed into the loop.
+    frames: Frames,
+    /// Forwards the open session's feed into the loop.
     feed: Option<JoinHandle<()>>,
-    /// The folder `hame` was started in, where new sessions start.
+    /// The folder `hame` was started in.
     here: String,
+
+    model: Model,
+    transcript: Transcript,
+    keymap: Keymap,
+    composer: Composer,
+    /// Views opened over the composer, top last.
+    views: Vec<Box<dyn View>>,
+    prompt: Option<PromptMenu>,
+    /// A prompt answered here whose answer hasn't come back yet, so its menu stays shut.
+    answered: Option<PromptId>,
+
+    quit_armed: Option<Instant>,
     quit: Option<anyhow::Result<()>>,
 }
 
 /// Runs the TUI until the user quits.
-pub async fn run(options: ConnectOptions) -> anyhow::Result<ExitCode> {
+pub async fn run(options: ConnectOptions, start: Start) -> anyhow::Result<ExitCode> {
     let connection = Arc::new(Connection::open(options).await?);
     let here = std::env::current_dir()
         .context("reading the current folder")?
         .display()
         .to_string();
+    let sessions = match start {
+        Start::Latest => {
+            let client = connection.client().await?;
+            let list = SessionList {
+                include_archived: false,
+            };
+            client.call(list).await?.sessions
+        }
+        Start::New | Start::Resume => Vec::new(),
+    };
+    let model = match latest_in(sessions, &here) {
+        Some(session) => Model::open(session),
+        None => Model::draft(here.clone()),
+    };
+
     let (tx, mut rx) = mpsc::unbounded_channel();
+    let (frames, mut draws) = Frames::new();
     let mut app = App {
         connection,
         tx,
-        screen: Screen::Sessions(Sessions::default()),
+        frames,
         feed: None,
         here,
+        model: Model::default(),
+        transcript: Transcript::default(),
+        keymap: Keymap,
+        composer: Composer::default(),
+        views: Vec::new(),
+        prompt: None,
+        answered: None,
+        quit_armed: None,
         quit: None,
     };
+    app.show(model);
+    if start == Start::Resume {
+        app.act(Action::ListSessions);
+    }
 
     let mut terminal = ratatui::init();
-    let result = app.run(&mut terminal, &mut rx).await;
+    execute!(std::io::stdout(), EnableBracketedPaste)?;
+    let result = app.run(&mut terminal, &mut rx, &mut draws).await;
+    execute!(std::io::stdout(), DisableBracketedPaste)?;
     ratatui::restore();
     result?;
 
     Ok(ExitCode::SUCCESS)
+}
+
+/// The newest session started in `dir`.
+fn latest_in(sessions: Vec<SessionInfo>, dir: &str) -> Option<SessionInfo> {
+    sessions
+        .into_iter()
+        .filter(|s| s.working_dir == dir)
+        .max_by_key(|s| s.created_at)
 }
 
 impl App {
@@ -91,124 +171,236 @@ impl App {
         &mut self,
         terminal: &mut DefaultTerminal,
         rx: &mut mpsc::UnboundedReceiver<Msg>,
+        draws: &mut mpsc::Receiver<()>,
     ) -> anyhow::Result<()> {
-        let mut keys = EventStream::new();
-        let mut tick = tokio::time::interval(TICK);
+        let mut events = EventStream::new();
+        self.frames.request();
         loop {
             if let Some(result) = self.quit.take() {
                 return result;
             }
-            let now = now_ms();
-            terminal.draw(|frame| match &mut self.screen {
-                Screen::Sessions(sessions) => sessions.render(frame, now),
-                Screen::Chat(chat) => chat.render(frame, now),
-            })?;
-            let history = match &mut self.screen {
-                Screen::Chat(chat) => chat.wants_history().map(|before| (chat.session.id, before)),
-                Screen::Sessions(_) => None,
-            };
-            if let Some((session, before)) = history {
-                self.fetch_history(session, before);
-            }
 
             tokio::select! {
-                event = keys.next() => match event {
-                    Some(Ok(Event::Key(key))) if key.kind != KeyEventKind::Release => {
-                        self.key(key);
-                    }
-                    Some(Ok(_)) => {}
+                event = events.next() => match event {
+                    Some(Ok(event)) => self.event(event),
                     Some(Err(e)) => return Err(e).context("reading the terminal"),
                     None => return Ok(()),
                 },
                 Some(msg) = rx.recv() => self.message(msg),
-                _ = tick.tick() => {
-                    if matches!(self.screen, Screen::Sessions(_)) {
-                        self.list_sessions();
-                    }
+                Some(()) = draws.recv() => {
+                    self.draw(terminal)?;
+                    continue;
                 }
             }
+            self.frames.request();
         }
     }
 
-    fn key(&mut self, key: ratatui::crossterm::event::KeyEvent) {
-        if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
-            self.quit = Some(Ok(()));
+    fn draw(&mut self, terminal: &mut DefaultTerminal) -> anyhow::Result<()> {
+        let now = now_ms();
+        self.sync_prompt();
+        terminal.draw(|frame| {
+            let area = frame.area();
+            let screen = self.screen(now);
+            screen.render(area, frame.buffer_mut());
+            if let Some(cursor) = screen.cursor(area) {
+                frame.set_cursor_position(cursor);
+            }
+        })?;
+
+        if let Some(before) = self.model.wants_history(self.transcript.at_top())
+            && let Some(session) = self.model.session.as_ref().map(|s| s.id)
+        {
+            self.fetch_history(session, before);
+        }
+        if self.model.retrying.is_some() {
+            self.frames.request_in(COUNTDOWN);
+        } else if self.model.animating() {
+            self.frames.request_in(screen::SPIN);
+        }
+
+        Ok(())
+    }
+
+    /// The whole screen: a full-screen view, or the transcript over the bottom pane.
+    fn screen(&self, now_ms: i64) -> Box<dyn Renderable + '_> {
+        if let Some(view) = self.views.last().filter(|v| v.fullscreen()) {
+            return Box::new(&**view);
+        }
+        let composing = !self.composer.is_empty();
+        let column = Column::default()
+            .fill(Inset {
+                child: self.transcript.view(&self.model),
+                left: 1,
+                right: 1,
+            })
+            .push(Lines(self.model.activity(now_ms)))
+            .push(Lines(self.model.task_lines()))
+            .push(Lines(self.model.waiting_lines()));
+        let column = match (self.views.last(), &self.prompt) {
+            (Some(view), _) => column.push(&**view).push(&self.composer),
+            (None, Some(prompt)) => column.push(&prompt.menu),
+            (None, None) => column.push(&self.composer),
+        };
+
+        Box::new(column.push(Lines(vec![self.model.footer(&self.keymap, composing)])))
+    }
+
+    /// Builds the open prompt's menu when the prompt or its current question changes, and
+    /// drops it once the prompt is answered.
+    fn sync_prompt(&mut self) {
+        let open = self
+            .model
+            .prompt
+            .as_ref()
+            .filter(|p| Some(p.id()) != self.answered);
+        let Some(prompt) = open else {
+            self.prompt = None;
+            return;
+        };
+        let question = match prompt {
+            Prompt::Question { answers, .. } => answers.len(),
+            Prompt::Permission { .. } => 0,
+        };
+        let built = self
+            .prompt
+            .as_ref()
+            .is_some_and(|p| p.id == prompt.id() && p.question == question);
+        if built {
             return;
         }
 
-        match &mut self.screen {
-            Screen::Sessions(sessions) => match sessions.key(key) {
-                Some(SessionsAction::Open(session)) => self.open(session),
-                Some(SessionsAction::New) => self.create(false),
-                Some(SessionsAction::Trust) => self.create(true),
-                Some(SessionsAction::Archive(session)) => self.call(SessionArchive {
-                    session: session.id,
-                }),
-                Some(SessionsAction::Quit) => self.quit = Some(Ok(())),
-                None => {}
-            },
-            Screen::Chat(chat) => {
-                let session = chat.session.id;
-                match chat.key(key) {
-                    Some(ChatAction::Back) => self.back(),
-                    Some(ChatAction::Send { text, mode }) => {
-                        self.call(InputSend {
-                            session,
-                            text,
-                            attachments: Vec::new(),
-                            mode,
-                        });
-                    }
-                    Some(ChatAction::Interrupt) => self.call(SessionInterrupt { session }),
-                    Some(ChatAction::Permission { id, answer }) => {
-                        self.call(PermissionAnswer {
-                            session,
-                            id,
-                            answer,
-                        });
-                    }
-                    Some(ChatAction::Question { id, reply }) => {
-                        self.call(QuestionAnswer { session, id, reply });
-                    }
-                    Some(ChatAction::TakeBack { id }) => self.call(InputCancel { session, id }),
-                    None => {}
-                }
-            }
-        }
+        self.prompt = Some(PromptMenu {
+            id: prompt.id(),
+            question,
+            menu: prompt.menu(),
+        });
     }
 
-    fn message(&mut self, msg: Msg) {
-        match (&mut self.screen, msg) {
-            (_, Msg::Fatal(error)) => self.quit = Some(Err(anyhow::anyhow!(error))),
-            (Screen::Sessions(sessions), Msg::Sessions(list)) => sessions.set(list),
-            (Screen::Sessions(sessions), Msg::Untrusted(message)) => {
-                sessions.untrusted = Some(message);
+    fn event(&mut self, event: Event) {
+        match event {
+            Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
+            Event::Paste(text) => {
+                let (outcome, prompt) = match (self.views.last_mut(), &mut self.prompt) {
+                    (Some(view), _) => (view.paste(&text), false),
+                    (None, Some(prompt)) => (prompt.menu.paste(&text), true),
+                    (None, None) => (self.composer.paste(&text), false),
+                };
+                self.outcome(outcome, prompt);
             }
-            (Screen::Sessions(sessions), Msg::Failed(error)) => sessions.error = Some(error),
-            (_, Msg::Created(session)) => self.open(session),
-            (Screen::Chat(chat), Msg::Feed(id, item)) if id == chat.session.id => chat.feed(item),
-            (Screen::Chat(chat), Msg::Tasks(id, tasks)) if id == chat.session.id => {
-                chat.set_tasks(tasks);
-            }
-            (Screen::Chat(chat), Msg::History(id, events)) if id == chat.session.id => {
-                chat.history(events);
-            }
-            (Screen::Chat(chat), Msg::HistoryFailed(id, error)) if id == chat.session.id => {
-                chat.history_failed();
-                chat.error = Some(error);
-            }
-            (Screen::Chat(chat), Msg::Failed(error)) => chat.error = Some(error),
             _ => {}
         }
     }
 
-    /// Opens a session's chat and starts following it.
-    fn open(&mut self, session: SessionInfo) {
-        let id = session.id;
-        self.screen = Screen::Chat(Box::new(Chat::new(session)));
+    /// Offers the key to the top view, then the open prompt, then the composer, until one
+    /// takes it.
+    fn key(&mut self, key: KeyEvent) {
+        self.model.error = None;
+        self.sync_prompt();
+
+        if let Some(view) = self.views.last_mut() {
+            let outcome = view.key(key, &self.keymap);
+            if outcome != Outcome::Ignored {
+                return self.outcome(outcome, false);
+            }
+        }
+        if let Some(prompt) = &mut self.prompt {
+            let outcome = prompt.menu.key(key, &self.keymap);
+            if outcome != Outcome::Ignored {
+                return self.outcome(outcome, true);
+            }
+        }
+        let outcome = self.composer.key(key, &self.keymap);
+        self.outcome(outcome, false);
+    }
+
+    /// Acts on what a view did with a key; `prompt` says it was the prompt's menu.
+    fn outcome(&mut self, outcome: Outcome, prompt: bool) {
+        let action = match outcome {
+            Outcome::Ignored => None,
+            Outcome::Handled(action) => action,
+            Outcome::Done(action) => {
+                match prompt {
+                    true => self.close_prompt(action.as_ref()),
+                    false => {
+                        self.views.pop();
+                    }
+                }
+                action
+            }
+        };
+
+        if let Some(action) = action {
+            self.act(action);
+        }
+    }
+
+    /// The prompt's menu finished. Unless it only answered one question of several, the
+    /// prompt counts as answered until its answer comes back.
+    fn close_prompt(&mut self, action: Option<&Action>) {
+        let Some(prompt) = self.prompt.take() else {
+            return;
+        };
+        // Runs before the action, so `answers` doesn't count this one yet.
+        let partial = match (&self.model.prompt, action) {
+            (
+                Some(Prompt::Question {
+                    questions, answers, ..
+                }),
+                Some(Action::AnswerQuestion { .. }),
+            ) => answers.len() + 1 < questions.len(),
+            _ => false,
+        };
+
+        if !partial {
+            self.answered = Some(prompt.id);
+        }
+    }
+
+    fn message(&mut self, msg: Msg) {
+        let open = self.model.session.as_ref().map(|s| s.id);
+        match msg {
+            Msg::Fatal(error) => self.quit = Some(Err(anyhow::anyhow!(error))),
+            Msg::Feed(id, item) if Some(id) == open => self.model.feed(item),
+            Msg::Tasks(id, tasks) if Some(id) == open => self.model.tasks = tasks,
+            Msg::History(id, events) if Some(id) == open => self.model.history(events),
+            Msg::HistoryFailed(id, error) if Some(id) == open => {
+                self.model.history_failed();
+                self.model.error = Some(error);
+            }
+            Msg::Sessions(sessions) => {
+                let menu = self.sessions_menu(sessions);
+                self.views.push(Box::new(menu));
+            }
+            Msg::Created(session) => self.show(Model::open(*session)),
+            Msg::Untrusted { text, mode } => {
+                let menu = self.trust_menu(text, mode);
+                self.views.push(Box::new(menu));
+            }
+            Msg::Failed(error) => {
+                self.answered = None;
+                self.model.error = Some(error);
+            }
+            Msg::Feed(..) | Msg::Tasks(..) | Msg::History(..) | Msg::HistoryFailed(..) => {}
+        }
+    }
+
+    /// Puts a session or draft on screen, following the session's feed.
+    fn show(&mut self, model: Model) {
+        if let Some(feed) = self.feed.take() {
+            feed.abort();
+        }
+        self.transcript = Transcript::default();
+        self.prompt = None;
+        self.answered = None;
+        let session = model.session.as_ref().map(|s| s.id);
+        self.model = model;
+        let Some(id) = session else {
+            return;
+        };
 
         let (connection, tx) = (Arc::clone(&self.connection), self.tx.clone());
-        let mut feed = SessionFeed::new(Arc::clone(&connection), id, 0);
+        let mut feed = SessionFeed::new(connection, id, 0);
         self.feed = Some(tokio::spawn(async move {
             loop {
                 let msg = match feed.next().await {
@@ -224,49 +416,6 @@ impl App {
         self.spawn(move |client| async move {
             let tasks = client.call(SessionTasks { session: id }).await?;
             Ok(Some(Msg::Tasks(id, tasks.tasks)))
-        });
-    }
-
-    fn back(&mut self) {
-        if let Some(feed) = self.feed.take() {
-            feed.abort();
-        }
-        self.screen = Screen::Sessions(Sessions::default());
-        self.list_sessions();
-    }
-
-    fn list_sessions(&self) {
-        self.spawn(|client| async move {
-            let list = client
-                .call(SessionList {
-                    include_archived: false,
-                })
-                .await?;
-            Ok(Some(Msg::Sessions(list.sessions)))
-        });
-    }
-
-    /// Starts a session in the folder `hame` was started in, trusting it first if asked.
-    fn create(&self, trust: bool) {
-        let here = self.here.clone();
-        self.spawn(move |client| async move {
-            if trust {
-                client.call(ProjectAdd { path: here.clone() }).await?;
-            }
-            let created = client
-                .call(SessionCreate {
-                    title: None,
-                    working_dir: here,
-                })
-                .await;
-
-            match created {
-                Ok(session) => Ok(Some(Msg::Created(session))),
-                Err(client::Error::Remote(e)) if e.code == ErrorCode::NotTrusted => {
-                    Ok(Some(Msg::Untrusted(e.message)))
-                }
-                Err(e) => Err(e.into()),
-            }
         });
     }
 
@@ -331,4 +480,36 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use hame_proto::control::session::SessionState;
+
+    use super::*;
+
+    fn session(dir: &str, created_at: i64) -> SessionInfo {
+        SessionInfo {
+            id: SessionId::now_v7(),
+            title: None,
+            working_dir: dir.into(),
+            current_dir: dir.into(),
+            created_at,
+            archived: false,
+            last_seq: 0,
+            state: SessionState::Idle,
+            model: None,
+            reasoning: None,
+            mode: None,
+        }
+    }
+
+    #[test]
+    fn startup_opens_this_folders_latest_session_not_a_newer_one_elsewhere() {
+        let sessions = vec![session("/a", 1), session("/b", 3), session("/a", 2)];
+
+        let opened = latest_in(sessions, "/a").unwrap();
+
+        assert_eq!((opened.working_dir.as_str(), opened.created_at), ("/a", 2));
+    }
 }

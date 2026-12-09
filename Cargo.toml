@@ -51,6 +51,7 @@ lopdf = { version = "0.47", default-features = false }
 notify = { version = "=9.0.0-rc.8", features = ["tokio"] }
 fff-search = { version = "=0.11.0", default-features = false, features = ["ripgrep"] }
 ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
+ratatui-textarea = "0.9"
 rpassword = "7"
 regex = "1"
 rustix = { version = "1", features = ["process"] }

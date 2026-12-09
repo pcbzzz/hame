@@ -27,9 +27,11 @@ zeroize.workspace = true
 crossterm.workspace = true
 futures-util.workspace = true
 ratatui.workspace = true
+ratatui-textarea.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 dunce.workspace = true
 serde.workspace = true
 interprocess.workspace = true

@@ -19,6 +19,12 @@ use tracing_subscriber::EnvFilter;
 #[derive(Debug, Parser)]
 #[command(name = "hame", version, about = "An AI agent harness")]
 struct Cli {
+    /// Open a new session instead of this folder's latest.
+    #[arg(long, conflicts_with = "resume")]
+    new: bool,
+    /// Pick a session to open.
+    #[arg(long)]
+    resume: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -87,7 +93,14 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     });
 
     match cli.command {
-        None => tui::run(connect_options(paths, "tui")?).await,
+        None => {
+            let start = match (cli.new, cli.resume) {
+                (true, _) => tui::Start::New,
+                (_, true) => tui::Start::Resume,
+                _ => tui::Start::Latest,
+            };
+            tui::run(connect_options(paths, "tui")?, start).await
+        }
         Some(Command::Daemon { action: None }) => run_daemon(paths).await,
         Some(Command::Daemon {
             action: Some(DaemonAction::Stop),
