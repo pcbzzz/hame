@@ -20,6 +20,21 @@ use hame_proto::rpc::message::ErrorCode;
 /// A real Anthropic response, recorded by `crates/llm/examples/record.rs`.
 const RECORDED_TEXT: &str = include_str!("../../llm/tests/fixtures/anthropic/text.sse");
 
+/// Reads the subscription until it has caught up with stored events, so what streams after
+/// arrives as deltas rather than folded into a snapshot.
+async fn until_caught_up(sub: &mut Subscription<SubscriptionItem>) {
+    loop {
+        let item = tokio::time::timeout(Duration::from_secs(10), sub.next())
+            .await
+            .expect("never caught up")
+            .expect("stream ended")
+            .expect("stream failed");
+        if matches!(item, SubscriptionItem::CaughtUp { .. }) {
+            return;
+        }
+    }
+}
+
 /// Reads the subscription until a turn ends; returns everything seen.
 async fn until_turn_ends(sub: &mut Subscription<SubscriptionItem>) -> Vec<SubscriptionItem> {
     let mut items = Vec::new();
@@ -64,6 +79,7 @@ async fn a_message_streams_a_reply_from_the_provider() {
         })
         .await
         .unwrap();
+    until_caught_up(&mut sub).await;
 
     client
         .call(InputSend {
