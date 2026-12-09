@@ -2,6 +2,7 @@
 //! Feature behavior lives in the model and the action handler, never here as a new method.
 
 pub mod composer;
+pub mod form;
 pub mod menu;
 pub mod pager;
 mod prompt;

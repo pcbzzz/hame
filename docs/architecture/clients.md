@@ -45,7 +45,7 @@ Build it first: it's the fastest way to exercise the daemon and protocol before 
 
 **Screen.** Fullscreen on the alternate screen: the transcript scrolls in its own pane and the composer and footer stay at the bottom. Claude Code, Codex and pi all moved to this default in 2026; writing into native scrollback (Codex's old mode) needs per-terminal workarounds, and Windows Terminal drops rows written through scroll regions. Owning the screen means owning what the terminal gave for free:
 - Scrolling with the wheel and PageUp/PageDown; scrolling up stops following, and a "↓ N new" marker jumps back.
-- Selecting and copying: mouse capture is on, drag selects, release copies (the system clipboard, or OSC 52 over SSH). `/raw` hands the mouse back to the terminal for native selection.
+- Selecting and copying: mouse capture is on, drag selects, release copies (the system clipboard through arboard, or OSC 52 over SSH). `/raw` hands the mouse back to the terminal for native selection.
 - `/export` writes the transcript to a file, and Ctrl+O opens it in a pager.
 
 **Layout,** top to bottom:
@@ -54,7 +54,7 @@ Build it first: it's the fastest way to exercise the daemon and protocol before 
 - **Task list** when the agent keeps one, collapsed to the current task and a count; Ctrl+T shows all.
 - **Waiting items,** greyed, above the composer, each with `[send now]`; Up takes the last one back to edit.
 - **Composer:** a bordered multi-line box. Its border color shows the permission mode.
-- **Footer:** mode, `provider/model` and reasoning level, folder, context used (`42% context`), session cost; hints (`? shortcuts`) when the composer is empty.
+- **Footer:** mode, `provider/model` and reasoning level, folder, context used (`42% context`); hints (`? shortcuts`) when the composer is empty. Cost waits on per-model prices, which `provider.models` doesn't carry.
 
 **Prompts** render inline where the composer was, as a numbered menu with letter shortcuts, the way every surveyed harness does:
 ```
@@ -83,7 +83,7 @@ Questions use the same menu, one question at a time, with a last row for typing 
 | Ctrl+G | Edit the message in `$EDITOR` |
 | Shift+Enter, Ctrl+J, Alt+Enter | New line (Ctrl+J works in every terminal) |
 | Esc | Interrupt; in a popup or prompt, close it |
-| Shift+Tab | Cycle permission mode |
+| Shift+Tab | Cycle permission mode: ask, accept edits, read-only (allow all only through /mode; auto isn't offered until its reviewer exists) |
 | Ctrl+C | Clear the composer; twice exits |
 | Ctrl+O / Ctrl+T | Expand the transcript / the task list |
 | ? | Shortcuts, on an empty composer |
@@ -99,7 +99,7 @@ A waiting item shows a clickable `[send now]`, the same as Ctrl+Enter, for termi
 | /mode [name] | Set the permission mode (Shift+Tab cycles) | `session.set_mode` |
 | /trust | Trust this folder as a project | — |
 | /login, /logout | Add or remove a provider: pick a type, paste the key at a hidden prompt | — (`provider.add`/`remove` exist) |
-| /status | Daemon, session, model, mode, context and cost | — |
+| /status | Daemon, session, model, mode and context | — |
 | /tasks, /export, /raw, /help, /exit | As named | — |
 | /cd \<dir\> | Move the session's current folder | `session.set_dir` |
 
@@ -123,7 +123,7 @@ A waiting item shows a clickable `[send now]`, the same as Ctrl+Enter, for termi
 - **Views:** the bottom pane is a stack of views over the composer, with one small trait: a renderable that takes keys and pastes and answers ignored, handled (maybe with an action) or done (maybe with an action). There are four:
   - **Composer:** the text box, with its paste, history and completion triggers.
   - **Menu:** a filterable list of items, each a label, a detail, an optional shortcut letter and the action it runs, with optional multi-select and a row for typing your own answer. The `/` and `@` popups, the model, mode, resume and provider pickers, permission prompts and questions are all menus, built from data.
-  - **Form:** labeled fields, secret ones masked: provider setup.
+  - **Form:** labeled fields, secret ones masked: provider setup and /rename.
   - **Pager:** full-screen scrollable text: the expanded transcript, help, the task list.
 - **Prompts are derived, not pushed:** while the model has an open prompt, the stack shows the menu built from it; when its answer event arrives from any client, the model drops it and the menu goes.
 - **Commands:** a registry of name, description, argument hint, when it's available, and the action it makes. Built-in and custom (file) commands share it; the `/` menu and `/help` read it.
@@ -131,7 +131,7 @@ A waiting item shows a clickable `[send now]`, the same as Ctrl+Enter, for termi
 - **Shared renderers:** markdown, highlighted code, diffs and "… +N lines" truncation are functions returning lines, used by cells and the pager alike. Colors come from one theme of named styles (user, tool, error, dim, each mode).
 - **Redraws:** anything that needs a frame asks one scheduler, which coalesces requests and draws at most 60 times a second.
 
-Modules: `tui/model`, `tui/action` (with the handler), `tui/keymap`, `tui/commands`, `tui/frame` (the redraw scheduler), `tui/render` (renderable, containers, markdown, code, diff, theme), `tui/screen` (the rows around the transcript), `tui/transcript` (cells, tool renderers), `tui/views` (composer, menu, form, pager, prompts as menus).
+Modules: `tui/model`, `tui/action` (with the handler), `tui/keymap`, `tui/commands`, `tui/frame` (the redraw scheduler), `tui/render` (renderable, containers, markdown, code, diff, theme), `tui/screen` (the rows around the transcript), `tui/select` (mouse selection and copy), `tui/transcript` (cells, tool renderers), `tui/views` (composer, menu, form, pager, prompts as menus).
 
 **Built on:** ratatui 0.30 with crossterm; ratatui-textarea for the composer (undo, word movement, wrapping); pulldown-cmark, syntect and two-face for markdown and code; diffy for diffs; one redraw task coalescing frame requests at up to 60 FPS. Snapshot tests with insta on ratatui's `TestBackend`, like Codex's.
 

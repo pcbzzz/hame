@@ -1,15 +1,13 @@
 //! The rows around the transcript, drawn from the model: the activity line, the task list,
 //! waiting messages and the footer.
 
-use hame_proto::control::session::{InputMode, SessionState, TaskStatus};
+use hame_proto::control::session::{InputMode, SessionState, Task, TaskStatus};
 use ratatui::text::{Line, Span};
 
 use super::keymap::{Bound, Context, Keymap};
-use super::model::Model;
+use super::model::{Entry, Model};
 use super::render::theme;
-
-/// Most tasks shown; the rest are counted.
-const TASK_LINES: usize = 8;
+use super::transcript::call_line;
 
 /// The spinner's frames, one per [`SPIN`].
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -39,40 +37,64 @@ impl Model {
             return Vec::new();
         }
         let frame = SPINNER[(now_ms / SPIN.as_millis() as i64) as usize % SPINNER.len()];
+        let running = self.entries.values().rev().find_map(|entry| match entry {
+            // A call left without a result by an earlier turn isn't running.
+            Entry::Tool(call)
+                if call.result.is_none() && Some(call.started_at) >= self.turn_started_at =>
+            {
+                Some(call_line(call))
+            }
+            _ => None,
+        });
+        let what = running.unwrap_or_else(|| "Working".into());
+        let since = self.turn_started_at.map(|at| (now_ms - at).max(0) / 1000);
+        let hint = match since {
+            Some(secs) => format!(" ({secs}s · esc to interrupt)"),
+            None => " (esc to interrupt)".into(),
+        };
 
         vec![Line::from(vec![
             Span::styled(format!("{frame} "), theme::ACTIVE),
-            Span::raw("Working"),
-            Span::styled(" (esc to interrupt)", theme::DIM),
+            Span::raw(what),
+            Span::styled(hint, theme::DIM),
         ])]
     }
 
-    pub fn task_lines(&self) -> Vec<Line<'_>> {
+    /// The task list: every task, or collapsed to the current one and a count.
+    pub fn task_lines(&self, expanded: bool) -> Vec<Line<'_>> {
         if self.tasks.iter().all(|t| t.status == TaskStatus::Completed) {
             return Vec::new();
         }
-        let mut lines: Vec<Line> = self
+        let line = |task: &'_ Task| match task.status {
+            TaskStatus::Completed => Line::styled(format!("  ☒ {}", task.subject), theme::DONE),
+            TaskStatus::InProgress => Line::styled(
+                format!(
+                    "  ◼ {}",
+                    task.active_form.as_deref().unwrap_or(&task.subject)
+                ),
+                theme::BOLD,
+            ),
+            TaskStatus::Pending => Line::raw(format!("  ◻ {}", task.subject)),
+        };
+        if expanded {
+            return self.tasks.iter().map(line).collect();
+        }
+
+        let done = self
             .tasks
             .iter()
-            .take(TASK_LINES)
-            .map(|task| match task.status {
-                TaskStatus::Completed => Line::styled(format!("  ☒ {}", task.subject), theme::DONE),
-                TaskStatus::InProgress => Line::styled(
-                    format!(
-                        "  ◼ {}",
-                        task.active_form.as_deref().unwrap_or(&task.subject)
-                    ),
-                    theme::BOLD,
-                ),
-                TaskStatus::Pending => Line::raw(format!("  ◻ {}", task.subject)),
-            })
-            .collect();
-        if self.tasks.len() > TASK_LINES {
-            lines.push(Line::styled(
-                format!("  … {} more", self.tasks.len() - TASK_LINES),
-                theme::DIM,
-            ));
-        }
+            .filter(|t| t.status == TaskStatus::Completed)
+            .count();
+        let current = self
+            .tasks
+            .iter()
+            .find(|t| t.status == TaskStatus::InProgress)
+            .or_else(|| self.tasks.iter().find(|t| t.status == TaskStatus::Pending));
+        let mut lines: Vec<Line> = current.into_iter().map(line).collect();
+        lines.push(Line::styled(
+            format!("    {done} of {} tasks done", self.tasks.len()),
+            theme::DIM,
+        ));
 
         lines
     }
@@ -103,17 +125,24 @@ impl Model {
         if let Some((state, style)) = state {
             spans.push(Span::styled(format!(" {state} "), style));
         }
-        let model = self
-            .session
-            .as_ref()
-            .and_then(|s| s.model.as_deref())
-            .or(self.model.as_deref());
-        if let Some(model) = model {
-            spans.push(Span::styled(format!(" {model} "), theme::DIM));
+        let (mode, style) = theme::mode(self.mode());
+        spans.push(Span::styled(format!(" {mode} "), style));
+        if let Some(model) = self.model_name() {
+            let model = match self.reasoning() {
+                Some(reasoning) => format!(" {model} ({reasoning}) "),
+                None => format!(" {model} "),
+            };
+            spans.push(Span::styled(model, theme::DIM));
         }
         spans.push(Span::styled(format!(" {} ", self.dir()), theme::DIM));
+        if let Some(used) = self.context_used() {
+            spans.push(Span::styled(format!(" {used}% context "), theme::DIM));
+        }
         match &self.error {
             Some(error) => spans.push(Span::styled(format!(" {error}"), theme::ERROR)),
+            None if let Some(info) = &self.info => {
+                spans.push(Span::styled(format!(" {info}"), theme::DIM));
+            }
             None if !composing => {
                 let help = keymap.label(Context::Composer, Bound::Help);
                 spans.push(Span::styled(format!(" {help} shortcuts"), theme::DIM));

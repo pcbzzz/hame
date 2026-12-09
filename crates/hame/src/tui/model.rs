@@ -4,11 +4,13 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use hame_client::FeedItem;
+use hame_proto::control::config::{PermissionMode, Settings};
+use hame_proto::control::provider::{ModelInfo, ProviderModelList};
 use hame_proto::control::session::{
     Answer, EventRecord, InboxItem, InputKind, LiveBlock, PromptId, Question, Seq, SessionEvent,
     SessionInfo, SessionState, ShellEnd, SubscriptionItem, Task, TurnOutcome,
 };
-use hame_proto::conversation::Block;
+use hame_proto::conversation::{Block, Usage};
 use serde_json::Value;
 
 /// An item of the transcript, from one stored event and, for calls and commands, the
@@ -32,6 +34,8 @@ pub enum Entry {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolCall {
     pub name: String,
+    /// When the model finished asking for it, in ms since the epoch.
+    pub started_at: i64,
     pub input: Value,
     pub result: Option<ToolResult>,
 }
@@ -65,8 +69,8 @@ enum Finish {
 
 impl Entry {
     /// The entry an event starts, if any.
-    fn from_event(event: &SessionEvent) -> Option<Entry> {
-        match event {
+    fn from_event(record: &EventRecord) -> Option<Entry> {
+        match &record.event {
             SessionEvent::InputDelivered {
                 text,
                 kind,
@@ -87,6 +91,7 @@ impl Entry {
                 } => Some(Entry::Reasoning(summary.clone())),
                 Block::ToolUse { name, input, .. } => Some(Entry::Tool(ToolCall {
                     name: name.clone(),
+                    started_at: record.ts,
                     input: input.clone(),
                     result: None,
                 })),
@@ -235,6 +240,14 @@ pub struct Retry {
     pub message: String,
 }
 
+/// A draft's own model and mode, applied to its session when it's created.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Chosen {
+    pub model: Option<String>,
+    pub reasoning: Option<String>,
+    pub mode: Option<PermissionMode>,
+}
+
 /// A session, or a draft of one: a draft exists only on screen until its first message.
 #[derive(Debug, Default)]
 pub struct Model {
@@ -264,10 +277,22 @@ pub struct Model {
     answered: HashSet<PromptId>,
     /// The model the last turn used.
     pub model: Option<String>,
+    /// When the running turn started, in ms since the epoch.
+    pub turn_started_at: Option<i64>,
+    /// The last response's token counts.
+    pub usage: Option<Usage>,
+    /// The config's settings for the folder, for what the session doesn't set itself.
+    pub settings: Option<Settings>,
+    /// Each provider's models, for picking one and knowing its context window.
+    pub models: Vec<ProviderModelList>,
+    /// What a draft's session will be set to once it's created.
+    pub chosen: Chosen,
 
     pub connected: bool,
     /// The last failure, shown until the next key.
     pub error: Option<String>,
+    /// The outcome of the last command, shown until the next key.
+    pub info: Option<String>,
 }
 
 impl Model {
@@ -293,6 +318,63 @@ impl Model {
         self.session
             .as_ref()
             .map_or(SessionState::Idle, |s| s.state)
+    }
+
+    /// The permission mode in force: the session's own (or the draft's), else the config's.
+    pub fn mode(&self) -> PermissionMode {
+        let own = match &self.session {
+            Some(session) => session.mode,
+            None => self.chosen.mode,
+        };
+        let config = self.settings.as_ref().map(|s| s.mode.value);
+
+        own.or(config).unwrap_or(PermissionMode::Ask)
+    }
+
+    /// The model in force (`provider/model`): the session's own (or the draft's), else the
+    /// config's, else the one the last turn used, else the first provider's default.
+    pub fn model_name(&self) -> Option<String> {
+        let own = match &self.session {
+            Some(session) => session.model.clone(),
+            None => self.chosen.model.clone(),
+        };
+        let config = self.settings.as_ref().and_then(|s| s.model.as_ref());
+        let default = self
+            .models
+            .first()
+            .map(|p| format!("{}/{}", p.provider, p.default_model));
+
+        own.or(config.map(|m| m.value.clone()))
+            .or(self.model.clone())
+            .or(default)
+    }
+
+    /// The reasoning level in force, if one is set.
+    pub fn reasoning(&self) -> Option<&str> {
+        let own = match &self.session {
+            Some(session) => session.reasoning.as_deref(),
+            None => self.chosen.reasoning.as_deref(),
+        };
+        let config = self.settings.as_ref().and_then(|s| s.reasoning.as_ref());
+
+        own.or(config.map(|r| r.value.as_str()))
+    }
+
+    /// A model's details, by its `provider/model` name.
+    pub fn model_info(&self, name: &str) -> Option<&ModelInfo> {
+        let (provider, id) = name.split_once('/')?;
+        let list = self.models.iter().find(|p| p.provider == provider)?;
+
+        list.models.iter().find(|m| m.id == id)
+    }
+
+    /// How full the context was at the last response, as a percentage.
+    pub fn context_used(&self) -> Option<u64> {
+        let usage = self.usage.as_ref()?;
+        let window = self.model_info(&self.model_name()?)?.context_window?;
+        let used = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens;
+
+        Some(used * 100 / u64::from(window).max(1))
     }
 
     /// The folder commands run in.
@@ -411,6 +493,7 @@ impl Model {
             }
             SessionEvent::TurnStarted { model, .. } => {
                 self.model = Some(model.clone());
+                self.turn_started_at = Some(record.ts);
                 session.state = SessionState::Running;
             }
             SessionEvent::ResponseStarted { model } => {
@@ -420,11 +503,16 @@ impl Model {
             SessionEvent::BlockCompleted { index, .. } => {
                 self.live.remove(index);
             }
-            SessionEvent::ResponseCompleted { .. } | SessionEvent::ResponseAborted { .. } => {
+            SessionEvent::ResponseCompleted { usage, .. } => {
+                self.usage = Some(*usage);
+                self.live.clear();
+            }
+            SessionEvent::ResponseAborted { .. } => {
                 self.live.clear();
             }
             SessionEvent::TurnEnded { outcome } => {
                 self.live.clear();
+                self.turn_started_at = None;
                 session.state = match outcome {
                     TurnOutcome::Failed { .. } => SessionState::Error,
                     TurnOutcome::Done | TurnOutcome::Interrupted => SessionState::Idle,
@@ -456,7 +544,7 @@ impl Model {
     /// Adds the transcript entry an event starts, or finishes the one it ends.
     fn add_entry(&mut self, record: &EventRecord) {
         self.oldest = Some(self.oldest.map_or(record.seq, |o| o.min(record.seq)));
-        if let Some(mut entry) = Entry::from_event(&record.event) {
+        if let Some(mut entry) = Entry::from_event(record) {
             if let Some(id) = started_id(&record.event) {
                 if let Some(finish) = self.early.remove(id) {
                     entry.finish(finish);

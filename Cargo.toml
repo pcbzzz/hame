@@ -56,6 +56,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 syntect = { version = "5", default-features = false, features = ["parsing", "default-syntaxes", "default-themes", "regex-fancy"] }
 two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
 diffy = "0.5"
+arboard = "3"
 rpassword = "7"
 regex = "1"
 rustix = { version = "1", features = ["process"] }

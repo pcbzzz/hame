@@ -19,12 +19,15 @@ const MAX_ROWS: u16 = 10;
 
 pub struct Composer {
     text: TextArea<'static>,
+    /// The border's style, which shows the permission mode.
+    pub border: Style,
 }
 
 impl Default for Composer {
     fn default() -> Self {
         Self {
             text: area(Vec::new()),
+            border: Style::new().dim(),
         }
     }
 }
@@ -60,7 +63,7 @@ impl Composer {
     fn block(&self) -> Block<'static> {
         Block::bordered()
             .border_type(BorderType::Rounded)
-            .border_style(Style::new().dim())
+            .border_style(self.border)
     }
 
     /// Rows the text wraps to at `width` columns.
@@ -89,6 +92,8 @@ impl View for Composer {
             Some(Bound::TakeBack) => Action::TakeBack,
             Some(Bound::Help) => Action::Help,
             Some(Bound::Expand) => Action::Expand,
+            Some(Bound::ExpandTasks) => Action::ExpandTasks,
+            Some(Bound::CycleMode) => Action::CycleMode,
             Some(Bound::PageUp) => Action::Scroll(-1),
             Some(Bound::PageDown) => Action::Scroll(1),
             Some(_) | None => {

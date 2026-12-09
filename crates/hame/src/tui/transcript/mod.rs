@@ -61,6 +61,17 @@ impl Transcript {
         };
     }
 
+    /// Scrolls by `rows`, up for negative, as the mouse wheel does.
+    pub fn scroll_rows(&mut self, rows: isize) {
+        self.scroll = match rows < 0 {
+            true => self
+                .scroll
+                .saturating_add(rows.unsigned_abs())
+                .min(self.bottom.get()),
+            false => self.scroll.saturating_sub(rows.unsigned_abs()),
+        };
+    }
+
     pub fn scroll_to_bottom(&mut self) {
         self.scroll = 0;
     }
@@ -103,6 +114,15 @@ impl Transcript {
             .flat_map(|entry| entry_lines(entry, true))
             .collect()
     }
+}
+
+/// A call as one line, `Bash cargo test`, for the activity line.
+pub fn call_line(call: &ToolCall) -> String {
+    format!(
+        "{} {}",
+        call.name,
+        renderer(&call.name).subject(&call.input)
+    )
 }
 
 pub struct TranscriptView<'a> {

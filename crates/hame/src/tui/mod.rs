@@ -8,6 +8,7 @@ mod keymap;
 mod model;
 mod render;
 mod screen;
+mod select;
 mod transcript;
 mod views;
 
@@ -18,15 +19,22 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::Context as _;
 use futures_util::StreamExt;
 use hame_client::{ConnectOptions, Connection, FeedItem, SessionFeed};
+use hame_proto::control::Status;
+use hame_proto::control::config::{ConfigSubscribe, Resolution};
+use hame_proto::control::provider::{ProviderModelList, ProviderModels};
 use hame_proto::control::session::{
     EventRecord, PromptId, SendMode, SessionHistory, SessionId, SessionInfo, SessionList,
     SessionTasks, Task,
 };
 use ratatui::DefaultTerminal;
+use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{
-    DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyEvent, KeyEventKind,
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
+    EventStream, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::crossterm::execute;
+use ratatui::layout::Position;
+use ratatui::text::{Line, Span};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -34,11 +42,19 @@ use action::Action;
 use frame::Frames;
 use keymap::Keymap;
 use model::{Model, Prompt};
-use render::{Column, Inset, Lines, Renderable};
+use render::{Column, Inset, Lines, Renderable, theme};
+use select::Selection;
 use transcript::Transcript;
 use views::composer::Composer;
 use views::menu::Menu;
+use views::pager::Pager;
 use views::{Outcome, View};
+
+/// How long to wait before following a folder's config again after the subscription ends.
+const CONFIG_RETRY: Duration = Duration::from_secs(1);
+
+/// Rows one wheel step scrolls the transcript.
+const WHEEL_ROWS: isize = 3;
 
 /// How often the retry countdown redraws.
 const COUNTDOWN: Duration = Duration::from_secs(1);
@@ -68,6 +84,22 @@ enum Msg {
         text: String,
         mode: SendMode,
     },
+    /// The settings in force in a folder, again whenever its config changes.
+    Config(String, Box<Resolution>),
+    /// Each provider's models; with `pick`, for `/model` and what was typed after it.
+    Models {
+        models: Vec<ProviderModelList>,
+        pick: Option<String>,
+    },
+    /// A provider was added or removed: the models now, and what happened.
+    ProvidersChanged {
+        models: Vec<ProviderModelList>,
+        info: String,
+    },
+    Archived(SessionId),
+    Status(Status),
+    /// What a command did, when it worked.
+    Info(String),
     Failed(String),
     /// The connection can't be made again (e.g. a refused handshake).
     Fatal(String),
@@ -86,6 +118,8 @@ struct App {
     frames: Frames,
     /// Forwards the open session's feed into the loop.
     feed: Option<JoinHandle<()>>,
+    /// Forwards the settings of the folder on screen into the loop.
+    config: Option<(String, JoinHandle<()>)>,
     /// The folder `hame` was started in.
     here: String,
 
@@ -98,6 +132,12 @@ struct App {
     prompt: Option<PromptMenu>,
     /// A prompt answered here whose answer hasn't come back yet, so its menu stays shut.
     answered: Option<PromptId>,
+    tasks_expanded: bool,
+    /// The mouse is left to the terminal, for its own selection.
+    raw: bool,
+    selection: Option<Selection>,
+    /// The last frame drawn, which a selection copies from.
+    frame: Buffer,
 
     quit_armed: Option<Instant>,
     quit: Option<anyhow::Result<()>>,
@@ -132,6 +172,7 @@ pub async fn run(options: ConnectOptions, start: Start) -> anyhow::Result<ExitCo
         tx,
         frames,
         feed: None,
+        config: None,
         here,
         model: Model::default(),
         transcript: Transcript::default(),
@@ -140,18 +181,33 @@ pub async fn run(options: ConnectOptions, start: Start) -> anyhow::Result<ExitCo
         views: Vec::new(),
         prompt: None,
         answered: None,
+        tasks_expanded: false,
+        raw: false,
+        selection: None,
+        frame: Buffer::default(),
         quit_armed: None,
         quit: None,
     };
     app.show(model);
+    app.spawn(|client| async move {
+        let models = client.call(ProviderModels {}).await?;
+        Ok(Some(Msg::Models {
+            models: models.providers,
+            pick: None,
+        }))
+    });
     if start == Start::Resume {
         app.act(Action::ListSessions);
     }
 
     let mut terminal = ratatui::init();
-    execute!(std::io::stdout(), EnableBracketedPaste)?;
+    execute!(std::io::stdout(), EnableBracketedPaste, EnableMouseCapture)?;
     let result = app.run(&mut terminal, &mut rx, &mut draws).await;
-    execute!(std::io::stdout(), DisableBracketedPaste)?;
+    execute!(
+        std::io::stdout(),
+        DisableBracketedPaste,
+        DisableMouseCapture
+    )?;
     ratatui::restore();
     result?;
 
@@ -199,6 +255,8 @@ impl App {
     fn draw(&mut self, terminal: &mut DefaultTerminal) -> anyhow::Result<()> {
         let now = now_ms();
         self.sync_prompt();
+        self.composer.border = theme::mode(self.model.mode()).1;
+        let mut drawn = Buffer::default();
         terminal.draw(|frame| {
             let area = frame.area();
             let screen = self.screen(now);
@@ -206,7 +264,12 @@ impl App {
             if let Some(cursor) = screen.cursor(area) {
                 frame.set_cursor_position(cursor);
             }
+            drawn = frame.buffer_mut().clone();
+            if let Some(selection) = &self.selection {
+                selection.highlight(frame.buffer_mut());
+            }
         })?;
+        self.frame = drawn;
 
         if let Some(before) = self.model.wants_history(self.transcript.at_top())
             && let Some(session) = self.model.session.as_ref().map(|s| s.id)
@@ -235,7 +298,7 @@ impl App {
                 right: 1,
             })
             .push(Lines(self.model.activity(now_ms)))
-            .push(Lines(self.model.task_lines()))
+            .push(Lines(self.model.task_lines(self.tasks_expanded)))
             .push(Lines(self.model.waiting_lines()));
         let column = match (self.views.last(), &self.prompt) {
             (Some(view), _) => column.push(&**view).push(&self.composer),
@@ -280,6 +343,7 @@ impl App {
     fn event(&mut self, event: Event) {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
+            Event::Mouse(mouse) => self.mouse(mouse),
             Event::Paste(text) => {
                 let (outcome, prompt) = match (self.views.last_mut(), &mut self.prompt) {
                     (Some(view), _) => (view.paste(&text), false),
@@ -292,10 +356,39 @@ impl App {
         }
     }
 
+    /// Wheel scrolling, and drag to select: letting go copies.
+    fn mouse(&mut self, mouse: MouseEvent) {
+        let at = Position::new(mouse.column, mouse.row);
+        match mouse.kind {
+            MouseEventKind::ScrollUp => self.transcript.scroll_rows(-WHEEL_ROWS),
+            MouseEventKind::ScrollDown => self.transcript.scroll_rows(WHEEL_ROWS),
+            MouseEventKind::Down(MouseButton::Left) => self.selection = Some(Selection::at(at)),
+            MouseEventKind::Drag(MouseButton::Left) => {
+                if let Some(selection) = &mut self.selection {
+                    selection.end = at;
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                let Some(selection) = self.selection.take() else {
+                    return;
+                };
+                if selection.start == selection.end {
+                    return;
+                }
+                match select::copy(&selection.text(&self.frame)) {
+                    Ok(()) => self.model.info = Some("Copied".into()),
+                    Err(e) => self.model.error = Some(format!("Copying: {e:#}")),
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Offers the key to the top view, then the open prompt, then the composer, until one
     /// takes it.
     fn key(&mut self, key: KeyEvent) {
         self.model.error = None;
+        self.model.info = None;
         self.sync_prompt();
 
         if let Some(view) = self.views.last_mut() {
@@ -361,7 +454,10 @@ impl App {
         let open = self.model.session.as_ref().map(|s| s.id);
         match msg {
             Msg::Fatal(error) => self.quit = Some(Err(anyhow::anyhow!(error))),
-            Msg::Feed(id, item) if Some(id) == open => self.model.feed(item),
+            Msg::Feed(id, item) if Some(id) == open => {
+                self.model.feed(item);
+                self.follow_config();
+            }
             Msg::Tasks(id, tasks) if Some(id) == open => self.model.tasks = tasks,
             Msg::History(id, events) if Some(id) == open => self.model.history(events),
             Msg::HistoryFailed(id, error) if Some(id) == open => {
@@ -377,6 +473,34 @@ impl App {
                 let menu = self.trust_menu(text, mode);
                 self.views.push(Box::new(menu));
             }
+            Msg::Config(dir, resolution) if dir == self.model.dir() => {
+                self.model.settings = Some(resolution.settings);
+            }
+            Msg::Config(..) => {}
+            Msg::Models { models, pick } => {
+                self.model.models = models;
+                match pick.as_deref() {
+                    // First run: nothing works without a provider.
+                    None if self.model.models.is_empty() => self.act(Action::Login),
+                    None => {}
+                    Some("") => {
+                        let menu = self.models_menu();
+                        self.views.push(Box::new(menu));
+                    }
+                    Some(name) => self.act(Action::ChooseModel(name.to_string())),
+                }
+            }
+            Msg::ProvidersChanged { models, info } => {
+                self.model.models = models;
+                self.model.info = Some(info);
+            }
+            Msg::Archived(id) if Some(id) == open => self.act(Action::NewDraft),
+            Msg::Archived(_) => {}
+            Msg::Status(status) => {
+                let pager = Pager::new("Status", self.status_lines(&status), &self.keymap);
+                self.views.push(Box::new(pager));
+            }
+            Msg::Info(info) => self.model.info = Some(info),
             Msg::Failed(error) => {
                 self.answered = None;
                 self.model.error = Some(error);
@@ -394,7 +518,12 @@ impl App {
         self.prompt = None;
         self.answered = None;
         let session = model.session.as_ref().map(|s| s.id);
-        self.model = model;
+        let previous = std::mem::replace(&mut self.model, model);
+        if previous.dir() == self.model.dir() {
+            self.model.settings = previous.settings;
+        }
+        self.model.models = previous.models;
+        self.follow_config();
         let Some(id) = session else {
             return;
         };
@@ -417,6 +546,88 @@ impl App {
             let tasks = client.call(SessionTasks { session: id }).await?;
             Ok(Some(Msg::Tasks(id, tasks.tasks)))
         });
+    }
+
+    /// `/status`: the daemon, the session and what it runs with.
+    fn status_lines(&self, status: &Status) -> Vec<Line<'static>> {
+        let model = &self.model;
+        let (mode, _) = theme::mode(model.mode());
+        let mut rows = vec![(
+            "Daemon",
+            format!(
+                "{} (protocol {}), pid {}, up {}s",
+                status.daemon_version, status.protocol_version, status.pid, status.uptime_secs
+            ),
+        )];
+        match &model.session {
+            Some(session) => {
+                rows.push(("Session", session.id.to_string()));
+                rows.push((
+                    "Title",
+                    session.title.clone().unwrap_or_else(|| "untitled".into()),
+                ));
+                rows.push(("Started in", session.working_dir.clone()));
+            }
+            None => rows.push(("Session", "draft".into())),
+        }
+        rows.push(("Folder", model.dir().to_string()));
+        rows.push(("Model", model.model_name().unwrap_or_else(|| "none".into())));
+        if let Some(reasoning) = model.reasoning() {
+            rows.push(("Reasoning", reasoning.to_string()));
+        }
+        rows.push(("Mode", mode.to_string()));
+        if let Some(usage) = &model.usage {
+            let input = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens;
+            let context = match model.context_used() {
+                Some(used) => format!("{input} tokens ({used}%)"),
+                None => format!("{input} tokens"),
+            };
+            rows.push(("Context", context));
+        }
+
+        rows.into_iter()
+            .map(|(name, value)| {
+                Line::from(vec![
+                    Span::styled(format!("{name:<12}"), theme::BOLD),
+                    Span::raw(value),
+                ])
+            })
+            .collect()
+    }
+
+    /// Follows the settings of the folder on screen, if it isn't followed already. The
+    /// subscription is made again after the connection drops.
+    pub(super) fn follow_config(&mut self) {
+        let dir = self.model.dir().to_string();
+        if self
+            .config
+            .as_ref()
+            .is_some_and(|(followed, _)| *followed == dir)
+        {
+            return;
+        }
+        if let Some((_, task)) = self.config.take() {
+            task.abort();
+        }
+
+        let (connection, tx) = (Arc::clone(&self.connection), self.tx.clone());
+        let path = dir.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                if let Ok(client) = connection.client().await
+                    && let Ok(mut sub) = client.stream(ConfigSubscribe { path: path.clone() }).await
+                {
+                    while let Some(Ok(resolution)) = sub.next().await {
+                        let msg = Msg::Config(path.clone(), Box::new(resolution));
+                        if tx.send(msg).is_err() {
+                            return;
+                        }
+                    }
+                }
+                tokio::time::sleep(CONFIG_RETRY).await;
+            }
+        });
+        self.config = Some((dir, task));
     }
 
     fn fetch_history(&self, session: SessionId, before_seq: u64) {
