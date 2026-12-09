@@ -88,6 +88,7 @@ impl View for Composer {
             Some(Bound::Clear) => Action::Clear,
             Some(Bound::TakeBack) => Action::TakeBack,
             Some(Bound::Help) => Action::Help,
+            Some(Bound::Expand) => Action::Expand,
             Some(Bound::PageUp) => Action::Scroll(-1),
             Some(Bound::PageDown) => Action::Scroll(1),
             Some(_) | None => {

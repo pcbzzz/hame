@@ -28,6 +28,10 @@ crossterm.workspace = true
 futures-util.workspace = true
 ratatui.workspace = true
 ratatui-textarea.workspace = true
+pulldown-cmark.workspace = true
+syntect.workspace = true
+two-face.workspace = true
+diffy.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]

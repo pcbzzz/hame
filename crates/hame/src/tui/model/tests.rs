@@ -180,3 +180,91 @@ fn streamed_text_shows_once_after_its_block_is_stored() {
         .count();
     assert_eq!(shown, 1);
 }
+
+fn tool_use(id: &str, name: &str, input: serde_json::Value) -> SessionEvent {
+    SessionEvent::BlockCompleted {
+        index: 0,
+        block: Block::ToolUse {
+            id: id.into(),
+            name: name.into(),
+            input,
+            complete: true,
+            raw: None,
+        },
+    }
+}
+
+fn tool_result(id: &str, text: &str, is_error: bool) -> SessionEvent {
+    SessionEvent::ToolResult {
+        tool_use_id: id.into(),
+        content: vec![Block::text(text)],
+        is_error,
+    }
+}
+
+#[test]
+fn a_result_paged_in_before_its_call_still_shows_under_it() {
+    let mut model = Model::open(session(SessionState::Idle));
+    model.feed(FeedItem::Item(SubscriptionItem::Head {
+        from_seq: 3,
+        gap: true,
+    }));
+
+    // A history page comes newest first, so the result is seen before its call.
+    model.history(vec![
+        record(2, tool_result("t1", "hello\n", false)),
+        record(
+            1,
+            tool_use("t1", "Bash", serde_json::json!({"command": "echo hello"})),
+        ),
+    ]);
+
+    let rows = transcript(&model);
+    let call = rows
+        .iter()
+        .position(|r| r.contains("Bash echo hello"))
+        .unwrap();
+    assert!(rows[call + 1].contains("hello"));
+}
+
+#[test]
+fn reads_in_a_row_fold_into_one_line_but_a_failed_one_stays_visible() {
+    let mut model = Model::open(session(SessionState::Idle));
+    let read = |path: &str| serde_json::json!({"file_path": path});
+    let calls = [
+        ("a", "/a.rs", false),
+        ("b", "/b.rs", false),
+        ("c", "/c.rs", true),
+    ];
+    for (i, (id, path, failed)) in calls.into_iter().enumerate() {
+        let seq = i as u64 * 2 + 1;
+        event(&mut model, seq, tool_use(id, "Read", read(path)));
+        event(&mut model, seq + 1, tool_result(id, "nope", failed));
+    }
+
+    let rows = transcript(&model);
+
+    assert!(rows.iter().any(|r| r.contains("Read 2 files")));
+    assert!(!rows.iter().any(|r| r.contains("/a.rs")));
+    assert!(rows.iter().any(|r| r.contains("Read /c.rs")));
+}
+
+#[test]
+fn streaming_text_shows_only_its_finished_lines() {
+    let mut model = Model::open(session(SessionState::Running));
+    model.feed(FeedItem::Item(SubscriptionItem::Snapshot {
+        response: 1,
+        blocks: vec![LiveBlock {
+            index: 0,
+            kind: LiveKind::Text,
+            tool: None,
+            text: "First line\nhalf a wo".into(),
+            delta_seq: 2,
+        }],
+    }));
+
+    let rows = transcript(&model);
+
+    assert!(rows.iter().any(|r| r.contains("First line")));
+    assert!(!rows.iter().any(|r| r.contains("half a wo")));
+}

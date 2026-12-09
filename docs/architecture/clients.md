@@ -49,7 +49,7 @@ Build it first: it's the fastest way to exercise the daemon and protocol before 
 - `/export` writes the transcript to a file, and Ctrl+O opens it in a pager.
 
 **Layout,** top to bottom:
-- **Transcript.** User messages with a `›` gutter. Assistant text rendered as markdown (pulldown-cmark), code blocks highlighted (syntect with two-face's syntaxes, as Codex does). Each tool call one line, `● Read src/main.rs`, with its result under it: commands and their output capped at 5 lines with `… +N lines`, edits as a colored diff with line numbers, reads and searches grouped ("Read 3 files, searched 2 patterns"). Ctrl+O expands everything. Reasoning shows as one dim line, expandable. Streaming text commits at newlines, so markdown never re-flows mid-word.
+- **Transcript.** User messages with a `›` gutter. Assistant text rendered as markdown (pulldown-cmark), code blocks highlighted (syntect with two-face's syntaxes, as Codex does). Each tool call one line, `● Read src/main.rs`, with its result under it: commands and their output capped at 5 lines with `… +N lines`, edits as a colored diff (an edit carries only the text it changes, not where it is in the file, so lines aren't numbered), reads and searches grouped ("Read 3 files, searched 2 patterns"). Ctrl+O expands everything. Reasoning shows as one dim line, expandable. Streaming text commits at newlines, so markdown never re-flows mid-word.
 - **Activity line** while a turn runs: `⠋ Running cargo test (12s · esc to interrupt)`, with the retry countdown when there is one.
 - **Task list** when the agent keeps one, collapsed to the current task and a count; Ctrl+T shows all.
 - **Waiting items,** greyed, above the composer, each with `[send now]`; Up takes the last one back to edit.

@@ -42,6 +42,12 @@ impl Pager {
         }
     }
 
+    /// Opens scrolled to the end.
+    pub fn at_bottom(mut self) -> Self {
+        self.top = usize::MAX;
+        self
+    }
+
     /// Keys and commands, from the keymap and the command registry.
     pub fn help(keymap: &Keymap) -> Self {
         let mut lines = Vec::new();
@@ -74,11 +80,12 @@ impl Pager {
 impl View for Pager {
     fn key(&mut self, key: KeyEvent, keymap: &Keymap) -> Outcome {
         let page = self.page.get();
+        let top = self.top.min(self.bottom.get());
         self.top = match keymap.lookup(Context::Pager, key, false) {
-            Some(Bound::Up) => self.top.saturating_sub(1),
-            Some(Bound::Down) => self.top + 1,
-            Some(Bound::PageUp) => self.top.saturating_sub(page),
-            Some(Bound::PageDown) => self.top + page,
+            Some(Bound::Up) => top.saturating_sub(1),
+            Some(Bound::Down) => top + 1,
+            Some(Bound::PageUp) => top.saturating_sub(page),
+            Some(Bound::PageDown) => top + page,
             Some(Bound::Close) => return Outcome::Done(None),
             _ => return Outcome::Handled(None),
         }

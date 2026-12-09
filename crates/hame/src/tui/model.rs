@@ -1,41 +1,82 @@
 //! The session as the TUI knows it, folded from its feed: the transcript, what's streaming,
 //! the inbox, the task list and the open prompt. Plain data, no drawing.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use hame_client::FeedItem;
 use hame_proto::control::session::{
     Answer, EventRecord, InboxItem, InputKind, LiveBlock, PromptId, Question, Seq, SessionEvent,
-    SessionInfo, SessionState, SubscriptionItem, Task, TurnOutcome,
+    SessionInfo, SessionState, ShellEnd, SubscriptionItem, Task, TurnOutcome,
 };
 use hame_proto::conversation::Block;
 use serde_json::Value;
 
-/// A line of the transcript, from one stored event.
+/// An item of the transcript, from one stored event and, for calls and commands, the
+/// event that finished it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Entry {
-    User(String),
+    User {
+        text: String,
+        images: usize,
+    },
     /// Text the daemon delivered on its own, e.g. a background command finishing.
     Notice(String),
     Assistant(String),
     Reasoning(String),
-    Call {
-        name: String,
-        summary: String,
-    },
-    Result {
-        text: String,
-        is_error: bool,
-    },
+    Tool(ToolCall),
+    /// A person's `!` command.
+    Shell(ShellRun),
     Failed(String),
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolCall {
+    pub name: String,
+    pub input: Value,
+    pub result: Option<ToolResult>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolResult {
+    pub text: String,
+    pub is_error: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShellRun {
+    pub command: String,
+    pub ended: Option<ShellEnded>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShellEnded {
+    pub output: String,
+    pub lines_left: u64,
+    pub end: ShellEnd,
+}
+
+/// What finishes an entry: a tool call's result or a command's end, keyed by the call or
+/// command id.
+#[derive(Debug, Clone)]
+enum Finish {
+    Tool(ToolResult),
+    Shell(ShellEnded),
+}
+
 impl Entry {
-    /// The entry an event shows as, if any.
+    /// The entry an event starts, if any.
     fn from_event(event: &SessionEvent) -> Option<Entry> {
         match event {
-            SessionEvent::InputDelivered { text, kind, .. } => Some(match kind {
-                InputKind::Message => Entry::User(text.clone()),
+            SessionEvent::InputDelivered {
+                text,
+                kind,
+                attachments,
+                ..
+            } => Some(match kind {
+                InputKind::Message => Entry::User {
+                    text: text.clone(),
+                    images: attachments.len(),
+                },
                 InputKind::Notice => Entry::Notice(text.clone()),
             }),
             SessionEvent::BlockCompleted { block, .. } => match block {
@@ -44,27 +85,17 @@ impl Entry {
                     summary: Some(summary),
                     ..
                 } => Some(Entry::Reasoning(summary.clone())),
-                Block::ToolUse { name, input, .. } => Some(Entry::Call {
+                Block::ToolUse { name, input, .. } => Some(Entry::Tool(ToolCall {
                     name: name.clone(),
-                    summary: summary(input),
-                }),
+                    input: input.clone(),
+                    result: None,
+                })),
                 _ => None,
             },
-            SessionEvent::ToolResult {
-                content, is_error, ..
-            } => Some(Entry::Result {
-                text: content
-                    .iter()
-                    .map(|block| match block {
-                        Block::Text { text, .. } => text.as_str(),
-                        Block::Image { .. } => "[image]",
-                        Block::Document { .. } => "[document]",
-                        _ => "",
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                is_error: *is_error,
-            }),
+            SessionEvent::ShellStarted { command, .. } => Some(Entry::Shell(ShellRun {
+                command: command.clone(),
+                ended: None,
+            })),
             SessionEvent::TurnEnded { outcome } => match outcome {
                 TurnOutcome::Done => None,
                 TurnOutcome::Interrupted => Some(Entry::Notice("Interrupted".into())),
@@ -80,35 +111,66 @@ impl Entry {
             _ => None,
         }
     }
+
+    fn finish(&mut self, finish: Finish) {
+        match (self, finish) {
+            (Entry::Tool(call), Finish::Tool(result)) => call.result = Some(result),
+            (Entry::Shell(run), Finish::Shell(ended)) => run.ended = Some(ended),
+            _ => {}
+        }
+    }
 }
 
-/// A tool call's main argument, or its input in brief.
-fn summary(input: &Value) -> String {
-    let main = [
-        "command",
-        "file_path",
-        "pattern",
-        "path",
-        "query",
-        "subject",
-        "taskId",
-    ]
-    .iter()
-    .find_map(|key| input.get(key).and_then(Value::as_str))
-    .or_else(|| {
-        input
-            .pointer("/questions/0/question")
-            .and_then(Value::as_str)
-    });
-    let text = match main {
-        Some(text) => text.to_string(),
-        None => input.to_string(),
-    };
-    let line = text.lines().next().unwrap_or_default();
+/// The id of the call or command an event starts, if it starts one.
+fn started_id(event: &SessionEvent) -> Option<&str> {
+    match event {
+        SessionEvent::BlockCompleted {
+            block: Block::ToolUse { id, .. },
+            ..
+        } => Some(id),
+        SessionEvent::ShellStarted { id, .. } => Some(id),
+        _ => None,
+    }
+}
 
-    match line.chars().count() > 120 || line.len() < text.len() {
-        true => format!("{}…", line.chars().take(120).collect::<String>()),
-        false => line.to_string(),
+/// The id of the call or command an event finishes, and how.
+fn finished(event: &SessionEvent) -> Option<(&str, Finish)> {
+    match event {
+        SessionEvent::ToolResult {
+            tool_use_id,
+            content,
+            is_error,
+        } => {
+            let text = content
+                .iter()
+                .map(|block| match block {
+                    Block::Text { text, .. } => text.as_str(),
+                    Block::Image { .. } => "[image]",
+                    Block::Document { .. } => "[document]",
+                    _ => "",
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let result = ToolResult {
+                text,
+                is_error: *is_error,
+            };
+            Some((tool_use_id, Finish::Tool(result)))
+        }
+        SessionEvent::ShellEnded {
+            id,
+            output,
+            lines_left,
+            end,
+        } => {
+            let ended = ShellEnded {
+                output: output.clone(),
+                lines_left: *lines_left,
+                end: end.clone(),
+            };
+            Some((id, Finish::Shell(ended)))
+        }
+        _ => None,
     }
 }
 
@@ -182,6 +244,10 @@ pub struct Model {
     pub here: String,
 
     pub entries: BTreeMap<Seq, Entry>,
+    /// The entry of each call or command, by id, so its end finds it.
+    started: HashMap<String, Seq>,
+    /// Ends that arrived before their start, as when paging back through history.
+    early: HashMap<String, Finish>,
     /// The oldest event received; earlier pages are fetched before it.
     oldest: Option<Seq>,
     /// Whether there are events before `oldest`.
@@ -249,6 +315,8 @@ impl Model {
             SubscriptionItem::Head { from_seq, gap } => {
                 if gap {
                     self.entries.clear();
+                    self.started.clear();
+                    self.early.clear();
                 }
                 if gap || self.oldest.is_none() {
                     self.oldest = Some(from_seq);
@@ -305,10 +373,7 @@ impl Model {
     /// Applies a stored event from the feed, in order.
     fn event(&mut self, record: &EventRecord) {
         self.retrying = None;
-        self.oldest = Some(self.oldest.map_or(record.seq, |o| o.min(record.seq)));
-        if let Some(entry) = Entry::from_event(&record.event) {
-            self.entries.insert(record.seq, entry);
-        }
+        self.add_entry(record);
         if let Some(prompt) = Prompt::from_event(&record.event) {
             self.prompt = Some(prompt);
         }
@@ -388,16 +453,41 @@ impl Model {
         }
     }
 
+    /// Adds the transcript entry an event starts, or finishes the one it ends.
+    fn add_entry(&mut self, record: &EventRecord) {
+        self.oldest = Some(self.oldest.map_or(record.seq, |o| o.min(record.seq)));
+        if let Some(mut entry) = Entry::from_event(&record.event) {
+            if let Some(id) = started_id(&record.event) {
+                if let Some(finish) = self.early.remove(id) {
+                    entry.finish(finish);
+                }
+                self.started.insert(id.to_string(), record.seq);
+            }
+            self.entries.insert(record.seq, entry);
+        }
+        let Some((id, finish)) = finished(&record.event) else {
+            return;
+        };
+
+        match self
+            .started
+            .get(id)
+            .and_then(|seq| self.entries.get_mut(seq))
+        {
+            Some(entry) => entry.finish(finish),
+            None => {
+                self.early.insert(id.to_string(), finish);
+            }
+        }
+    }
+
     /// Adds a page of older events, newest first. Only the transcript and an open prompt
     /// come from them; everything else was current already.
     pub fn history(&mut self, events: Vec<EventRecord>) {
         self.fetching = false;
         self.more = events.last().is_some_and(|r| r.seq > 1);
         for record in &events {
-            self.oldest = Some(self.oldest.map_or(record.seq, |o| o.min(record.seq)));
-            if let Some(entry) = Entry::from_event(&record.event) {
-                self.entries.insert(record.seq, entry);
-            }
+            self.add_entry(record);
             match &record.event {
                 SessionEvent::PermissionAnswered { id, .. }
                 | SessionEvent::QuestionAnswered { id, .. } => {

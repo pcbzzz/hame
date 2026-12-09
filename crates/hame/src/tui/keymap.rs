@@ -32,6 +32,7 @@ pub enum Bound {
     Clear,
     TakeBack,
     Help,
+    Expand,
     PageUp,
     PageDown,
     Up,
@@ -142,6 +143,13 @@ const BINDINGS: &[Binding] = &[
         "?",
         "Shortcuts",
     )),
+    bind(
+        Context::Composer,
+        Bound::Expand,
+        &[(KeyCode::Char('o'), CTRL)],
+        "ctrl+o",
+        "Show the whole transcript, expanded",
+    ),
     bind(
         Context::Composer,
         Bound::PageUp,

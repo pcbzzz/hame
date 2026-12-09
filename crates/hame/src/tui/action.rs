@@ -14,6 +14,7 @@ use hame_proto::rpc::message::ErrorCode;
 
 use super::commands::Command;
 use super::model::Model;
+use super::transcript::Transcript;
 use super::views::menu::{Item, Menu};
 use super::views::pager::Pager;
 use super::{App, Msg};
@@ -53,6 +54,8 @@ pub enum Action {
     ListSessions,
     Open(Box<SessionInfo>),
     Help,
+    /// Opens the whole transcript, expanded, in the pager.
+    Expand,
     Scroll(isize),
     Quit,
 }
@@ -118,6 +121,11 @@ impl App {
             }),
             Action::Open(session) => self.show(Model::open(*session)),
             Action::Help => self.views.push(Box::new(Pager::help(&self.keymap))),
+            Action::Expand => {
+                let lines = Transcript::expanded(&self.model);
+                let pager = Pager::new("Transcript", lines, &self.keymap).at_bottom();
+                self.views.push(Box::new(pager));
+            }
             Action::Scroll(rows) => self.transcript.scroll(rows),
             Action::Quit => self.quit = Some(Ok(())),
         }

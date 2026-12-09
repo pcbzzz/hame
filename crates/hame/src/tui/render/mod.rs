@@ -1,5 +1,8 @@
 //! Anything drawn, and the containers that compose them into a screen.
 
+pub mod code;
+pub mod diff;
+pub mod markdown;
 pub mod theme;
 
 use ratatui::buffer::Buffer;
@@ -151,4 +154,16 @@ impl<R: Renderable + ?Sized> Renderable for &R {
     fn cursor(&self, area: Rect) -> Option<Position> {
         (**self).cursor(area)
     }
+}
+
+/// The first `max` of `lines`, and a count of the rest.
+pub fn truncate(mut lines: Vec<Line<'static>>, max: usize) -> Vec<Line<'static>> {
+    if lines.len() <= max {
+        return lines;
+    }
+    let rest = lines.len() - max;
+    lines.truncate(max);
+    lines.push(Line::styled(format!("… +{rest} lines"), theme::DIM));
+
+    lines
 }
