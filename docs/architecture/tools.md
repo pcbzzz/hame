@@ -300,8 +300,8 @@ Pattern rules on shell strings are a convenience, not a security boundary: shell
 
 **On a block:**
 - The agent gets a tool error with the reason, told not to work around it and to carry on with what isn't blocked or ask.
-- The person is not asked, but the block shows in clients, and they can approve that exact action: the approval goes into the conversation as theirs, so when the agent tries again the reviewer sees it was asked for (Codex's way).
-- After 3 blocks in a row, or 20 in a session (Claude Code's numbers), calls ask a person instead until they send a message. With no client connected, the turn ends.
+- The person is not asked, but the block shows in clients, and they can approve that exact action (`/approve` in the TUI): the approval goes into the conversation as their message, so when the agent tries again the reviewer sees it was asked for (Codex's way).
+- After 3 blocks in a row, or 20 in all, since the person's last message (Claude Code's numbers), calls ask a person instead until they send a message. With no client connected, the turn ends.
 
 **On failure** (both do this): a reviewer error or timeout blocks the call, telling the agent it was a review failure, not a verdict, so it may retry once or ask. Up to 3 attempts within 90 seconds, as Codex.
 

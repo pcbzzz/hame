@@ -234,6 +234,13 @@ fn entry_lines(entry: &Entry, expanded: bool) -> Vec<Line<'static>> {
         Entry::Tool(call) => tool_lines(call, expanded),
         Entry::Shell(run) => shell_lines(run, expanded),
         Entry::Failed(message) => prefixed(message, "✗ ", theme::ERROR),
+        Entry::Blocked(block) => {
+            let text = format!(
+                "Auto mode blocked {} `{}`: {}\n/approve to run it",
+                block.tool, block.detail, block.reason
+            );
+            prefixed(&text, "⊘ ", theme::WARNING)
+        }
     };
     lines.push(Line::raw(""));
 

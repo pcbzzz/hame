@@ -22,6 +22,9 @@ pub struct ConfigFile {
     /// Global config only: the daemon's own resources.
     #[serde(default)]
     pub files: FilesSection,
+    /// Global config only: a repo file mustn't tell the reviewer what's safe (D68).
+    #[serde(default)]
+    pub auto: AutoSection,
     /// Registered workspaces. Global config only.
     #[serde(default)]
     pub workspace: Vec<WorkspaceEntry>,
@@ -63,6 +66,22 @@ pub struct FilesSection {
     /// How long a project goes unused before the daemon stops watching its files for the
     /// `@` picker.
     pub stop_watching_after: Option<StopWatching>,
+}
+
+/// Auto mode's reviewer (docs/architecture/tools.md#auto-mode).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct AutoSection {
+    /// `provider/model`; unset uses the session provider's default reviewer.
+    pub model: Option<String>,
+    /// What's trusted: source hosts, buckets, domains. Plain sentences.
+    #[serde(default)]
+    pub environment: Vec<String>,
+    /// Actions to allow that the policy would otherwise block.
+    #[serde(default)]
+    pub allow: Vec<String>,
+    /// Actions to block whatever the person asked.
+    #[serde(default)]
+    pub deny: Vec<String>,
 }
 
 /// When an unused project's files stop being watched: after a while, or never.

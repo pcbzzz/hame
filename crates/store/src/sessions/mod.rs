@@ -290,6 +290,7 @@ impl Sessions<'_> {
                 self.set_state(id, state)?;
             }
             SessionEvent::Created { .. }
+            | SessionEvent::PermissionReviewed { .. }
             | SessionEvent::InputAdded { .. }
             | SessionEvent::InputEdited { .. }
             | SessionEvent::InputModeChanged { .. }

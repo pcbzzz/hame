@@ -27,7 +27,7 @@ One machine, one user, terminal only, on macOS, Linux and Windows.
 - Providers: `anthropic` with an API key; models named `provider/model`
 - Agent loop: parallel tool calls, queue and steer, interrupting, stop reasons ([agent-loop.md](architecture/agent-loop.md))
 - Phase 1 tools: Bash (Git Bash on Windows, where installed), PowerShell (Windows), Read, Write, Edit, Glob, Grep, task list, ask user, and ToolSearch for loading deferred tools on demand ([tools.md](architecture/tools.md))
-- Permissions: built-in protections, rules, and the ask, accept-edits, read-only and allow-all modes (auto mode right after, once the reviewer is designed)
+- Permissions: built-in protections, rules, and the ask, accept-edits, read-only, auto and allow-all modes
 - TUI: list sessions, chat, watch streaming output, approve tool calls
 
 Done when: on a Mac and on a Windows machine alike, you can open two terminals on the same session, chat with an agent that edits files, approve its commands from either terminal, close both, and pick up where you left off.

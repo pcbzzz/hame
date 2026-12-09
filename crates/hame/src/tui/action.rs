@@ -42,11 +42,12 @@ const CYCLE: [PermissionMode; 3] = [
     PermissionMode::ReadOnly,
 ];
 
-/// The modes `/mode` offers. Auto isn't offered until its reviewer exists.
-const MODES: [PermissionMode; 4] = [
+/// The modes `/mode` offers.
+const MODES: [PermissionMode; 5] = [
     PermissionMode::ReadOnly,
     PermissionMode::Ask,
     PermissionMode::AcceptEdits,
+    PermissionMode::Auto,
     PermissionMode::AllowAll,
 ];
 
@@ -132,6 +133,8 @@ pub enum Action {
     /// Opens the picker of providers to remove.
     Logout,
     RemoveProvider(String),
+    /// Approves the latest call auto mode's reviewer blocked, as the person's message.
+    Approve,
     /// Sets the session's title, or opens a form for it.
     Rename(String),
     Archive,
@@ -331,6 +334,7 @@ impl App {
                     info: format!("Removed {name}"),
                 }))
             }),
+            Action::Approve => self.approve(),
             Action::Rename(title) => {
                 let Some(session) = self.model.session.as_ref() else {
                     self.model.error = Some("A draft is named once it's a session".into());
@@ -501,6 +505,29 @@ impl App {
         }
     }
 
+    /// Sends the person's approval of the latest blocked call, so the reviewer sees it was
+    /// asked for when the agent tries again.
+    fn approve(&mut self) {
+        let (Some(session), Some(block)) = (self.session_id(), self.model.last_block()) else {
+            self.model.error = Some("Nothing has been blocked".into());
+            return;
+        };
+        let input = Input::Message {
+            text: format!(
+                "I approve the blocked {} call `{}`. Run it.",
+                block.tool, block.detail
+            ),
+            attachments: Vec::new(),
+            mode: SendMode::Steer,
+        };
+
+        self.transcript.scroll_to_bottom();
+        self.spawn(move |client| async move {
+            send(&client, session, input).await?;
+            Ok(None)
+        });
+    }
+
     fn session_id(&self) -> Option<SessionId> {
         self.model.session.as_ref().map(|s| s.id)
     }
@@ -608,7 +635,7 @@ impl App {
                     PermissionMode::ReadOnly => "Reads and searches only",
                     PermissionMode::Ask => "Asks before edits and commands",
                     PermissionMode::AcceptEdits => "Edits files in the project without asking",
-                    PermissionMode::Auto => "",
+                    PermissionMode::Auto => "A reviewer model runs or blocks edits and commands",
                     PermissionMode::AllowAll => "Runs everything without asking",
                 };
                 let label = match *mode == current {

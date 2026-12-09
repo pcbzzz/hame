@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use hame_config::file::{StopWatching, WorkspaceEntry};
+use hame_config::file::{AutoSection, StopWatching, WorkspaceEntry};
 use hame_config::{Layer, Location};
 use hame_platform::paths::Paths;
 use hame_proto::control::config::{ConfigProblem, ProjectInfo, Resolution, WorkspaceInfo};
@@ -117,6 +117,15 @@ impl ConfigService {
             .load(&self.global)
             .config
             .and_then(|c| c.files.stop_watching_after)
+            .unwrap_or_default()
+    }
+
+    /// Auto mode's reviewer settings, from the global config.
+    pub(crate) fn auto(&self) -> AutoSection {
+        self.cache()
+            .load(&self.global)
+            .config
+            .map(|c| c.auto)
             .unwrap_or_default()
     }
 

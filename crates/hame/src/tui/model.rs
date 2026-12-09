@@ -8,7 +8,7 @@ use hame_proto::control::config::{PermissionMode, Settings};
 use hame_proto::control::provider::{ModelInfo, ProviderModelList};
 use hame_proto::control::session::{
     Answer, EventRecord, InboxItem, InputKind, LiveBlock, PromptId, Question, Seq, SessionEvent,
-    SessionInfo, SessionState, ShellEnd, SubscriptionItem, Task, TurnOutcome,
+    SessionInfo, SessionState, ShellEnd, SubscriptionItem, Task, TurnOutcome, Verdict,
 };
 use hame_proto::conversation::{Block, Usage};
 use serde_json::Value;
@@ -29,6 +29,16 @@ pub enum Entry {
     /// A person's `!` command.
     Shell(ShellRun),
     Failed(String),
+    /// A call auto mode's reviewer blocked, which the person may approve with `/approve`.
+    Blocked(BlockedCall),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlockedCall {
+    pub tool: String,
+    /// What the call would do: the command, the path.
+    pub detail: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -106,6 +116,23 @@ impl Entry {
                 TurnOutcome::Interrupted => Some(Entry::Notice("Interrupted".into())),
                 TurnOutcome::Failed { message } => Some(Entry::Failed(message.clone())),
             },
+            SessionEvent::PermissionReviewed {
+                tool,
+                detail,
+                verdict,
+                ..
+            } => {
+                let reason = match verdict {
+                    Verdict::Allow { .. } => return None,
+                    Verdict::Deny { reason, .. } => reason.clone(),
+                    Verdict::Failed { message } => format!("the review failed: {message}"),
+                };
+                Some(Entry::Blocked(BlockedCall {
+                    tool: tool.clone(),
+                    detail: detail.clone(),
+                    reason,
+                }))
+            }
             SessionEvent::PermissionAnswered {
                 answer: Answer::Deny { message },
                 ..
@@ -333,6 +360,14 @@ impl Model {
 
     /// The model in force (`provider/model`): the session's own (or the draft's), else the
     /// config's, else the one the last turn used, else the first provider's default.
+    /// The latest call auto mode's reviewer blocked.
+    pub fn last_block(&self) -> Option<&BlockedCall> {
+        self.entries.values().rev().find_map(|entry| match entry {
+            Entry::Blocked(block) => Some(block),
+            _ => None,
+        })
+    }
+
     pub fn model_name(&self) -> Option<String> {
         let own = match &self.session {
             Some(session) => session.model.clone(),

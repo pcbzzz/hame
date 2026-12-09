@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use hame_proto::control::session::{
     AbortReason, Answer, InputKind, InputMode, PromptId, QuestionReply, SessionEvent, ShellEnd,
-    TurnOutcome,
+    TurnOutcome, Verdict,
 };
 use hame_proto::conversation::{Block, Message, Role, StopReason};
 
@@ -220,6 +220,7 @@ impl Builder {
             | SessionEvent::InputCancelled { .. }
             | SessionEvent::PermissionRequested { .. }
             | SessionEvent::PermissionAnswered { .. }
+            | SessionEvent::PermissionReviewed { .. }
             | SessionEvent::Unknown => {}
         }
     }
@@ -367,7 +368,7 @@ pub(crate) struct Prior {
     pub resumed: bool,
     /// Calls with a result.
     pub done: HashSet<String>,
-    /// Calls a person allowed.
+    /// Calls a person or the reviewer allowed.
     pub allowed: HashSet<String>,
     /// The prompt left waiting for an answer, and its call.
     pub prompt: Option<(PromptId, String)>,
@@ -420,6 +421,13 @@ impl Paused {
                     {
                         paused.prior.allowed.insert(call);
                     }
+                }
+                SessionEvent::PermissionReviewed {
+                    tool_use_id,
+                    verdict: Verdict::Allow { .. },
+                    ..
+                } => {
+                    paused.prior.allowed.insert(tool_use_id.clone());
                 }
                 SessionEvent::QuestionAsked {
                     id, tool_use_id, ..

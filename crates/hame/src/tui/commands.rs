@@ -43,6 +43,12 @@ pub const COMMANDS: &[Command] = &[
         action: |_| Action::ExpandTasks,
     },
     Command {
+        name: "approve",
+        description: "Run the call auto mode last blocked",
+        args: None,
+        action: |_| Action::Approve,
+    },
+    Command {
         name: "rename",
         description: "Rename the session",
         args: Some("[title]"),

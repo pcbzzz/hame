@@ -69,6 +69,10 @@ pub enum Decision {
     Deny {
         reason: String,
     },
+    /// In auto mode, the reviewer decides what the mode would have asked a person.
+    Review {
+        reason: String,
+    },
 }
 
 impl Decision {
@@ -87,7 +91,44 @@ impl Decision {
 }
 
 impl Context<'_> {
+    /// In auto mode: what Accept edits allows runs, an ask rule still asks a person, and
+    /// the rest goes to the reviewer, with allow rules that run any code set aside.
     pub fn decide(&self, request: Request) -> Decision {
+        if self.mode != PermissionMode::Auto {
+            return self.decide_in_mode(request);
+        }
+        let rules = RuleSet {
+            allow: self
+                .rules
+                .allow
+                .iter()
+                .filter(|rule| !rule.runs_any_code())
+                .cloned()
+                .collect(),
+            ..self.rules.clone()
+        };
+        let edits = Context {
+            mode: PermissionMode::AcceptEdits,
+            rules: &rules,
+            ..self.clone()
+        };
+        let decision = edits.decide_in_mode(request);
+        let Decision::Ask { reason, .. } = decision else {
+            return decision;
+        };
+
+        // Allow all still asks only where a rule says so.
+        let everything = Context {
+            mode: PermissionMode::AllowAll,
+            ..self.clone()
+        };
+        match everything.decide_in_mode(request) {
+            ask @ Decision::Ask { .. } => ask,
+            _ => Decision::Review { reason },
+        }
+    }
+
+    fn decide_in_mode(&self, request: Request) -> Decision {
         match request {
             Request::Read(path) => self.read(path),
             Request::Write(path) => self.write(path),
@@ -310,7 +351,7 @@ impl Context<'_> {
                 match decision {
                     Decision::Allow => {}
                     Decision::Deny { reason } => return Decision::deny(reason),
-                    Decision::Ask { reason, .. } => {
+                    Decision::Ask { reason, .. } | Decision::Review { reason } => {
                         redirect_reason = redirect_reason.or(Some(reason));
                     }
                 }

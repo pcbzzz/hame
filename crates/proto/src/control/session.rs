@@ -89,6 +89,34 @@ pub enum GrantScope {
 }
 
 /// A person's answer to a permission prompt.
+/// What the auto-mode reviewer decided about a call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum Verdict {
+    Allow {
+        risk: Risk,
+        reason: String,
+    },
+    Deny {
+        risk: Risk,
+        reason: String,
+    },
+    /// The review itself failed (an error, a timeout, an answer it couldn't read), so the
+    /// call didn't run; not a judgment of the call.
+    Failed {
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Risk {
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Answer {
@@ -325,6 +353,16 @@ pub enum SessionEvent {
     },
     #[serde(rename = "permission.answered")]
     PermissionAnswered { id: PromptId, answer: Answer },
+    /// In auto mode, the reviewer's verdict on a call, made in place of asking a person.
+    #[serde(rename = "permission.reviewed")]
+    PermissionReviewed {
+        tool_use_id: String,
+        tool: String,
+        detail: String,
+        verdict: Verdict,
+        /// `provider/model`.
+        model: String,
+    },
     /// The session's context as the model is told it: the sections that changed since the
     /// last update (all of them the first time; an empty one was removed), and the text
     /// the model sees.
@@ -892,6 +930,16 @@ mod tests {
                 detail: "cargo build".into(),
                 reason: "run `cargo build`".into(),
                 suggestions: vec!["Bash(cargo build *)".into()],
+            },
+            SessionEvent::PermissionReviewed {
+                tool_use_id: "t".into(),
+                tool: "Bash".into(),
+                detail: "cargo build".into(),
+                verdict: Verdict::Deny {
+                    risk: Risk::High,
+                    reason: "not asked for".into(),
+                },
+                model: "anthropic/claude-sonnet-5".into(),
             },
             SessionEvent::PermissionAnswered {
                 id: Uuid::nil(),

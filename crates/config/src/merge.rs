@@ -186,6 +186,12 @@ impl Merged {
                 "file watching can only be set in your global config".to_string(),
             );
         }
+        if layer.level != Level::Global && layer.config.auto != Default::default() {
+            self.warn(
+                layer,
+                "auto mode's reviewer can only be set in your global config".to_string(),
+            );
+        }
     }
 
     fn warn(&mut self, layer: &Layer<'_>, message: String) {

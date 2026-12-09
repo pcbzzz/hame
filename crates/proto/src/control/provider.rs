@@ -81,6 +81,23 @@ impl ProviderType {
         }
     }
 
+    /// Auto mode's reviewer, as each vendor's own uses: Claude Code's runs on Sonnet 5,
+    /// Codex's on `gpt-5.6-luna` when signed in with an API key.
+    pub fn reviewer_model(self) -> &'static str {
+        match self {
+            ProviderType::Anthropic => "claude-sonnet-5",
+            ProviderType::OpenAi => "gpt-5.6-luna",
+        }
+    }
+
+    /// The reviewer's reasoning level: Codex reviews at low effort.
+    pub fn reviewer_reasoning(self) -> Option<&'static str> {
+        match self {
+            ProviderType::Anthropic => None,
+            ProviderType::OpenAi => Some("low"),
+        }
+    }
+
     /// The API format its endpoint speaks.
     pub fn api(self) -> ApiFormat {
         match self {

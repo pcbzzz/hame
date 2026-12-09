@@ -18,7 +18,7 @@ use hame_llm::{BlockKind, Event, EventStream, LlmError, Request};
 use hame_permissions::Decision;
 use hame_proto::control::session::{
     AbortReason, Answer, EventRecord, InputId, InputMode, LiveKind, LiveTool, PromptId, Question,
-    QuestionReply, SessionEvent, SessionId, SessionInfo, TurnOutcome,
+    QuestionReply, SessionEvent, SessionId, SessionInfo, TurnOutcome, Verdict,
 };
 use hame_proto::conversation::{Block, Message, StopReason};
 use hame_store::{Blobs, Store, StoreError};
@@ -33,6 +33,7 @@ use super::gate::Gate;
 use super::history::{self, Paused, Prior};
 use super::live::Live;
 use super::models::{ModelChoice, ModelSource};
+use super::review::{self, Reviewer};
 use crate::tools::{ANSWERS, Access, INTERRUPTED_TOOL, Tool, ToolContext, ToolOutput, Tools};
 
 /// Limits for retries and continuations.
@@ -129,6 +130,11 @@ const DECLINED: &str =
 const STOP: &str = "Stop here and wait for the user to say how to proceed.";
 const NOT_RUN: &str = "Not run: the user declined another tool call in this batch.";
 const NOT_ANSWERED: &str = "The user declined to answer these questions.";
+/// What the agent is told when the reviewer blocks a call, after its reason.
+const BLOCKED: &str = "Don't work around this block, such as with another command that does the \
+                       same thing: carry on with what isn't blocked, or ask the user.";
+const UNWATCHED: &str = "Auto mode's reviewer has blocked several calls, so this one needs the \
+                         user's approval, and no one is connected to give it.";
 
 /// How much of a saved result the agent sees inline.
 const PREVIEW_BYTES: usize = 2048;
@@ -140,6 +146,18 @@ struct Prompt {
     detail: String,
     reason: String,
     suggestions: Vec<String>,
+}
+
+/// What became of a call sent to auto mode's reviewer.
+enum Reviewed {
+    Allowed,
+    /// Not run; the agent is told this.
+    Blocked(String),
+    /// Repeated blocks: a person decides instead.
+    Ask,
+    /// Repeated blocks, and no client to ask.
+    Unwatched,
+    Interrupted,
 }
 
 /// How a turn ended, for deciding what to do next.
@@ -222,6 +240,7 @@ pub(crate) struct Runner {
     pub live: Arc<Live>,
     pub control: Arc<Control>,
     pub gate: Arc<dyn Gate>,
+    pub reviewer: Arc<dyn Reviewer>,
     pub options: LoopOptions,
     /// Where this session's large tool results are saved.
     pub results_dir: PathBuf,
@@ -747,6 +766,34 @@ impl Runner {
                             };
                             self.ask(prompt, since).await?
                         }
+                        Decision::Review { reason } => {
+                            let prompt = Prompt {
+                                tool_use_id: id.clone(),
+                                tool: name.clone(),
+                                detail: access.detail(input),
+                                reason,
+                                suggestions: Vec::new(),
+                            };
+                            match self.review(&info, &prompt, input, since).await? {
+                                Reviewed::Allowed => {
+                                    approved.push((id.clone(), tool, input.clone()));
+                                    continue;
+                                }
+                                Reviewed::Blocked(message) => {
+                                    self.tool_result(id.clone(), ToolOutput::error(message))
+                                        .await?;
+                                    continue;
+                                }
+                                Reviewed::Unwatched => {
+                                    let output = ToolOutput::error(format!("{UNWATCHED} {STOP}"));
+                                    self.tool_result(id.clone(), output).await?;
+                                    stopped = true;
+                                    continue;
+                                }
+                                Reviewed::Interrupted => Waited::Interrupted,
+                                Reviewed::Ask => self.ask(prompt, since).await?,
+                            }
+                        }
                     },
                 }
                 .map(Reply::Permission)
@@ -935,6 +982,55 @@ impl Runner {
         .await?;
 
         self.wait_for_answer(id, rx, since).await
+    }
+
+    /// Has auto mode's reviewer decide a call and records its verdict; after repeated
+    /// blocks, a person decides instead.
+    async fn review(
+        &self,
+        info: &SessionInfo,
+        prompt: &Prompt,
+        input: &Value,
+        since: u64,
+    ) -> Result<Reviewed, StoreError> {
+        let events: Vec<SessionEvent> = self.events().await?.into_iter().map(|r| r.event).collect();
+        if review::too_many_blocks(&events) {
+            return Ok(if self.live.watched() {
+                Reviewed::Ask
+            } else {
+                Reviewed::Unwatched
+            });
+        }
+
+        let call = review::Call {
+            tool: &prompt.tool,
+            input,
+            reason: &prompt.reason,
+        };
+        let mut interrupt = self.control.interrupt.subscribe();
+        let review = tokio::select! {
+            review = self.reviewer.review(info, &events, call) => review,
+            () = interrupted(&mut interrupt, since) => return Ok(Reviewed::Interrupted),
+        };
+        self.append(SessionEvent::PermissionReviewed {
+            tool_use_id: prompt.tool_use_id.clone(),
+            tool: prompt.tool.clone(),
+            detail: prompt.detail.clone(),
+            verdict: review.verdict.clone(),
+            model: review.model,
+        })
+        .await?;
+
+        Ok(match review.verdict {
+            Verdict::Allow { .. } => Reviewed::Allowed,
+            Verdict::Deny { reason, .. } => Reviewed::Blocked(format!(
+                "Blocked by auto mode's reviewer: {reason} {BLOCKED}"
+            )),
+            Verdict::Failed { message } => Reviewed::Blocked(format!(
+                "Auto mode's reviewer couldn't review this call ({message}), so it wasn't run. \
+                 This isn't a judgment of the call: you may try it once more, or ask the user."
+            )),
+        })
     }
 
     /// Asks a person the questions of call `tool_use_id` and waits for the reply.

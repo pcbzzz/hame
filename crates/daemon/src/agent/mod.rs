@@ -6,6 +6,7 @@ pub(crate) mod gate;
 mod history;
 mod live;
 pub(crate) mod models;
+pub(crate) mod review;
 mod runner;
 
 #[cfg(test)]
@@ -33,6 +34,7 @@ use context::ContextSource;
 use gate::Gate;
 pub(crate) use live::{Live, Sent};
 use models::ModelSource;
+use review::Reviewer;
 pub(crate) use runner::LoopOptions;
 use runner::{Control, Runner};
 
@@ -42,6 +44,7 @@ pub(crate) struct Agents {
     models: Arc<dyn ModelSource>,
     tools: Tools,
     gate: Arc<dyn Gate>,
+    reviewer: Arc<dyn Reviewer>,
     context: Arc<dyn ContextSource>,
     options: LoopOptions,
     /// Large tool results are saved under here, one folder per session.
@@ -86,11 +89,13 @@ impl Slot {
     }
 }
 
-/// What a turn calls out to: the model, the tools, the permission check and the context.
+/// What a turn calls out to: the model, the tools, the permission check, auto mode's
+/// reviewer and the context.
 pub(crate) struct Services {
     pub models: Arc<dyn ModelSource>,
     pub tools: Tools,
     pub gate: Arc<dyn Gate>,
+    pub reviewer: Arc<dyn Reviewer>,
     pub context: Arc<dyn ContextSource>,
 }
 
@@ -106,6 +111,7 @@ impl Agents {
             models,
             tools,
             gate,
+            reviewer,
             context,
         } = services;
 
@@ -114,6 +120,7 @@ impl Agents {
             models,
             tools,
             gate,
+            reviewer,
             context,
             options,
             results_root: paths.results(),
@@ -253,6 +260,7 @@ impl Agents {
             live: Arc::clone(&slot.live),
             control: Arc::clone(&slot.control),
             gate: Arc::clone(&self.gate),
+            reviewer: Arc::clone(&self.reviewer),
             options: self.options,
             results_dir: self.results_root.join(session.to_string()),
             blobs: self.blobs.clone(),

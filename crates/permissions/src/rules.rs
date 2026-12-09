@@ -155,6 +155,36 @@ impl Rule {
                 .is_some_and(|rest| rest.starts_with("__"))
     }
 
+    /// Whether, as an allow rule, this would let any code run: a whole shell, a wildcarded
+    /// interpreter or launcher (`Bash(python *)`, `Bash(timeout *)`), or a package manager's
+    /// `run`. Auto mode sets these aside so they don't skip review, as Claude Code does.
+    pub fn runs_any_code(&self) -> bool {
+        if !matches!(self.tool.as_str(), "Bash" | "PowerShell") {
+            return false;
+        }
+        let Some(spec) = self
+            .text
+            .split_once('(')
+            .and_then(|(_, rest)| rest.strip_suffix(')'))
+            .filter(|spec| !matches!(*spec, "" | "*"))
+        else {
+            return true;
+        };
+        let spec = spec.to_lowercase();
+        let mut words = spec.split_whitespace();
+        let first = words.next().unwrap_or_default();
+        let program = first.trim_end_matches(['*', ':']).trim_end_matches(".exe");
+        let wildcard = spec.contains('*');
+
+        let runs_code = wildcard && CODE_RUNNERS.contains(&program);
+        let package_run = PACKAGE_MANAGERS.contains(&program)
+            && words.next().is_some_and(|word| {
+                word.starts_with("run") || word.starts_with("exec") || word == "*"
+            });
+
+        runs_code || package_run
+    }
+
     /// Whether this rule may allow `name`: a glob allowing MCP tools must name the server
     /// (`mcp__github__*`), so `*` or `mcp__*` never allows every MCP tool at once.
     pub fn may_allow_tool(&self, name: &str) -> bool {
@@ -164,6 +194,49 @@ impl Rule {
         }
     }
 }
+
+/// Programs whose arguments are code or another command.
+const CODE_RUNNERS: &[&str] = &[
+    "python",
+    "python3",
+    "py",
+    "node",
+    "deno",
+    "bun",
+    "ruby",
+    "perl",
+    "php",
+    "lua",
+    "bash",
+    "sh",
+    "zsh",
+    "fish",
+    "dash",
+    "pwsh",
+    "powershell",
+    "cmd",
+    "osascript",
+    "timeout",
+    "env",
+    "nice",
+    "nohup",
+    "sudo",
+    "xargs",
+    "npx",
+    "bunx",
+    "pnpx",
+    "uvx",
+    "pipx",
+    "uv",
+    "dotnet",
+    "java",
+    "Invoke-Expression",
+    "iex",
+    "Start-Process",
+];
+
+/// Package managers, whose `run` and `exec` run the project's scripts.
+const PACKAGE_MANAGERS: &[&str] = &["npm", "yarn", "pnpm", "bun", "cargo", "make", "just", "go"];
 
 impl Spec {
     /// `*` matches any text; without one the rule is exact. A trailing ` *` (or legacy

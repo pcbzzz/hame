@@ -83,7 +83,7 @@ Questions use the same menu, one question at a time, with a last row for typing 
 | Ctrl+G | Edit the message in `$EDITOR` |
 | Shift+Enter, Ctrl+J, Alt+Enter | New line (Ctrl+J works in every terminal) |
 | Esc | Interrupt; in a popup or prompt, close it |
-| Shift+Tab | Cycle permission mode: ask, accept edits, read-only (allow all only through /mode; auto isn't offered until its reviewer exists) |
+| Shift+Tab | Cycle permission mode: ask, accept edits, read-only (auto and allow all only through /mode) |
 | Ctrl+C | Clear the composer; twice exits |
 | Ctrl+O / Ctrl+T | Expand the transcript / the task list |
 | ? | Shortcuts, on an empty composer |
@@ -97,6 +97,7 @@ A waiting item shows a clickable `[send now]`, the same as Ctrl+Enter, for termi
 | /new, /resume, /rename, /archive | Sessions (/new opens a draft) | — |
 | /model [name] | Pick the session's model and reasoning level from the provider's list | `session.set_model`, `provider.models` |
 | /mode [name] | Set the permission mode (Shift+Tab cycles) | `session.set_mode` |
+| /approve | Run the call auto mode last blocked: sends "I approve the blocked … call" as the person's message, which the reviewer sees when the agent tries again | `input.send` |
 | /trust | Trust this folder as a project | — |
 | /login, /logout | Add or remove a provider: pick a type, paste the key at a hidden prompt | — (`provider.add`/`remove` exist) |
 | /status | Daemon, session, model, mode and context | — |

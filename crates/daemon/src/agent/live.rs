@@ -38,6 +38,11 @@ impl Live {
         self.tx.subscribe()
     }
 
+    /// Whether a client is subscribed, so a prompt can be answered.
+    pub(crate) fn watched(&self) -> bool {
+        self.tx.receiver_count() > 0
+    }
+
     /// What's streaming now, if anything.
     pub(crate) fn snapshot(&self) -> Option<SubscriptionItem> {
         let current = self.lock();

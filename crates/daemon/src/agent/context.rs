@@ -214,7 +214,10 @@ fn mode(mode: PermissionMode) -> String {
         PermissionMode::AcceptEdits => {
             "accept edits: file edits inside the project run without asking; other commands ask"
         }
-        PermissionMode::Auto => "auto: a reviewer approves calls that look safe; others ask",
+        PermissionMode::Auto => {
+            "auto: reads and edits inside the project run; a reviewer decides other calls \
+             from what the user asked for, and blocks risky ones the user didn't ask for"
+        }
         PermissionMode::AllowAll => "allow all: every call runs unless a rule says otherwise",
     };
 

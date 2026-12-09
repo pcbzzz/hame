@@ -191,7 +191,8 @@ impl Context<'_> {
                         match from.file_decision(command) {
                             Decision::Allow => {}
                             Decision::Deny { reason } => return Decision::Deny { reason },
-                            Decision::Ask { reason: why, .. } => {
+                            Decision::Ask { reason: why, .. }
+                            | Decision::Review { reason: why } => {
                                 allowed = false;
                                 reason = reason.or(Some(why));
                             }
@@ -243,7 +244,9 @@ impl Context<'_> {
                 match from.write(&target) {
                     Decision::Allow => {}
                     Decision::Deny { reason } => return Decision::Deny { reason },
-                    Decision::Ask { reason: why, .. } => reason = reason.or(Some(why)),
+                    Decision::Ask { reason: why, .. } | Decision::Review { reason: why } => {
+                        reason = reason.or(Some(why))
+                    }
                 }
             }
         }
@@ -312,7 +315,9 @@ impl Context<'_> {
             match decision {
                 Decision::Allow => {}
                 Decision::Deny { .. } => return decision,
-                ask @ Decision::Ask { .. } => asked = asked.or(Some(ask)),
+                ask @ (Decision::Ask { .. } | Decision::Review { .. }) => {
+                    asked = asked.or(Some(ask))
+                }
             }
         }
 

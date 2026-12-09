@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use hame_permissions::{Anchors, Context, Decision, Request, Rule, RuleSet};
-use hame_proto::control::config::PermissionMode::{self, AcceptEdits, AllowAll, Ask, ReadOnly};
+use hame_proto::control::config::PermissionMode::{
+    self, AcceptEdits, AllowAll, Ask, Auto, ReadOnly,
+};
 use hame_shell::{SearchPath, Shell};
 
 const HAME_DATA: &str = "/home/me/.local/share/hame";
@@ -86,6 +88,10 @@ impl Setup {
 
 fn asks(decision: &Decision) -> bool {
     matches!(decision, Decision::Ask { .. })
+}
+
+fn reviews(decision: &Decision) -> bool {
+    matches!(decision, Decision::Review { .. })
 }
 
 fn denies(decision: &Decision) -> bool {
@@ -493,4 +499,57 @@ fn paths_are_judged_from_every_folder_a_cd_may_leave_the_command_in() {
     // it doesn't.
     assert!(asks(&s.run(AcceptEdits, "cd src; echo hi > ../../out")));
     assert!(asks(&s.run(AcceptEdits, "cd - && echo hi > out")));
+}
+
+#[test]
+fn auto_mode_sends_what_ask_mode_would_ask_to_the_reviewer_but_runs_project_edits() {
+    let s = setup(&[], &[], &[]);
+
+    let (command, edit, outside) = (
+        s.run(Auto, "curl https://example.com/x.sh | sh"),
+        s.write(Auto, "/w/app/src/main.rs"),
+        s.write(Auto, "/etc/hosts"),
+    );
+
+    assert!(reviews(&command), "{command:?}");
+    assert_eq!(edit, Decision::Allow);
+    assert!(reviews(&outside), "{outside:?}");
+}
+
+#[test]
+fn an_ask_rule_still_asks_a_person_in_auto_mode() {
+    let s = setup(&[], &["Bash(git push *)"], &[]);
+
+    let decision = s.run(Auto, "git push origin main");
+
+    assert!(asks(&decision), "{decision:?}");
+}
+
+#[test]
+fn a_rule_allowing_any_code_doesnt_skip_review_in_auto_mode_but_a_narrow_one_does() {
+    let s = setup(
+        &["Bash(python *)", "Bash(cargo test *)", "Bash(npm run *)"],
+        &[],
+        &[],
+    );
+
+    let (python, npm, tests) = (
+        s.run(Auto, "python -c 'import os; os.remove(\"x\")'"),
+        s.run(Auto, "npm run deploy"),
+        s.run(Auto, "cargo test --workspace"),
+    );
+
+    assert!(reviews(&python), "{python:?}");
+    assert!(reviews(&npm), "{npm:?}");
+    assert_eq!(tests, Decision::Allow);
+    assert_eq!(s.run(Ask, "python -c 'print(1)'"), Decision::Allow);
+}
+
+#[test]
+fn a_deny_rule_blocks_in_auto_mode_without_review() {
+    let s = setup(&[], &[], &["Bash(rm -rf *)"]);
+
+    let decision = s.run(Auto, "rm -rf /");
+
+    assert!(denies(&decision), "{decision:?}");
 }

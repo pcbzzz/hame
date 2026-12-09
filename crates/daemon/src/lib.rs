@@ -349,11 +349,18 @@ impl Shared {
             paths: paths.clone(),
             deferred: tools.deferred(),
         });
-        let services = agent::Services {
-            models: Arc::new(agent::models::ConfiguredModels {
+        let models: Arc<dyn agent::models::ModelSource> =
+            Arc::new(agent::models::ConfiguredModels {
                 config: Arc::clone(&config),
                 providers: Arc::clone(&providers),
+            });
+        let services = agent::Services {
+            reviewer: Arc::new(agent::review::ConfiguredReviewer {
+                config: Arc::clone(&config),
+                providers: Arc::clone(&providers),
+                models: Arc::clone(&models),
             }),
+            models,
             tools,
             gate: Arc::new(agent::gate::ConfiguredGate {
                 config: Arc::clone(&config),
