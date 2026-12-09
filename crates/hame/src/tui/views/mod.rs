@@ -5,6 +5,7 @@ pub mod composer;
 pub mod form;
 pub mod menu;
 pub mod pager;
+pub mod popup;
 mod prompt;
 
 use ratatui::crossterm::event::KeyEvent;

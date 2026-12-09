@@ -67,7 +67,7 @@ Build it first: it's the fastest way to exercise the daemon and protocol before 
 Questions use the same menu, one question at a time, with a last row for typing your own answer.
 
 **Composer features:**
-- **`/` commands:** a popup above the composer filters as you type (exact, then prefix, then substring matches; recently used first); Tab completes, Enter runs. Custom commands from `.hame/commands/*.md` and the user's commands folder, the file's text sent as a message with `$ARGUMENTS` filled in.
+- **`/` commands:** a popup above the composer filters as you type (prefix, then substring matches); Tab completes, Enter runs (or completes a command that takes arguments). Custom commands from `.hame/commands/*.md` and the user's commands folder, the file's text sent as a message with `$ARGUMENTS` filled in.
 - **`@` files:** a popup of fuzzy matches from the daemon's file search; Enter inserts the path. The message carries the path; the agent reads it.
 - **`!` shell:** `!cargo test` runs the command in the session's shell through the supervisor, shows it in the transcript, and adds the command and its output to the context for the next message.
 - **Pastes** over 800 characters or 3 lines collapse to `[Pasted text +120 lines]`, expanded on send. Windows sends pastes as key events, so a burst of keys arriving under 8 ms apart is read as a paste (Codex's measured thresholds). Ctrl+V pastes an image from the clipboard as `[Image #1]`, sent as an attachment.
@@ -131,7 +131,7 @@ A waiting item shows a clickable `[send now]`, the same as Ctrl+Enter, for termi
 - **Shared renderers:** markdown, highlighted code, diffs and "… +N lines" truncation are functions returning lines, used by cells and the pager alike. Colors come from one theme of named styles (user, tool, error, dim, each mode).
 - **Redraws:** anything that needs a frame asks one scheduler, which coalesces requests and draws at most 60 times a second.
 
-Modules: `tui/model`, `tui/action` (with the handler), `tui/keymap`, `tui/commands`, `tui/frame` (the redraw scheduler), `tui/render` (renderable, containers, markdown, code, diff, theme), `tui/screen` (the rows around the transcript), `tui/select` (mouse selection and copy), `tui/transcript` (cells, tool renderers), `tui/views` (composer, menu, form, pager, prompts as menus).
+Modules: `tui/model`, `tui/action` (with the handler), `tui/keymap`, `tui/commands`, `tui/frame` (the redraw scheduler), `tui/render` (renderable, containers, markdown, code, diff, theme), `tui/screen` (the rows around the transcript), `tui/select` (mouse selection and copy), `tui/burst` (Windows pastes and escape sequences arriving as keys), `tui/transcript` (cells, tool renderers), `tui/views` (composer, popup, menu, form, pager, prompts as menus).
 
 **Built on:** ratatui 0.30 with crossterm; ratatui-textarea for the composer (undo, word movement, wrapping); pulldown-cmark, syntect and two-face for markdown and code; diffy for diffs; one redraw task coalescing frame requests at up to 60 FPS. Snapshot tests with insta on ratatui's `TestBackend`, like Codex's.
 

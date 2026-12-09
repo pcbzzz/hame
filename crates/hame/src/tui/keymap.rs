@@ -7,6 +7,8 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Context {
     Composer,
+    /// The `/` or `@` list above the composer.
+    Popup,
     Menu,
     Pager,
 }
@@ -15,6 +17,7 @@ impl Context {
     fn title(self) -> &'static str {
         match self {
             Context::Composer => "Composer",
+            Context::Popup => "Completion lists",
             Context::Menu => "Menus and prompts",
             Context::Pager => "Full-screen views",
         }
@@ -35,6 +38,10 @@ pub enum Bound {
     Expand,
     ExpandTasks,
     CycleMode,
+    Editor,
+    PasteImage,
+    SearchHistory,
+    Complete,
     PageUp,
     PageDown,
     Up,
@@ -161,6 +168,27 @@ const BINDINGS: &[Binding] = &[
     ),
     bind(
         Context::Composer,
+        Bound::Editor,
+        &[(KeyCode::Char('g'), CTRL)],
+        "ctrl+g",
+        "Edit the message in $EDITOR",
+    ),
+    bind(
+        Context::Composer,
+        Bound::PasteImage,
+        &[(KeyCode::Char('v'), CTRL), (KeyCode::Char('v'), ALT)],
+        "ctrl+v, alt+v",
+        "Paste an image from the clipboard",
+    ),
+    bind(
+        Context::Composer,
+        Bound::SearchHistory,
+        &[(KeyCode::Char('r'), CTRL)],
+        "ctrl+r",
+        "Search earlier messages",
+    ),
+    bind(
+        Context::Composer,
         Bound::Expand,
         &[(KeyCode::Char('o'), CTRL)],
         "ctrl+o",
@@ -179,6 +207,41 @@ const BINDINGS: &[Binding] = &[
         &[(KeyCode::PageDown, NONE)],
         "pgdn",
         "Scroll the transcript down",
+    ),
+    bind(
+        Context::Popup,
+        Bound::Up,
+        &[(KeyCode::Up, NONE), (KeyCode::Char('p'), CTRL)],
+        "up",
+        "Previous match",
+    ),
+    bind(
+        Context::Popup,
+        Bound::Down,
+        &[(KeyCode::Down, NONE), (KeyCode::Char('n'), CTRL)],
+        "down",
+        "Next match",
+    ),
+    bind(
+        Context::Popup,
+        Bound::Complete,
+        &[(KeyCode::Tab, NONE)],
+        "tab",
+        "Complete",
+    ),
+    bind(
+        Context::Popup,
+        Bound::Pick,
+        &[(KeyCode::Enter, NONE)],
+        "enter",
+        "Run the command or insert the file",
+    ),
+    bind(
+        Context::Popup,
+        Bound::Close,
+        &[(KeyCode::Esc, NONE)],
+        "esc",
+        "Close the list",
     ),
     bind(
         Context::Menu,
@@ -279,17 +342,22 @@ impl Keymap {
 
     /// Every binding by context, as `(context title, [(keys, description)])`.
     pub fn help(&self) -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
-        [Context::Composer, Context::Menu, Context::Pager]
-            .into_iter()
-            .map(|context| {
-                let bindings = BINDINGS
-                    .iter()
-                    .filter(|b| b.context == context)
-                    .map(|b| (b.label, b.description))
-                    .collect();
-                (context.title(), bindings)
-            })
-            .collect()
+        [
+            Context::Composer,
+            Context::Popup,
+            Context::Menu,
+            Context::Pager,
+        ]
+        .into_iter()
+        .map(|context| {
+            let bindings = BINDINGS
+                .iter()
+                .filter(|b| b.context == context)
+                .map(|b| (b.label, b.description))
+                .collect();
+            (context.title(), bindings)
+        })
+        .collect()
     }
 
     /// The label of the keys bound to `bound` in `context`, for hints.

@@ -1650,6 +1650,7 @@ dependencies = [
  "hame-platform",
  "hame-proto",
  "hame-supervisor",
+ "image",
  "interprocess",
  "pulldown-cmark",
  "ratatui",

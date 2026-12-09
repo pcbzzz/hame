@@ -5,22 +5,28 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use anyhow::Context as _;
+use base64::Engine;
+use hame_client::Client;
 use hame_proto::control::DaemonStatus;
+use hame_proto::control::blob::BlobPut;
 use hame_proto::control::config::{PermissionMode, ProjectAdd};
+use hame_proto::control::files::FilesPicked;
 use hame_proto::control::provider::{
     ProviderAdd, ProviderModels, ProviderRemove, ProviderType, Secret,
 };
 use hame_proto::control::session::{
     Answer, InputCancel, InputSend, PermissionAnswer, PromptId, QuestionAnswer, QuestionReply,
     SendMode, SessionArchive, SessionCreate, SessionId, SessionInfo, SessionInterrupt, SessionList,
-    SessionRename, SessionSetDir, SessionSetMode, SessionSetModel,
+    SessionRename, SessionSetDir, SessionSetMode, SessionSetModel, ShellRun,
 };
+use hame_proto::conversation::Attachment;
 use hame_proto::rpc::client;
 use hame_proto::rpc::message::ErrorCode;
-use ratatui::crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+use ratatui::crossterm::event::{DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture};
 use ratatui::crossterm::execute;
 
-use super::commands::Command;
+use super::commands::{COMMANDS, Command};
 use super::model::Model;
 use super::render::theme;
 use super::transcript::Transcript;
@@ -47,6 +53,28 @@ const MODES: [PermissionMode; 4] = [
 /// How long after a Ctrl+C on an empty composer a second one quits.
 const QUIT_WINDOW: Duration = Duration::from_secs(2);
 
+/// What a draft's first submit sends once its session exists.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Input {
+    Message {
+        text: String,
+        attachments: Vec<Attachment>,
+        mode: SendMode,
+    },
+    /// A `!` command.
+    Shell(String),
+}
+
+impl Input {
+    /// The text as it was typed, to put back in the composer.
+    fn typed(&self) -> String {
+        match self {
+            Input::Message { text, .. } => text.clone(),
+            Input::Shell(command) => format!("!{command}"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     /// Sends the composer's text, or runs it if it names a command.
@@ -69,10 +97,7 @@ pub enum Action {
         id: PromptId,
     },
     /// Trusts the draft's folder as a project, then sends the message that needed it.
-    TrustAndSend {
-        text: String,
-        mode: SendMode,
-    },
+    TrustAndSend(Input),
     /// Puts text back in the composer, e.g. a message whose send was given up.
     Restore(String),
     NewDraft,
@@ -119,6 +144,17 @@ pub enum Action {
     Export(String),
     /// Hands the mouse to the terminal for its own selection, or takes it back.
     Raw,
+    /// Shows an earlier message, counting back from the newest.
+    Recall(usize),
+    SearchHistory,
+    Editor,
+    PasteImage,
+    /// Replaces the word being completed.
+    Complete(String),
+    /// Runs a command picked from the `/` list, or completes it if it takes arguments.
+    AcceptCommand(&'static str),
+    /// Inserts a file picked from the `@` list.
+    PickFile(String),
     Scroll(isize),
     Quit,
 }
@@ -135,7 +171,7 @@ impl App {
             }
             Action::TakeBack => {
                 let Some(item) = self.model.waiting_items().last() else {
-                    return;
+                    return self.act(Action::Recall(0));
                 };
                 let (id, text) = (item.id, item.text.clone());
                 self.composer.set(&text);
@@ -171,7 +207,7 @@ impl App {
                 }
             }
             Action::DeclineQuestion { id } => self.reply(id, QuestionReply::Declined),
-            Action::TrustAndSend { text, mode } => self.create(text, mode, true),
+            Action::TrustAndSend(input) => self.create(input, true),
             Action::Restore(text) => self.composer.set(&text),
             Action::NewDraft => self.show(Model::draft(self.here.clone())),
             Action::ListSessions => self.spawn(|client| async move {
@@ -352,6 +388,66 @@ impl App {
                     (Ok(()), false) => self.model.info = Some("Mouse back".into()),
                 }
             }
+            Action::Recall(index) => {
+                if let Some(text) = self.model.sent().nth(index) {
+                    let text = text.to_string();
+                    self.composer.recall(&text, index);
+                }
+            }
+            Action::SearchHistory => {
+                let items = self
+                    .model
+                    .sent()
+                    .map(|text| {
+                        let first = text.lines().next().unwrap_or_default();
+                        Item::new(first, Action::Restore(text.to_string()))
+                    })
+                    .collect();
+                let menu = Menu::new(items).title("Earlier messages").filterable();
+                self.views.push(Box::new(menu));
+            }
+            Action::Editor => match edit(&self.composer.text()) {
+                Ok(text) => {
+                    self.composer.set(text.trim_end());
+                    self.repaint = true;
+                }
+                Err(e) => {
+                    self.model.error = Some(format!("Editing: {e:#}"));
+                    self.repaint = true;
+                }
+            },
+            Action::PasteImage => {
+                let png = match clipboard_png() {
+                    Ok(png) => png,
+                    Err(e) => {
+                        self.model.error = Some(format!("{e:#}"));
+                        return;
+                    }
+                };
+                self.spawn(move |client| async move {
+                    let data = base64::engine::general_purpose::STANDARD.encode(png);
+                    let image = client.call(BlobPut { data }).await?;
+                    Ok(Some(Msg::Image(image)))
+                });
+            }
+            Action::Complete(text) => self.composer.replace_word(&text),
+            Action::AcceptCommand(name) => {
+                let Some(command) = COMMANDS.iter().find(|c| c.name == name) else {
+                    return;
+                };
+                match command.args {
+                    Some(_) => self.composer.set(&format!("/{name} ")),
+                    None => {
+                        self.composer.set("");
+                        self.act((command.action)(""));
+                    }
+                }
+            }
+            Action::PickFile(path) => {
+                self.composer.replace_word(&format!("@{path} "));
+                let dir = self.model.dir().to_string();
+                self.call(FilesPicked { dir, path });
+            }
             Action::Scroll(rows) => self.transcript.scroll(rows),
             Action::Quit => self.quit = Some(Ok(())),
         }
@@ -410,31 +506,38 @@ impl App {
     }
 
     fn submit(&mut self, mode: SendMode) {
-        let text = self.composer.text();
-        if text.trim().is_empty() {
+        let typed = self.composer.text();
+        let (text, attachments) = self.composer.message();
+        if text.trim().is_empty() && attachments.is_empty() {
             return;
         }
         self.composer.set("");
-        if let Some(action) = Command::parse(&text) {
+        if let Some(action) = Command::parse(&typed) {
             self.act(action);
             return;
         }
         self.transcript.scroll_to_bottom();
+        let input = match text.strip_prefix('!') {
+            Some(command) => Input::Shell(command.trim().to_string()),
+            None => Input::Message {
+                text,
+                attachments,
+                mode,
+            },
+        };
 
         match self.session_id() {
-            Some(session) => self.call(InputSend {
-                session,
-                text,
-                attachments: Vec::new(),
-                mode,
+            Some(session) => self.spawn(move |client| async move {
+                send(&client, session, input).await?;
+                Ok(None)
             }),
-            None => self.create(text, mode, false),
+            None => self.create(input, false),
         }
     }
 
     /// Turns the draft into a session, trusting its folder first if asked, and sends its
-    /// first message.
-    fn create(&self, text: String, mode: SendMode, trust: bool) {
+    /// first input.
+    fn create(&self, input: Input, trust: bool) {
         let here = self.model.here.clone();
         let chosen = self.model.chosen.clone();
         self.spawn(move |client| async move {
@@ -447,14 +550,13 @@ impl App {
                     working_dir: here,
                 })
                 .await;
-            let session = match created {
+            let mut session = match created {
                 Ok(session) => session,
                 Err(client::Error::Remote(e)) if e.code == ErrorCode::NotTrusted => {
-                    return Ok(Some(Msg::Untrusted { text, mode }));
+                    return Ok(Some(Msg::Untrusted(input)));
                 }
                 Err(e) => return Err(e.into()),
             };
-            let mut session = session;
             if chosen.model.is_some() {
                 let set = SessionSetModel {
                     session: session.id,
@@ -470,14 +572,7 @@ impl App {
                 };
                 session = client.call(set).await?;
             }
-            client
-                .call(InputSend {
-                    session: session.id,
-                    text,
-                    attachments: Vec::new(),
-                    mode,
-                })
-                .await?;
+            send(&client, session.id, input).await?;
 
             Ok(Some(Msg::Created(Box::new(session))))
         });
@@ -490,17 +585,11 @@ impl App {
     }
 
     /// The menu offering to trust the draft's folder so its message can be sent.
-    pub(super) fn trust_menu(&self, text: String, mode: SendMode) -> Menu {
+    pub(super) fn trust_menu(&self, input: Input) -> Menu {
         let dir = self.model.here.clone();
+        let text = input.typed();
         Menu::new(vec![
-            Item::new(
-                format!("Yes, trust {dir}"),
-                Action::TrustAndSend {
-                    text: text.clone(),
-                    mode,
-                },
-            )
-            .shortcut('y'),
+            Item::new(format!("Yes, trust {dir}"), Action::TrustAndSend(input)).shortcut('y'),
             Item::new("No", Action::Restore(text.clone())).shortcut('n'),
         ])
         .title("Trust this folder as a project?")
@@ -599,4 +688,68 @@ fn login_menu() -> Menu {
         .collect();
 
     Menu::new(items).title("Add a provider")
+}
+
+/// Sends a message or runs a `!` command in a session.
+async fn send(client: &Client, session: SessionId, input: Input) -> anyhow::Result<()> {
+    match input {
+        Input::Message {
+            text,
+            attachments,
+            mode,
+        } => {
+            let send = InputSend {
+                session,
+                text,
+                attachments,
+                mode,
+            };
+            client.call(send).await?;
+        }
+        Input::Shell(command) => {
+            client.call(ShellRun { session, command }).await?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Opens `text` in the person's editor (`$VISUAL`, `$EDITOR`, else Notepad or vi) with the
+/// TUI suspended, and returns what they saved.
+fn edit(text: &str) -> anyhow::Result<String> {
+    let path = std::env::temp_dir().join(format!("hame-message-{}.md", std::process::id()));
+    std::fs::write(&path, text)?;
+    let editor = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .unwrap_or_else(|_| if cfg!(windows) { "notepad" } else { "vi" }.into());
+    let mut words = editor.split_whitespace();
+    let program = words.next().context("the editor is empty")?;
+
+    ratatui::restore();
+    let status = std::process::Command::new(program)
+        .args(words)
+        .arg(&path)
+        .status();
+    ratatui::init();
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste, EnableMouseCapture);
+    let status = status.with_context(|| format!("running {program}"))?;
+    anyhow::ensure!(status.success(), "{program} exited with {status}");
+    let edited = std::fs::read_to_string(&path)?;
+    let _ = std::fs::remove_file(&path);
+
+    Ok(edited)
+}
+
+/// The clipboard's image as PNG.
+fn clipboard_png() -> anyhow::Result<Vec<u8>> {
+    let image = arboard::Clipboard::new()?
+        .get_image()
+        .map_err(|_| anyhow::anyhow!("No image on the clipboard"))?;
+    let (width, height) = (image.width as u32, image.height as u32);
+    let rgba = image::RgbaImage::from_raw(width, height, image.bytes.into_owned())
+        .context("the clipboard's image is malformed")?;
+    let mut png = Vec::new();
+    rgba.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+
+    Ok(png)
 }

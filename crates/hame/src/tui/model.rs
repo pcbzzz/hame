@@ -377,6 +377,14 @@ impl Model {
         Some(used * 100 / u64::from(window).max(1))
     }
 
+    /// The messages sent in this session, newest first.
+    pub fn sent(&self) -> impl Iterator<Item = &str> {
+        self.entries.values().rev().filter_map(|entry| match entry {
+            Entry::User { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+    }
+
     /// The folder commands run in.
     pub fn dir(&self) -> &str {
         self.session.as_ref().map_or(&self.here, |s| &s.current_dir)

@@ -2,6 +2,7 @@
 //! over a connection that carries on across daemon restarts.
 
 mod action;
+mod burst;
 mod commands;
 mod frame;
 mod keymap;
@@ -21,11 +22,12 @@ use futures_util::StreamExt;
 use hame_client::{ConnectOptions, Connection, FeedItem, SessionFeed};
 use hame_proto::control::Status;
 use hame_proto::control::config::{ConfigSubscribe, Resolution};
+use hame_proto::control::files::{FileMatches, FilesSearch};
 use hame_proto::control::provider::{ProviderModelList, ProviderModels};
 use hame_proto::control::session::{
-    EventRecord, PromptId, SendMode, SessionHistory, SessionId, SessionInfo, SessionList,
-    SessionTasks, Task,
+    EventRecord, PromptId, SessionHistory, SessionId, SessionInfo, SessionList, SessionTasks, Task,
 };
+use hame_proto::conversation::Attachment;
 use ratatui::DefaultTerminal;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{
@@ -39,6 +41,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use action::Action;
+use burst::Burst;
+use commands::{COMMANDS, Command};
 use frame::Frames;
 use keymap::Keymap;
 use model::{Model, Prompt};
@@ -48,10 +52,16 @@ use transcript::Transcript;
 use views::composer::Composer;
 use views::menu::Menu;
 use views::pager::Pager;
+use views::popup::{Popup, PopupItem};
 use views::{Outcome, View};
 
 /// How long to wait before following a folder's config again after the subscription ends.
 const CONFIG_RETRY: Duration = Duration::from_secs(1);
+
+/// Most files the `@` list asks for.
+const FILE_MATCHES: u32 = 20;
+/// How long to wait before asking again while the project's first scan is still going.
+const RESCAN: Duration = Duration::from_millis(250);
 
 /// Rows one wheel step scrolls the transcript.
 const WHEEL_ROWS: isize = 3;
@@ -80,10 +90,7 @@ enum Msg {
     /// A draft became this session, its first message sent.
     Created(Box<SessionInfo>),
     /// The draft's folder isn't a project; the message waits on trusting it.
-    Untrusted {
-        text: String,
-        mode: SendMode,
-    },
+    Untrusted(action::Input),
     /// The settings in force in a folder, again whenever its config changes.
     Config(String, Box<Resolution>),
     /// Each provider's models; with `pick`, for `/model` and what was typed after it.
@@ -100,6 +107,13 @@ enum Msg {
     Status(Status),
     /// What a command did, when it worked.
     Info(String),
+    /// A pasted image, stored.
+    Image(Attachment),
+    /// Files matching what follows an `@`.
+    Files {
+        query: String,
+        matches: FileMatches,
+    },
     Failed(String),
     /// The connection can't be made again (e.g. a refused handshake).
     Fatal(String),
@@ -136,6 +150,14 @@ struct App {
     /// The mouse is left to the terminal, for its own selection.
     raw: bool,
     selection: Option<Selection>,
+    /// The `/` or `@` list, and the word it's for.
+    popup: Option<(String, Popup)>,
+    /// The word whose list Esc closed, so it stays shut until the word changes.
+    dismissed: Option<String>,
+    /// Windows' pastes and escape sequences arriving as keys.
+    burst: Burst,
+    /// The terminal was used by another program (the editor), so every cell is redrawn.
+    repaint: bool,
     /// The last frame drawn, which a selection copies from.
     frame: Buffer,
 
@@ -184,6 +206,10 @@ pub async fn run(options: ConnectOptions, start: Start) -> anyhow::Result<ExitCo
         tasks_expanded: false,
         raw: false,
         selection: None,
+        popup: None,
+        dismissed: None,
+        burst: Burst::default(),
+        repaint: false,
         frame: Buffer::default(),
         quit_armed: None,
         quit: None,
@@ -238,12 +264,23 @@ impl App {
 
             tokio::select! {
                 event = events.next() => match event {
+                    Some(Ok(Event::Key(key))) if cfg!(windows) && key.kind != KeyEventKind::Release => {
+                        for input in self.burst.push(key, Instant::now()) {
+                            self.input(input);
+                        }
+                        if self.burst.holding() {
+                            self.frames.request_in(burst::GAP);
+                        }
+                    }
                     Some(Ok(event)) => self.event(event),
                     Some(Err(e)) => return Err(e).context("reading the terminal"),
                     None => return Ok(()),
                 },
                 Some(msg) = rx.recv() => self.message(msg),
                 Some(()) = draws.recv() => {
+                    for input in self.burst.flush(Instant::now()) {
+                        self.input(input);
+                    }
                     self.draw(terminal)?;
                     continue;
                 }
@@ -256,6 +293,9 @@ impl App {
         let now = now_ms();
         self.sync_prompt();
         self.composer.border = theme::mode(self.model.mode()).1;
+        if std::mem::take(&mut self.repaint) {
+            terminal.clear()?;
+        }
         let mut drawn = Buffer::default();
         terminal.draw(|frame| {
             let area = frame.area();
@@ -303,7 +343,10 @@ impl App {
         let column = match (self.views.last(), &self.prompt) {
             (Some(view), _) => column.push(&**view).push(&self.composer),
             (None, Some(prompt)) => column.push(&prompt.menu),
-            (None, None) => column.push(&self.composer),
+            (None, None) => match &self.popup {
+                Some((_, popup)) => column.push(popup).push(&self.composer),
+                None => column.push(&self.composer),
+            },
         };
 
         Box::new(column.push(Lines(vec![self.model.footer(&self.keymap, composing)])))
@@ -344,16 +387,81 @@ impl App {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
             Event::Mouse(mouse) => self.mouse(mouse),
-            Event::Paste(text) => {
-                let (outcome, prompt) = match (self.views.last_mut(), &mut self.prompt) {
-                    (Some(view), _) => (view.paste(&text), false),
-                    (None, Some(prompt)) => (prompt.menu.paste(&text), true),
-                    (None, None) => (self.composer.paste(&text), false),
-                };
-                self.outcome(outcome, prompt);
-            }
+            Event::Paste(text) => self.paste(&text),
             _ => {}
         }
+    }
+
+    /// A key or paste after [`Burst`] has sorted Windows' keys.
+    fn input(&mut self, input: burst::Input) {
+        match input {
+            burst::Input::Key(key) => self.key(key),
+            burst::Input::Paste(text) => self.paste(&text),
+            burst::Input::NewLine => self.paste("\n"),
+        }
+    }
+
+    fn paste(&mut self, text: &str) {
+        let (outcome, prompt) = match (self.views.last_mut(), &mut self.prompt) {
+            (Some(view), _) => (view.paste(text), false),
+            (None, Some(prompt)) => (prompt.menu.paste(text), true),
+            (None, None) => (self.composer.paste(text), false),
+        };
+        self.outcome(outcome, prompt);
+        self.sync_popup();
+    }
+
+    /// Builds the `/` or `@` list from the word being typed, asking the daemon for files when
+    /// the `@` word changes.
+    fn sync_popup(&mut self) {
+        let word = self.composer.word().to_string();
+        let open = self.views.is_empty() && self.prompt.is_none();
+        if !open || self.dismissed.as_ref() == Some(&word) {
+            self.popup = None;
+            return;
+        }
+        self.dismissed = None;
+
+        if self.composer.is_command() {
+            let items = command_items(&word[1..]);
+            match &mut self.popup {
+                Some((built, popup)) => {
+                    *built = word;
+                    popup.update(items);
+                }
+                None => self.popup = Some((word, Popup::new(items))),
+            }
+            return;
+        }
+        let Some(query) = word.strip_prefix('@') else {
+            self.popup = None;
+            return;
+        };
+        if self.popup.as_ref().is_some_and(|(built, _)| *built == word) {
+            return;
+        }
+
+        let popup = match self.popup.take() {
+            Some((_, popup)) => popup,
+            None => Popup::new(Vec::new()),
+        };
+        self.popup = Some((word.clone(), popup));
+        self.search_files(query.to_string(), Duration::ZERO);
+    }
+
+    /// Asks for files matching `query` after `delay`.
+    fn search_files(&self, query: String, delay: Duration) {
+        let dir = self.model.dir().to_string();
+        self.spawn(move |client| async move {
+            tokio::time::sleep(delay).await;
+            let search = FilesSearch {
+                dir,
+                query: query.clone(),
+                limit: FILE_MATCHES,
+            };
+            let matches = client.call(search).await?;
+            Ok(Some(Msg::Files { query, matches }))
+        });
     }
 
     /// Wheel scrolling, and drag to select: letting go copies.
@@ -403,8 +511,25 @@ impl App {
                 return self.outcome(outcome, true);
             }
         }
+        if let Some((word, popup)) = &mut self.popup {
+            match popup.key(key, &self.keymap) {
+                Outcome::Ignored => {}
+                Outcome::Handled(_) => return,
+                Outcome::Done(action) => {
+                    if action.is_none() {
+                        self.dismissed = Some(word.clone());
+                    }
+                    self.popup = None;
+                    if let Some(action) = action {
+                        self.act(action);
+                    }
+                    return self.sync_popup();
+                }
+            }
+        }
         let outcome = self.composer.key(key, &self.keymap);
         self.outcome(outcome, false);
+        self.sync_popup();
     }
 
     /// Acts on what a view did with a key; `prompt` says it was the prompt's menu.
@@ -469,8 +594,8 @@ impl App {
                 self.views.push(Box::new(menu));
             }
             Msg::Created(session) => self.show(Model::open(*session)),
-            Msg::Untrusted { text, mode } => {
-                let menu = self.trust_menu(text, mode);
+            Msg::Untrusted(input) => {
+                let menu = self.trust_menu(input);
                 self.views.push(Box::new(menu));
             }
             Msg::Config(dir, resolution) if dir == self.model.dir() => {
@@ -501,6 +626,31 @@ impl App {
                 self.views.push(Box::new(pager));
             }
             Msg::Info(info) => self.model.info = Some(info),
+            Msg::Image(image) => self.composer.add_image(image),
+            Msg::Files { query, matches } => {
+                let word = format!("@{query}");
+                let Some((built, popup)) = &mut self.popup else {
+                    return;
+                };
+                if *built != word {
+                    return;
+                }
+                let items = matches
+                    .files
+                    .into_iter()
+                    .map(|file| PopupItem {
+                        label: file.path.clone(),
+                        detail: String::new(),
+                        complete: Action::PickFile(file.path.clone()),
+                        accept: Action::PickFile(file.path),
+                    })
+                    .collect();
+                popup.update(items);
+                popup.empty = matches.scanning.then(|| "Scanning files…".to_string());
+                if matches.scanning {
+                    self.search_files(query, RESCAN);
+                }
+            }
             Msg::Failed(error) => {
                 self.answered = None;
                 self.model.error = Some(error);
@@ -691,6 +841,32 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// The `/` list for what's typed after the slash: prefix matches, then other substrings.
+fn command_items(typed: &str) -> Vec<PopupItem> {
+    let mut ranked: Vec<(bool, &Command)> = COMMANDS
+        .iter()
+        .filter(|c| c.name.contains(typed))
+        .map(|c| (!c.name.starts_with(typed), c))
+        .collect();
+    ranked.sort_by_key(|(later, _)| *later);
+
+    ranked
+        .into_iter()
+        .map(|(_, command)| {
+            let label = match command.args {
+                Some(args) => format!("/{} {args}", command.name),
+                None => format!("/{}", command.name),
+            };
+            PopupItem {
+                label,
+                detail: command.description.to_string(),
+                complete: Action::Complete(format!("/{} ", command.name)),
+                accept: Action::AcceptCommand(command.name),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
