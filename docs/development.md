@@ -65,7 +65,7 @@ Tests that touch the outside world are skipped unless asked for:
 | `cargo install` (early phases) | `~/.cargo/bin/hame` |
 | Linux packages | `/usr/bin/hame` |
 | Windows | `%LOCALAPPDATA%\Programs\hame\` |
-| Mac app (phase 6) | The app installs the binary into the same versions folder the CLI installer uses, and uses whatever is already installed there if it's current. Putting `hame` on the PATH is done by the CLI installer, or by an option in the app's settings |
+| Mac app (phase 3) | The app installs the binary into the same versions folder the CLI installer uses, and uses whatever is already installed there if it's current. Putting `hame` on the PATH is done by the CLI installer, or by an option in the app's settings |
 
 Keeping versioned copies means an update never replaces the binary a running daemon was started from; a running daemon or supervisor keeps its binary until it restarts or exits, and rolling back is just moving the link.
 

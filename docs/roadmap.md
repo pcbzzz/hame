@@ -45,7 +45,14 @@ The reason for hame: sessions on your Mac and your Windows machine reaching each
 - Provider sync to nodes allowed at pairing, OAuth refresh leases
 - **Remote terminal** into any of your nodes from any client
 
-## Phase 3: more providers and tools
+## Phase 3: Apple app
+
+A phone reaching your machines is most of why the network matters, and it needs only phase 2's iroh endpoint and pairing.
+
+- SwiftUI app for macOS (local socket) and iOS (iroh), through `ffi`
+- XcodeGen project, xcframework build
+
+## Phase 4: more providers and tools
 
 - Adapters: OpenAI, OpenAI-compatible (local models), Gemini
 - Model catalog and per-session model choice
@@ -55,24 +62,17 @@ The reason for hame: sessions on your Mac and your Windows machine reaching each
 - Self-update, restarting the daemon onto the new version
 - Plugin system (Luau): provider and login plugins, hooks, commands ([plugins.md](architecture/plugins.md))
 
-## Phase 4: other users
+## Phase 5: other users
 
 - Grants, published addresses, entry points
 - Untrusted-input handling, inbox policies, outbound approval
 - Loop budgets across users
 
-## Phase 5: service node and forwarding
+## Phase 6: service node and forwarding
 
 - Self-hostable service node: iroh relay, push gateway, store-and-forward
 - Forwarding: unreachable nodes, entry points that forward, offline delivery
-
-## Phase 6: Apple app
-
-Once the harness works fully from the terminal.
-
-- SwiftUI app for macOS (local socket) and iOS (iroh), through `ffi`
-- XcodeGen project, xcframework build
-- Push notifications through the service node (phase 5)
+- Push notifications to the apps
 
 ## Later
 

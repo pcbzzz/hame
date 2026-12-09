@@ -19,7 +19,7 @@
 
 **Decided (D75):** names, input schemas, limits and result shapes follow Claude Code's current tools (checked against its 2.1.331 binary), since models are trained on them. Descriptions and messages are our own wording. The details below are what we match.
 
-Later: web fetch and search (phase 3), subagents (messaging and workers, phase 2), skills, LSP, notebook editing, plan mode.
+Later: web fetch and search (phase 4), subagents (messaging and workers, phase 2), skills, LSP, notebook editing, plan mode.
 
 Commands (Bash and PowerShell) run under the process supervisor, which outlives the daemon; built-in file tools run inside the daemon ([daemon.md](daemon.md), D29).
 
@@ -87,7 +87,7 @@ Tools with no points are dropped. The search hint is a short list of keywords a 
 The `llm` crate ([models.md](models.md)) gives a tool definition a `deferred` flag, lets a tool result hold **tool references**, and lets a mid-conversation system message add or remove tools.
 
 - **Anthropic:** every definition goes in `tools`, deferred ones with `defer_loading`; ToolSearch's result is `tool_reference` blocks, which the API expands into full definitions after the cached prefix. Tools added or removed mid-session are `tool_addition` (with the full definition) and `tool_removal` blocks in a system message, under the `inline-tools-2026-09-15` beta. At least one tool must be loaded upfront, which ToolSearch itself guarantees.
-- **OpenAI (phase 3):** the Responses API's client-executed `tool_search`, which Codex uses.
+- **OpenAI (phase 4):** the Responses API's client-executed `tool_search`, which Codex uses.
 - **Models and endpoints without support** get every tool upfront and no ToolSearch. A gateway that rejects deferred tools gets one retry without them, and the rest of that session loads everything upfront.
 
 ### Code mode (later)

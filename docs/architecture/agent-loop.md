@@ -86,7 +86,7 @@ The loop that runs a session's turns: call the model, run the tools it asks for,
 
 **Errors:**
 
-- **Retryable** (rate limit, overload, server error, network): retry with backoff, honoring `retry-after`, or move to the next fallback entry ([providers.md](providers.md#fallback)). Shown as "retrying" with a countdown. Phase 1 retries up to three times on the same provider; fallback comes in phase 3.
+- **Retryable** (rate limit, overload, server error, network): retry with backoff, honoring `retry-after`, or move to the next fallback entry ([providers.md](providers.md#fallback)). Shown as "retrying" with a countdown. Phase 1 retries up to three times on the same provider; fallback comes in phase 4.
 - **Permanent** (invalid request, bad key, unknown model): the session goes to the error state with the reason. Nothing is lost; after fixing the cause, retry continues from the same point.
 
 ## Session states
