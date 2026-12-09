@@ -233,7 +233,7 @@ Every tool call goes through the same steps, in order:
 |---|---|
 | **Ask** (default) | Writes and commands ask a human; reads inside the project and read-only commands run |
 | **Accept edits** | Also file edits inside the project, and `mkdir`, `touch`, `rm`, `rmdir`, `mv`, `cp` and `sed` on paths inside it (in PowerShell `New-Item`, `Remove-Item`, `Move-Item`, `Copy-Item`, `Rename-Item` and `Set-Content`); other commands ask |
-| **Auto** | A reviewer model decides: run, block, or ask a human (below) |
+| **Auto** | A reviewer model runs or blocks it; a person is asked only after repeated blocks (below) |
 | **Read-only** | Only reading tools run; everything else is blocked |
 | **Allow all** | Runs, except what deny rules block |
 
@@ -282,15 +282,32 @@ Pattern rules on shell strings are a convenience, not a security boundary: shell
 
 ### Auto mode
 
-**Proposed:** like Claude Code's auto mode, a separate reviewer model replaces the human prompt for calls that rules don't decide.
+**Decided (D91):** one reviewer for every provider, its model defaulting per provider. **Proposed:** the rest, from Claude Code's auto mode (its docs and Anthropic's March 2026 engineering post) and Codex's auto-review (its source as of December 2026). Both share the shape below; where they differ, the choice and the reason are given.
 
-- **What it decides:** run, block (with a reason), or ask a human. Claude Code's reviewer blocks actions that go beyond what was asked, touch unrecognized infrastructure, or look driven by hostile content; ours would use similar criteria.
-- **What it sees:** the user's own messages (what was actually asked), the proposed call with its full arguments, the project and working directory, and relevant rules. **Not** raw tool output or fetched content, which is where injected instructions come from; at most a marked-as-untrusted summary.
-- **A block goes back to the agent** as a tool error with the reason, so it can adjust. Repeated blocks in a row escalate to a human.
-- **Fails closed:** if the reviewer model is unavailable, the call asks a human, or is refused when no client is connected.
-- **Skipped for reads** inside the project, so most calls cost nothing extra.
-- **Uses the `llm` crate** with its own model setting (a fast, cheap model) and the providers you added, so it works with any of them.
-- Every decision is a session event with its reason, visible in clients.
+**What reaches the reviewer.** The same order as every mode: built-in protections, deny rules, ask rules (an ask rule still asks a person), allow rules. Then, without the reviewer: reads, read-only commands, and what Accept edits allows (edits and file commands inside the project, protected paths excepted). Everything else goes to the reviewer. This is Claude Code's gate; Codex reviews only what its sandbox can't settle, and hame has no sandbox. As in Claude Code, entering Auto sets aside allow rules that grant arbitrary code (`Bash(*)`, `PowerShell(*)`, interpreters like `Bash(python *)`, package managers' `run`), so a broad rule doesn't skip review; narrow ones (`Bash(cargo test *)`) still apply.
+
+**The model.** `[auto] model` in the global config, else a default for the session model's provider: Sonnet 5 for Anthropic (what Claude Code uses), `gpt-5.6-luna` at low reasoning effort for OpenAI (what Codex uses with an API key; `codex-auto-review` needs ChatGPT sign-in). Through the `llm` crate, with the session's provider.
+
+**What it sees** (Claude Code's choice):
+- The person's messages, the project's instructions, the session's earlier tool calls (name and input), the folder and project, the custom rules below, and the call to review.
+- **Not** tool results or the agent's own text. Tool results are where injected instructions come from, and the agent's text could argue for its own call; Anthropic found that keeping the person's messages anchors the reviewer on what was asked. Codex sends both, marked untrusted; leaving them out is the stronger defense and keeps requests small.
+- Budgets from Codex: messages 5,000 tokens each and 20,000 in all, tool calls 1,000 each and 10,000 in all, at most the last 40 calls; the person's messages are kept over everything else. Cut text is marked, and the reviewer is told to be careful about what it can't see.
+- One request per review, no tools, its fixed prefix cached by the provider.
+
+**The policy.** Adapted from Codex's (Apache-2.0, published): what counts as trusted (the person's messages and project instructions), how clearly the person authorized the action (unknown, low, medium, high), and four risk categories: sending data out, probing for credentials, weakening security lastingly, and destruction that can't be undone. It answers JSON: `outcome` (allow or deny), `risk` (low, medium, high, critical) and `reason`. Low and medium risk run; high runs only when the person clearly asked for that action and it's narrow; critical never runs. Claude Code's prompt isn't published.
+
+**One stage** to start. Claude Code adds a fast single-token check in front and reasons only when it flags (8.5% false positives alone, 0.4% after the second stage, per Anthropic); worth adding once we've measured our latency and cost.
+
+**On a block:**
+- The agent gets a tool error with the reason, told not to work around it and to carry on with what isn't blocked or ask.
+- The person is not asked, but the block shows in clients, and they can approve that exact action: the approval goes into the conversation as theirs, so when the agent tries again the reviewer sees it was asked for (Codex's way).
+- After 3 blocks in a row, or 20 in a session (Claude Code's numbers), calls ask a person instead until they send a message. With no client connected, the turn ends.
+
+**On failure** (both do this): a reviewer error or timeout blocks the call, telling the agent it was a review failure, not a verdict, so it may retry once or ask. Up to 3 attempts within 90 seconds, as Codex.
+
+**Custom rules** in the global config only, never a repo file (D68): `[auto]` `environment` (what's trusted: your source hosts, buckets, domains), `allow` and `deny`, each a list of plain sentences added to the policy.
+
+Every review is a `permission.reviewed` session event (the call, the outcome, the risk, the reason and the model), shown in clients.
 
 ### Prompts
 
@@ -312,7 +329,6 @@ What this means in practice: in Allow all mode, and for anything a rule or the r
 
 ## Open
 
-- Reviewer model defaults per provider, and exactly what context it gets.
 - Whether code mode is worth adding, and for which servers.
 - Which library renders PDF pages to images (pdfium, MuPDF or a pure-Rust renderer).
 - Each provider's image limits (images per request, pixel size), recorded in the model catalog.

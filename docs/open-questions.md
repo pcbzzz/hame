@@ -12,7 +12,6 @@ Grouped by area. When one is settled, record it in [decisions.md](decisions.md) 
 ## Daemon
 
 - **Handover protocol** between old and new daemons, and the supervisor protocol: message shapes and versioning.
-- **Auto-mode reviewer:** default model per provider and exactly what context it sees. See [tools.md](architecture/tools.md).
 - **Tool details:** rule pattern syntax, shell parser for splitting commands, default timeouts and truncation limits.
 - **Session migration** between nodes: wanted? (The address design allows it.)
 - **Agent loop:** queue delivery (one per turn or all at once) and the wording of "continue" after a cut-off. See [agent-loop.md](architecture/agent-loop.md).

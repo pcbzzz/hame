@@ -310,3 +310,8 @@ Private folders and files get a protected DACL letting in only the user and SYST
 ### D90. A fullscreen TUI that opens the folder's latest session
 `hame` opens the latest session in the current folder (or a draft, created as a session only when its first message is sent) on the alternate screen, with `/` commands, `@` files, `!` shell commands, inline numbered prompts, and provider setup in the TUI. See [clients.md](architecture/clients.md#the-tui).
 **Why:** the harnesses surveyed in December 2026 (Claude Code, Codex, pi, Crush, opencode) default to fullscreen; writing into native scrollback needs per-terminal workarounds and Windows Terminal drops rows written through scroll regions.
+
+### D91. One auto-mode reviewer, its model chosen per provider
+Auto mode has one reviewer: the same gate, context, policy and output on every provider, with the model defaulting per provider (Sonnet 5 for Anthropic, `gpt-5.6-luna` for OpenAI) and overridable in the global config. See [tools.md](architecture/tools.md#auto-mode).
+**Why:** Claude Code's auto mode and Codex's auto-review share their shape (rules first, safe calls skipped, a denial back to the agent, fail closed, a cap on denials) and differ mainly in the model and what it sees, so a reviewer per provider would be two copies of one design.
+
