@@ -168,6 +168,11 @@ impl Paths {
         self.data.join("blobs")
     }
 
+    /// The `@` picker's record of recently used files (an LMDB database).
+    pub fn frecency(&self) -> PathBuf {
+        self.data.join("frecency")
+    }
+
     /// The daemon's SQLite database: session event logs and derived tables.
     pub fn database(&self) -> PathBuf {
         self.data.join("hame.db")

@@ -2,6 +2,7 @@
 //! than errors, so a newer config doesn't break an older daemon.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use hame_proto::control::config::PermissionMode;
 use serde::Deserialize;
@@ -18,6 +19,9 @@ pub struct ConfigFile {
     /// Global config only: a repo file mustn't choose what runs commands.
     #[serde(default)]
     pub shell: ShellSection,
+    /// Global config only: the daemon's own resources.
+    #[serde(default)]
+    pub files: FilesSection,
     /// Registered workspaces. Global config only.
     #[serde(default)]
     pub workspace: Vec<WorkspaceEntry>,
@@ -52,6 +56,47 @@ pub struct InstructionsSection {
 pub struct ShellSection {
     /// Git Bash's `bash.exe`, for Windows installs outside the usual places.
     pub git_bash: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct FilesSection {
+    /// How long a project goes unused before the daemon stops watching its files for the
+    /// `@` picker.
+    pub stop_watching_after: Option<StopWatching>,
+}
+
+/// When an unused project's files stop being watched: after a while, or never.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopWatching {
+    After(Duration),
+    Never,
+}
+
+impl Default for StopWatching {
+    fn default() -> Self {
+        // Rebuilding a picker is cheap (a 68k-file tree scans in 0.2–0.6 s), so this
+        // errs short.
+        StopWatching::After(Duration::from_secs(10 * 60))
+    }
+}
+
+impl<'de> Deserialize<'de> for StopWatching {
+    /// `"never"`, or a duration such as `"10m"`, `"1h 30m"` or `"90 seconds"`.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        if text == "never" {
+            return Ok(StopWatching::Never);
+        }
+        let parsed: jiff::SignedDuration = text.parse().map_err(|e| {
+            serde::de::Error::custom(format!(
+                "expected \"never\" or a duration like \"10m\": {e}"
+            ))
+        })?;
+
+        Duration::try_from(parsed)
+            .map(StopWatching::After)
+            .map_err(|_| serde::de::Error::custom("the duration can't be negative"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -133,6 +178,22 @@ mod tests {
         assert_eq!(c.permissions.allow, vec!["Bash(cargo test *)"]);
         assert_eq!(c.workspace[0].path, "~/Projects");
         assert!(parsed.unknown_keys.is_empty());
+    }
+
+    #[test]
+    fn stopping_file_watching_takes_a_duration_or_never_and_refuses_anything_else() {
+        let stop = |value: &str| {
+            ConfigFile::parse(&format!("[files]\nstop_watching_after = \"{value}\"\n"))
+                .map(|p| p.config.files.stop_watching_after)
+        };
+
+        assert_eq!(
+            stop("1h 30m").unwrap(),
+            Some(StopWatching::After(Duration::from_secs(90 * 60)))
+        );
+        assert_eq!(stop("never").unwrap(), Some(StopWatching::Never));
+        assert!(stop("-5m").is_err());
+        assert!(stop("forever").is_err());
     }
 
     #[test]

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use hame_config::file::WorkspaceEntry;
+use hame_config::file::{StopWatching, WorkspaceEntry};
 use hame_config::{Layer, Location};
 use hame_platform::paths::Paths;
 use hame_proto::control::config::{ConfigProblem, ProjectInfo, Resolution, WorkspaceInfo};
@@ -109,6 +109,23 @@ impl ConfigService {
 
     fn cache(&self) -> std::sync::MutexGuard<'_, FileCache> {
         self.cache.lock().expect("config cache poisoned")
+    }
+
+    /// How long an unused project's files keep being watched, from the global config.
+    pub(crate) fn stop_watching_after(&self) -> StopWatching {
+        self.cache()
+            .load(&self.global)
+            .config
+            .and_then(|c| c.files.stop_watching_after)
+            .unwrap_or_default()
+    }
+
+    /// The folder a folder's files are searched from: its project, or the folder that would
+    /// be added as one.
+    pub(crate) async fn search_root(&self, dir: &str) -> Result<PathBuf, ErrorBody> {
+        let (location, dir) = self.locate(dir).await?;
+
+        Ok(location.project.or(location.untrusted).unwrap_or(dir))
     }
 
     /// The registered workspaces, as written in the global config.

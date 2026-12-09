@@ -14,7 +14,7 @@ mod tools;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use hame_llm::{Connector, LlmError};
 use hame_platform::fs::PrivatePath;
@@ -110,6 +110,20 @@ fn login_shell(paths: &Paths) -> Option<LoginShell> {
         configured.as_deref(),
         &std::env::var_os("PATH").unwrap_or_default(),
     )
+}
+
+/// How often unused projects' pickers are looked for.
+const PICKER_CHECK: Duration = Duration::from_secs(30);
+
+/// Drops the pickers of projects unused for the configured time, read each check so a
+/// config edit applies without a restart.
+async fn drop_unused_pickers(files: Arc<files::FileIndex>, config: Arc<config::ConfigService>) {
+    let mut ticks = tokio::time::interval(PICKER_CHECK);
+    loop {
+        ticks.tick().await;
+        let (files, after) = (Arc::clone(&files), config.stop_watching_after());
+        let _ = tokio::task::spawn_blocking(move || files.drop_unused(after)).await;
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -317,8 +331,14 @@ impl Shared {
             connector,
         ));
         let config = config::ConfigService::start(&paths, home.clone(), store.clone());
+        let frecency = paths.frecency();
+        frecency
+            .create_private_dir()
+            .map_err(io_err(format!("creating {}", frecency.display())))?;
+        let files = Arc::new(files::FileIndex::open(&frecency));
+        tokio::spawn(drop_unused_pickers(Arc::clone(&files), Arc::clone(&config)));
         let tools = tools::Tools::builtin(
-            Arc::new(tools::FileStates::default()),
+            Arc::new(tools::FileStates::new(Arc::clone(&files))),
             blobs.clone(),
             Arc::clone(&commands),
             &store,
@@ -369,7 +389,7 @@ impl Shared {
             agents,
             commands,
             blobs,
-            files: Arc::default(),
+            files,
         })
     }
 }

@@ -3,10 +3,11 @@
 use serde::{Deserialize, Serialize};
 
 use super::Control;
-use crate::rpc::Method;
+use crate::rpc::{Done, Method};
 
-/// Files under `dir` (absolute, on the daemon's machine) fuzzy-matching `query`, best first.
-/// Ignore files are followed; an empty query lists the shallowest paths.
+/// Files of the project containing `dir` (absolute, on the daemon's machine) fuzzy-matching
+/// `query` with typos allowed, best first: recently used and changed files rank higher.
+/// Ignore files are followed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilesSearch {
     pub dir: String,
@@ -23,14 +24,29 @@ impl Method for FilesSearch {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileMatches {
     pub files: Vec<FileMatch>,
-    /// Whether the folder held more files than are searched, so some were left out.
-    pub truncated: bool,
+    /// Whether the project's first scan is still going: asking again finds more.
+    pub scanning: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileMatch {
-    /// Relative to `dir`.
+    /// Relative to `dir` when inside it, else absolute.
     pub path: String,
     /// The matched characters' positions in `path`, ascending, for highlighting.
     pub indices: Vec<u32>,
+}
+
+/// Tells the daemon a file was picked, so it ranks first in later searches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilesPicked {
+    /// The `dir` the search was for.
+    pub dir: String,
+    /// The match's path, as the search gave it.
+    pub path: String,
+}
+
+impl Method for FilesPicked {
+    type Service = Control;
+    const NAME: &'static str = "files.picked";
+    type Output = Done;
 }

@@ -1,5 +1,6 @@
 //! One client connection: check who it is, then serve the control service over it.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,16 +11,16 @@ use hame_proto::control::config::{
     ConfigResolve, ConfigSubscribe, ProjectAdd, ProjectList, ProjectRemove, Projects, Resolution,
     WorkspaceAdd, WorkspaceList, WorkspaceRemove, Workspaces,
 };
-use hame_proto::control::files::{FileMatches, FilesSearch};
+use hame_proto::control::files::{FileMatches, FilesPicked, FilesSearch};
 use hame_proto::control::provider::{
     Models, ProviderAdd, ProviderList, ProviderModels, ProviderRemove, Providers,
 };
 use hame_proto::control::session::{
     History, InputCancel, InputEdit, InputSend, InputSent, InputSetMode, PermissionAnswer,
-    QuestionAnswer, SessionArchive, SessionCreate, SessionEvent, SessionHistory, SessionInfo,
-    SessionInterrupt, SessionList, SessionRename, SessionSetDir, SessionSetMode, SessionSetModel,
-    SessionSubscribe, SessionTasks, SessionUnarchive, Sessions, ShellRun, ShellRunning,
-    SubscriptionItem, Tasks,
+    QuestionAnswer, SessionArchive, SessionCreate, SessionEvent, SessionHistory, SessionId,
+    SessionInfo, SessionInterrupt, SessionList, SessionRename, SessionSetDir, SessionSetMode,
+    SessionSetModel, SessionSubscribe, SessionTasks, SessionUnarchive, Sessions, ShellRun,
+    ShellRunning, SubscriptionItem, Tasks,
 };
 use hame_proto::control::{Control, DaemonRestart, DaemonShutdown, DaemonStatus, Status};
 use hame_proto::conversation::Attachment;
@@ -28,9 +29,11 @@ use hame_proto::rpc::server::{Handler, Incoming, Items};
 use hame_proto::rpc::{Done, Method};
 use hame_store::{Item, StoreError};
 use interprocess::local_socket::tokio::Stream;
+use tracing::warn;
 
 use crate::Shared;
 use crate::agent::Sent;
+use crate::files::Hold;
 use crate::images::{self, ImageError};
 
 /// How long the shutdown answer gets to reach the client before the daemon starts exiting.
@@ -107,6 +110,17 @@ impl Handler for ControlHandler {
             BlobGet::NAME => call.run(async |p| self.blob(p).await).await,
             BlobPut::NAME => call.run(async |p| self.put_blob(p).await).await,
             FilesSearch::NAME => call.run(async |p| self.search_files(p).await).await,
+            FilesPicked::NAME => {
+                call.run(async |p: FilesPicked| {
+                    let path = std::path::Path::new(&p.dir).join(&p.path);
+                    let files = Arc::clone(&shared.files);
+                    tokio::task::spawn_blocking(move || files.used(&path))
+                        .await
+                        .map_err(|e| ErrorBody::new(ErrorCode::Internal, e.to_string()))?;
+                    Ok(Done {})
+                })
+                .await;
+            }
             SessionList::NAME => {
                 call.run(async |p: SessionList| {
                     let sessions = store
@@ -493,22 +507,41 @@ impl ControlHandler {
         }
     }
 
-    /// An attachment's content, for a client showing it.
+    /// Keeps the picker of the session's project. A project fff won't index (a home
+    /// folder) has none, and its searches fail with the reason.
+    async fn hold_picker(&self, session: SessionId) -> Option<Hold> {
+        let info = self
+            .shared
+            .store
+            .read(move |r| r.sessions().get(session))
+            .await
+            .ok()??;
+        let root = self
+            .shared
+            .config
+            .search_root(&info.working_dir)
+            .await
+            .ok()?;
+
+        self.shared
+            .files
+            .hold(root)
+            .inspect_err(
+                |e| warn!(%session, error = %e, "no file picker for the session's project"),
+            )
+            .ok()
+    }
+
     async fn search_files(&self, params: FilesSearch) -> Result<FileMatches, ErrorBody> {
-        let dir = std::path::PathBuf::from(&params.dir);
-        if !dir.is_absolute() || !dir.is_dir() {
-            return Err(ErrorBody::new(
-                ErrorCode::InvalidParams,
-                format!("{} is not a folder", params.dir),
-            ));
-        }
-        let files = Arc::clone(&self.shared.files);
+        let root = self.shared.config.search_root(&params.dir).await?;
+        let (files, dir) = (Arc::clone(&self.shared.files), PathBuf::from(&params.dir));
 
         tokio::task::spawn_blocking(move || {
-            files.search(&dir, &params.query, params.limit as usize)
+            files.search(&root, &dir, &params.query, params.limit as usize)
         })
         .await
-        .map_err(|e| ErrorBody::new(ErrorCode::Internal, e.to_string()))
+        .map_err(|e| ErrorBody::new(ErrorCode::Internal, e.to_string()))?
+        .map_err(|e| ErrorBody::new(ErrorCode::InvalidParams, e))
     }
 
     async fn put_blob(&self, params: BlobPut) -> Result<Attachment, ErrorBody> {
@@ -526,6 +559,7 @@ impl ControlHandler {
             })
     }
 
+    /// An attachment's content, for a client showing it.
     async fn blob(&self, params: BlobGet) -> Result<Blob, ErrorBody> {
         let blobs = self.shared.blobs.clone();
         let hash = params.hash.clone();
@@ -562,6 +596,8 @@ impl ControlHandler {
             .store
             .subscribe(params.session, params.after_seq)
             .await?;
+        // The project's picker stays, and keeps watching, while a client follows a session.
+        let _picker = self.hold_picker(params.session).await;
         let (mut caught_up, mut sent) = (false, Sent::default());
         loop {
             let item = tokio::select! {

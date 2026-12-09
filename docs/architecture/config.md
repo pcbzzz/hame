@@ -40,6 +40,9 @@ text = "Prefer small commits."
 [shell]                       # global config only
 git_bash = 'C:\Users\me\scoop\apps\git\current\bin\bash.exe'   # Windows: Git Bash outside the usual places
 
+[files]                       # global config only
+stop_watching_after = "10m"   # a duration ("1h 30m") or "never"; see clients.md
+
 [[workspace]]                 # global config only
 path = "~/Projects"
 ```
@@ -58,7 +61,7 @@ path = "~/Projects"
 - **your global config**, a file only you control;
 - **approvals you make in a client**: the "always allow" choice on a permission prompt, scoped to this session, this project or this workspace. These grants are stored in the daemon's database, keyed by project or workspace, never written into a file inside a repo.
 
-Workspace and project files (personal ones included) can make things stricter (deny and ask rules, a stricter mode) and set everything that isn't a permission: model, reasoning, fallback, instructions. They choose only among providers you added; providers are never defined in config. A `git pull` can tighten a project's permissions but never loosen them. The workspace list and the shell are global-only too: a repo file mustn't choose what runs commands.
+Workspace and project files (personal ones included) can make things stricter (deny and ask rules, a stricter mode) and set everything that isn't a permission: model, reasoning, fallback, instructions. They choose only among providers you added; providers are never defined in config. A `git pull` can tighten a project's permissions but never loosen them. The workspace list and the shell are global-only too: a repo file mustn't choose what runs commands. So is `[files]`, which spends the daemon's memory and watchers rather than shaping a session.
 
 ## Trust
 

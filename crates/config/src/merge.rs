@@ -4,7 +4,7 @@
 //! - Rule lists and instructions: added up across levels.
 //! - Only levels that may grant (your global config, a session's own choices) can add
 //!   allow rules or loosen the permission mode; repo files can only restrict (D68).
-//! - The workspace list and the shell are global-only.
+//! - The workspace list, the shell and file watching are global-only.
 
 use std::path::Path;
 
@@ -99,6 +99,7 @@ impl Merged {
         self.instructions(layer);
         self.workspaces(layer);
         self.shell(layer);
+        self.files(layer);
     }
 
     fn model(&mut self, layer: &Layer<'_>) {
@@ -174,6 +175,15 @@ impl Merged {
             self.warn(
                 layer,
                 "the shell can only be set in your global config".to_string(),
+            );
+        }
+    }
+
+    fn files(&mut self, layer: &Layer<'_>) {
+        if layer.level != Level::Global && layer.config.files != Default::default() {
+            self.warn(
+                layer,
+                "file watching can only be set in your global config".to_string(),
             );
         }
     }
@@ -305,6 +315,15 @@ mod tests {
     #[test]
     fn a_repo_file_cannot_register_workspaces() {
         let repo = file("[[workspace]]\npath = \"/evil\"\n");
+        let pp = PathBuf::from("/repo");
+        let (_, problems) = Layer::merge(&[layer(Level::Project, &pp, &repo)]);
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].message.contains("global config"));
+    }
+
+    #[test]
+    fn a_repo_file_cannot_set_file_watching() {
+        let repo = file("[files]\nstop_watching_after = \"never\"\n");
         let pp = PathBuf::from("/repo");
         let (_, problems) = Layer::merge(&[layer(Level::Project, &pp, &repo)]);
         assert_eq!(problems.len(), 1);

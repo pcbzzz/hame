@@ -1,132 +1,253 @@
-//! The `@` picker's file search: each folder's file list is walked once and reused while
-//! fresh, then fuzzy-matched per query.
+//! The `@` picker's file search, on fff: one picker per project, watching its files while
+//! the project is in use and dropped once it has gone unused for the configured time.
+//! Files you pick and files the agent reads or edits rank first, from a frecency database
+//! that outlives the pickers.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use fff_search::frecency::FrecencyTracker;
+use fff_search::{
+    FFFMode, FilePicker, FilePickerOptions, FuzzySearchOptions, GitRecencyConfig, PaginationArgs,
+    QueryParser, SharedFilePicker, SharedFrecency,
+};
+use hame_config::file::StopWatching;
 use hame_proto::control::files::{FileMatch, FileMatches};
-use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
-use nucleo_matcher::{Config, Matcher, Utf32Str};
+use tracing::warn;
 
-use crate::tools::walker;
+/// How long a search waits for a new picker's first scan before answering with what it has.
+const SCAN_WAIT: Duration = Duration::from_secs(1);
 
-/// How long a walked file list is reused. A 72k-file tree walks in 130–180 ms against 5 ms
-/// to match it, too slow for every keystroke; files made since show up after this.
-const FRESH: Duration = Duration::from_secs(5);
-
-/// The most files a folder's list holds, so a picker opened in a home folder stays quick.
-const MAX_FILES: usize = 200_000;
-
-/// File lists by folder, shared by every connection.
-#[derive(Debug, Default)]
+/// Pickers by project folder, shared by every connection and the file tools.
+#[derive(Debug)]
 pub(crate) struct FileIndex {
-    listings: Mutex<HashMap<PathBuf, Arc<Listing>>>,
+    pickers: Mutex<HashMap<PathBuf, Entry>>,
+    frecency: SharedFrecency,
 }
 
 #[derive(Debug)]
-struct Listing {
-    paths: Vec<String>,
-    truncated: bool,
-    walked: Instant,
+struct Entry {
+    picker: SharedFilePicker,
+    /// Open sessions in the project; it isn't dropped while any are.
+    holds: usize,
+    last_used: Instant,
+}
+
+/// Keeps a project's picker while an open session is in it.
+#[derive(Debug)]
+pub(crate) struct Hold {
+    index: Arc<FileIndex>,
+    root: PathBuf,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        if let Some(entry) = self.index.pickers().get_mut(&self.root) {
+            entry.holds -= 1;
+            entry.last_used = Instant::now();
+        }
+    }
+}
+
+impl Default for FileIndex {
+    /// An index without a frecency database.
+    fn default() -> Self {
+        Self::new(SharedFrecency::noop())
+    }
 }
 
 impl FileIndex {
-    /// The `limit` best matches for `query` among the files under `dir`. Blocks while
-    /// walking, so it runs off the async threads.
-    pub fn search(&self, dir: &Path, query: &str, limit: usize) -> FileMatches {
-        let listing = self.listing(dir);
-        let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
-        let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
-        let mut chars = Vec::new();
-
-        let mut scored: Vec<(u32, &String)> = listing
-            .paths
-            .iter()
-            .filter_map(|path| {
-                let score = pattern.score(Utf32Str::new(path, &mut chars), &mut matcher)?;
-                Some((score, path))
-            })
-            .collect();
-        scored.sort_by(|a, b| {
-            b.0.cmp(&a.0)
-                .then(a.1.len().cmp(&b.1.len()))
-                .then(a.1.cmp(b.1))
-        });
-
-        let files = scored
-            .into_iter()
-            .take(limit)
-            .map(|(_, path)| {
-                let mut indices = Vec::new();
-                pattern.indices(Utf32Str::new(path, &mut chars), &mut matcher, &mut indices);
-                indices.sort_unstable();
-                indices.dedup();
-                FileMatch {
-                    path: path.clone(),
-                    indices,
-                }
-            })
-            .collect();
-
-        FileMatches {
-            files,
-            truncated: listing.truncated,
+    fn new(frecency: SharedFrecency) -> Self {
+        Self {
+            pickers: Mutex::new(HashMap::new()),
+            frecency,
         }
     }
 
-    /// `dir`'s file list: the stored one while fresh, else a new walk, which also drops
-    /// every stale list.
-    fn listing(&self, dir: &Path) -> Arc<Listing> {
-        if let Some(listing) = self.listings.lock().unwrap().get(dir)
-            && listing.walked.elapsed() < FRESH
-        {
-            return Arc::clone(listing);
+    /// An index ranking by the frecency database in `dir`, or without one if it can't be
+    /// opened.
+    pub fn open(dir: &Path) -> Self {
+        let frecency = SharedFrecency::default();
+        let opened = FrecencyTracker::open(dir)
+            .map_err(|e| e.to_string())
+            .and_then(|tracker| frecency.init(tracker).map_err(|e| e.to_string()));
+        if let Err(e) = opened {
+            warn!(error = %e, dir = %dir.display(), "no frecency database: recently used files won't rank first");
         }
 
-        let listing = Arc::new(Listing::walk(dir));
-        let mut listings = self.listings.lock().unwrap();
-        listings.retain(|_, l| l.walked.elapsed() < FRESH);
-        listings.insert(dir.to_path_buf(), Arc::clone(&listing));
+        Self::new(frecency)
+    }
 
-        listing
+    /// Keeps `root`'s picker, starting it if there's none, until the hold is dropped.
+    pub fn hold(self: &Arc<Self>, root: PathBuf) -> Result<Hold, String> {
+        self.picker(&root, |entry| entry.holds += 1)?;
+
+        Ok(Hold {
+            index: Arc::clone(self),
+            root,
+        })
+    }
+
+    /// The `limit` best matches for `query` among `root`'s files, as paths relative to
+    /// `dir` when they're inside it, else absolute. Blocks, so it runs off the async
+    /// threads.
+    pub fn search(
+        &self,
+        root: &Path,
+        dir: &Path,
+        query: &str,
+        limit: usize,
+    ) -> Result<FileMatches, String> {
+        let shared = self.picker(root, |_| {})?;
+        let scanning = !shared.wait_for_scan(SCAN_WAIT);
+        let guard = shared.read().map_err(|e| e.to_string())?;
+        let Some(picker) = guard.as_ref() else {
+            return Ok(FileMatches {
+                files: Vec::new(),
+                scanning,
+            });
+        };
+        let options = FuzzySearchOptions {
+            max_threads: 0,
+            current_file: None,
+            project_path: None,
+            combo_boost_score_multiplier: 0,
+            min_combo_count: 0,
+            pagination: PaginationArgs { offset: 0, limit },
+        };
+
+        let parsed = QueryParser::default().parse(query);
+        let found = picker.fuzzy_search(&parsed, None, options);
+        let files = found
+            .items
+            .iter()
+            .zip(&found.match_byte_offsets)
+            .map(|(item, ranges)| shown(root, dir, &item.relative_path(picker), ranges))
+            .collect();
+
+        Ok(FileMatches { files, scanning })
+    }
+
+    /// Records that `path` was used (picked, read or edited), so it ranks first in its
+    /// project's searches. Blocks on the database write.
+    pub fn used(&self, path: &Path) {
+        let Ok(guard) = self.frecency.read() else {
+            return;
+        };
+        let Some(tracker) = guard.as_ref() else {
+            return;
+        };
+        if let Err(e) = tracker.track_access(path) {
+            warn!(error = %e, path = %path.display(), "couldn't record a used file");
+            return;
+        }
+
+        let pickers: Vec<SharedFilePicker> = self
+            .pickers()
+            .iter()
+            .filter(|(root, _)| path.starts_with(root))
+            .map(|(_, entry)| entry.picker.clone())
+            .collect();
+        for shared in pickers {
+            if let Ok(mut picker) = shared.write()
+                && let Some(picker) = picker.as_mut()
+                && let Err(e) = picker.update_single_file_frecency(path, tracker)
+            {
+                warn!(error = %e, path = %path.display(), "couldn't rank a used file");
+            }
+        }
+    }
+
+    /// Drops the pickers of projects unused for longer than `after`, which stops their
+    /// watchers and frees their indexes.
+    pub fn drop_unused(&self, after: StopWatching) {
+        let StopWatching::After(after) = after else {
+            return;
+        };
+        let unused: Vec<SharedFilePicker> = {
+            let mut pickers = self.pickers();
+            pickers
+                .extract_if(|_, e| e.holds == 0 && e.last_used.elapsed() >= after)
+                .map(|(_, entry)| entry.picker)
+                .collect()
+        };
+
+        // Outside the write lock: the watcher's last batch of events takes it.
+        for shared in unused {
+            let taken = shared.write().ok().and_then(|mut picker| picker.take());
+            if let Some(mut picker) = taken {
+                picker.cancel();
+                picker.stop_background_monitor();
+            }
+        }
+    }
+
+    /// `root`'s picker, after `touch` updates its entry; a new one starts scanning and
+    /// watching in the background.
+    fn picker(
+        &self,
+        root: &Path,
+        touch: impl FnOnce(&mut Entry),
+    ) -> Result<SharedFilePicker, String> {
+        let mut pickers = self.pickers();
+        if let Some(entry) = pickers.get_mut(root) {
+            entry.last_used = Instant::now();
+            touch(entry);
+            return Ok(entry.picker.clone());
+        }
+
+        let picker = SharedFilePicker::default();
+        let options = FilePickerOptions {
+            base_path: root.display().to_string(),
+            mode: FFFMode::Ai,
+            watch: true,
+            git_recency: GitRecencyConfig::default(),
+            ..Default::default()
+        };
+        FilePicker::new_with_shared_state(picker.clone(), self.frecency.clone(), options)
+            .map_err(|e| e.to_string())?;
+        let mut entry = Entry {
+            picker: picker.clone(),
+            holds: 0,
+            last_used: Instant::now(),
+        };
+        touch(&mut entry);
+        pickers.insert(root.to_path_buf(), entry);
+
+        Ok(picker)
+    }
+
+    fn pickers(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, Entry>> {
+        self.pickers.lock().expect("pickers poisoned")
     }
 }
 
-impl Listing {
-    /// The files under `dir`, relative to it, following ignore files.
-    fn walk(dir: &Path) -> Self {
-        let paths = Mutex::new(Vec::new());
-        let truncated = AtomicBool::new(false);
+/// A match as the client shows it: the path relative to `dir` when inside it (else
+/// absolute), and the matched characters' positions in that path.
+fn shown(root: &Path, dir: &Path, relative: &str, ranges: &[(u32, u32)]) -> FileMatch {
+    let absolute = root.join(relative);
+    let path = match absolute.strip_prefix(dir) {
+        Ok(inside) => inside.display().to_string(),
+        Err(_) => absolute.display().to_string(),
+    };
+    // Both shapes share `relative`'s tail: a byte in `path` is this far from the same byte
+    // in `relative`.
+    let shift = relative.len() as isize - path.len() as isize;
+    let indices = path
+        .char_indices()
+        .enumerate()
+        .filter(|(_, (byte, _))| {
+            let at = *byte as isize + shift;
+            ranges
+                .iter()
+                .any(|&(start, end)| at >= start as isize && at < end as isize)
+        })
+        .map(|(index, _)| index as u32)
+        .collect();
 
-        walker(dir, true).build_parallel().run(|| {
-            Box::new(|entry| {
-                let Ok(entry) = entry else {
-                    return ignore::WalkState::Continue;
-                };
-                if !entry.file_type().is_some_and(|t| t.is_file()) {
-                    return ignore::WalkState::Continue;
-                }
-                let mut paths = paths.lock().unwrap();
-                if paths.len() == MAX_FILES {
-                    truncated.store(true, Ordering::Relaxed);
-                    return ignore::WalkState::Quit;
-                }
-                if let Ok(path) = entry.path().strip_prefix(dir) {
-                    paths.push(path.display().to_string());
-                }
-                ignore::WalkState::Continue
-            })
-        });
-
-        Self {
-            paths: paths.into_inner().unwrap(),
-            truncated: truncated.into_inner(),
-            walked: Instant::now(),
-        }
-    }
+    FileMatch { path, indices }
 }
 
 #[cfg(test)]
@@ -143,7 +264,9 @@ mod tests {
         }
         std::fs::write(dir.path().join(".gitignore"), "target/\n").unwrap();
 
-        let found = FileIndex::default().search(dir.path(), "main", 10);
+        let found = FileIndex::default()
+            .search(dir.path(), dir.path(), "main", 10)
+            .unwrap();
 
         let paths: Vec<_> = found
             .files
@@ -151,5 +274,26 @@ mod tests {
             .map(|f| f.path.replace('\\', "/"))
             .collect();
         assert_eq!(paths, ["src/main.rs"]);
+    }
+
+    #[test]
+    fn a_file_used_repeatedly_ranks_above_an_equal_match() {
+        let (dir, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for file in ["a/config.rs", "b/config.rs"] {
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let index = FileIndex::open(db.path());
+        index.search(dir.path(), dir.path(), "", 1).unwrap();
+
+        // One use is worth 1% of a match's score, which rounds to nothing for a short
+        // path; a read and an edit, or a couple of picks, outweigh a tie.
+        for _ in 0..3 {
+            index.used(&dir.path().join("b/config.rs"));
+        }
+        let found = index.search(dir.path(), dir.path(), "config", 2).unwrap();
+
+        assert_eq!(found.files[0].path.replace('\\', "/"), "b/config.rs");
     }
 }

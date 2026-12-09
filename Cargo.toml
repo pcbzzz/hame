@@ -40,13 +40,16 @@ grep-matcher = "0.1"
 grep-regex = "0.1"
 grep-searcher = "0.1"
 ignore = "0.4"
-nucleo-matcher = "0.3"
 jiff = "0.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 interprocess = { version = "2", features = ["tokio"] }
 keyring = "4"
 lopdf = { version = "0.47", default-features = false }
-notify = { version = "9", features = ["tokio"] }
+# fff-search 0.11.0's notify-debouncer-full fork asks for `notify = "9.0.0-rc.3"`, which also
+# matches 9.0.0-rc.9 and later, which it doesn't compile against. rc.8 is the newest that builds
+# and has rc.6's fix for FSEvents hangs. Drop the exact version once fff supports 9.0.0.
+notify = { version = "=9.0.0-rc.8", features = ["tokio"] }
+fff-search = { version = "=0.11.0", default-features = false, features = ["ripgrep"] }
 ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
 rpassword = "7"
 regex = "1"

@@ -116,7 +116,7 @@ pub(super) fn search_root(path: Option<&str>, ctx: &ToolContext) -> Result<PathB
 
 /// A walk over `root`, skipping version-control folders. `respect_ignores` follows
 /// `.gitignore` and friends (Grep does, Glob doesn't); hidden files are always included.
-pub(crate) fn walker(root: &Path, respect_ignores: bool) -> ignore::WalkBuilder {
+pub(super) fn walker(root: &Path, respect_ignores: bool) -> ignore::WalkBuilder {
     let mut walk = ignore::WalkBuilder::new(root);
     walk.hidden(false)
         .parents(respect_ignores)

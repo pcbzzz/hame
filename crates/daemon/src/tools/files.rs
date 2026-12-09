@@ -1,17 +1,21 @@
 //! What each session has read: a file's size and content hash when the session last read
 //! or wrote it. Writing or editing a file requires a read, and a file
-//! that changed since is never overwritten unseen (docs/architecture/tools.md).
+//! that changed since is never overwritten unseen (docs/architecture/tools.md). Each file
+//! seen also counts as used for the `@` picker's ranking.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use hame_proto::control::session::SessionId;
+
+use crate::files::FileIndex;
 
 #[derive(Debug, Default)]
 pub(crate) struct FileStates {
     seen: Mutex<HashMap<(SessionId, PathBuf), Seen>>,
+    index: Arc<FileIndex>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +38,13 @@ pub(crate) enum Status {
 }
 
 impl FileStates {
+    pub(crate) fn new(index: Arc<FileIndex>) -> Self {
+        Self {
+            seen: Mutex::default(),
+            index,
+        }
+    }
+
     /// Records that the session saw `content` of `path` (by reading or writing it).
     pub(crate) fn saw(&self, session: SessionId, path: &Path, content: &[u8], whole: bool) {
         let seen = Seen {
@@ -41,11 +52,15 @@ impl FileStates {
             hash: hash(content),
             whole,
         };
-        let mut map = self.seen.lock().expect("file states poisoned");
-        let entry = map.entry((session, path.to_path_buf())).or_insert(seen);
-        // A partial read after a whole one, of the same content, keeps it whole.
-        let whole = whole || (entry.whole && entry.hash == seen.hash);
-        *entry = Seen { whole, ..seen };
+        {
+            let mut map = self.seen.lock().expect("file states poisoned");
+            let entry = map.entry((session, path.to_path_buf())).or_insert(seen);
+            // A partial read after a whole one, of the same content, keeps it whole.
+            let whole = whole || (entry.whole && entry.hash == seen.hash);
+            *entry = Seen { whole, ..seen };
+        }
+
+        self.index.used(path);
     }
 
     /// Compares the file on disk (`current`) with what the session last saw.
