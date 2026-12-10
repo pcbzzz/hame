@@ -28,7 +28,7 @@ mod store;
 pub use blobs::Blobs;
 pub use commands::{Command, Commands};
 pub use db::SCHEMA_VERSION;
-pub use devices::DeviceOps;
+pub use devices::{DeviceOps, NodeAddresses};
 pub use error::StoreError;
 pub use grants::{Grant, Grants};
 pub use models::Models;

@@ -32,3 +32,32 @@ impl DeviceOps<'_> {
         Ok(())
     }
 }
+
+/// The last addresses each of your other nodes was reached at, so they're found again after
+/// a restart on a network with no lookup.
+#[derive(Debug)]
+pub struct NodeAddresses<'t>(pub(crate) &'t Tx<'t>);
+
+impl NodeAddresses<'_> {
+    /// Every node's key and its addresses, comma-separated.
+    pub fn all(&self) -> Result<Vec<(Vec<u8>, String)>, StoreError> {
+        let mut stmt = self
+            .0
+            .conn
+            .prepare("SELECT key, addrs FROM node_addresses")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+
+        rows.collect::<Result<_, _>>().map_err(Into::into)
+    }
+
+    /// Replaces a node's addresses.
+    pub fn set(&self, key: &[u8], addrs: &str) -> Result<(), StoreError> {
+        self.0.conn.execute(
+            "INSERT INTO node_addresses (key, addrs) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET addrs = excluded.addrs",
+            params![key, addrs],
+        )?;
+
+        Ok(())
+    }
+}

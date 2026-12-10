@@ -13,16 +13,14 @@ use hame_proto::control::device::{Invitation, JoinCode};
 use hame_proto::rpc::Done;
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
 use hame_proto::rpc::server::Items;
-use iroh::address_lookup::MemoryLookup;
+use iroh::Endpoint;
 use iroh::endpoint::{RecvStream, SendStream};
-use iroh::{Endpoint, EndpointAddr, TransportAddr};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
+use crate::addresses::Addresses;
 use crate::devices::DeviceService;
+use crate::wire::{read, write};
 
 /// The pairing service's ALPN.
 pub const PAIR_ALPN: &[u8] = b"hame/pair/1";
@@ -33,15 +31,12 @@ const LINK_TTL: Duration = Duration::from_secs(10 * 60);
 /// How long a joining node gets to send its request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// A pairing message's largest size: a device list of thousands of operations.
-const MAX_MESSAGE: u32 = 4 << 20;
-
 #[derive(Debug)]
 pub(crate) struct Pairing {
     endpoint: Endpoint,
     devices: Arc<DeviceService>,
-    /// Addresses learned from pairing, which the endpoint looks keys up in.
-    known: MemoryLookup,
+    /// Where your nodes were reached; pairing teaches both sides the other's.
+    addresses: Addresses,
     /// Open links, by their token's hash.
     links: Mutex<HashMap<[u8; 32], Open>>,
     /// Requests shown to a client and waiting for `pair.approve`, by id.
@@ -71,12 +66,12 @@ impl Pairing {
     pub(crate) fn new(
         endpoint: Endpoint,
         devices: Arc<DeviceService>,
-        known: MemoryLookup,
+        addresses: Addresses,
     ) -> Self {
         Self {
             endpoint,
             devices,
-            known,
+            addresses,
             links: Mutex::default(),
             waiting: Mutex::default(),
         }
@@ -202,7 +197,7 @@ impl Pairing {
         let Some(open) = open.filter(|open| open.expires > Instant::now()) else {
             return JoinReply::Refused("this link was already used or has expired".into());
         };
-        self.known.add_endpoint_info(address(peer, &request.addrs));
+        self.addresses.learn(peer, &request.addrs).await;
         let device = Device {
             key: peer,
             name: request.name,
@@ -237,8 +232,7 @@ impl Pairing {
             admin,
             addrs: self.endpoint.addr().ip_addrs().copied().collect(),
         };
-        self.known
-            .add_endpoint_info(address(link.node, &link.addrs));
+        self.addresses.learn(link.node, &link.addrs).await;
         let connection = self
             .endpoint
             .connect(link.node, PAIR_ALPN)
@@ -267,28 +261,6 @@ impl Pairing {
             JoinReply::Refused(reason) => Err(ErrorBody::new(ErrorCode::Forbidden, reason)),
         }
     }
-}
-
-fn address(key: DeviceKey, addrs: &[std::net::SocketAddr]) -> EndpointAddr {
-    EndpointAddr::from_parts(key, addrs.iter().copied().map(TransportAddr::Ip))
-}
-
-/// Reads one length-prefixed postcard message.
-async fn read<T: DeserializeOwned>(recv: &mut RecvStream) -> std::io::Result<T> {
-    let len = recv.read_u32().await?;
-    if len > MAX_MESSAGE {
-        return Err(std::io::Error::other("pairing message too large"));
-    }
-    let mut bytes = vec![0; len as usize];
-    AsyncReadExt::read_exact(recv, &mut bytes).await?;
-
-    postcard::from_bytes(&bytes).map_err(std::io::Error::other)
-}
-
-async fn write<T: Serialize>(send: &mut SendStream, message: &T) -> std::io::Result<()> {
-    let bytes = postcard::to_stdvec(message).map_err(std::io::Error::other)?;
-    send.write_u32(bytes.len() as u32).await?;
-    AsyncWriteExt::write_all(send, &bytes).await
 }
 
 fn invalid(message: impl Into<String>) -> ErrorBody {

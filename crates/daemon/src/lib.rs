@@ -2,6 +2,7 @@
 //! builds [`Options`] from the environment, [`Daemon::start`]s it, then [`Daemon::serve`]s
 //! until told to stop.
 
+mod addresses;
 mod agent;
 mod commands;
 mod config;
@@ -14,8 +15,10 @@ mod pairing;
 mod providers;
 mod remote;
 mod secrets;
+mod sync;
 mod tools;
 mod tunnel;
+mod wire;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -38,6 +41,7 @@ pub use commands::shell::LoginShell;
 pub use pairing::PAIR_ALPN;
 pub use remote::{CONTROL_ALPN, Network};
 pub use secrets::SecretStoreKind;
+pub use sync::SYNC_ALPN;
 
 /// What a daemon is configured by, read from the environment by the binary.
 #[derive(Debug, Clone)]
@@ -207,6 +211,7 @@ pub(crate) struct Shared {
     pub files: Arc<files::FileIndex>,
     pub devices: Arc<devices::DeviceService>,
     pub pairing: Arc<pairing::Pairing>,
+    pub addresses: addresses::Addresses,
     /// Where the user's other devices connect.
     pub endpoint: iroh::Endpoint,
 }
@@ -283,6 +288,7 @@ impl Daemon {
     pub async fn serve(mut self, stop: impl Future<Output = ()>) {
         tokio::pin!(stop);
         tokio::spawn(remote::serve(Arc::clone(&self.shared)));
+        tokio::spawn(sync::run(Arc::clone(&self.shared)));
         loop {
             tokio::select! {
                 accepted = self.listener.accept() => match accepted {
@@ -365,16 +371,16 @@ impl Shared {
         let secrets = secret_store.open(&paths);
         let device = device::device_key(&*secrets).map_err(RunError::DeviceKey)?;
         info!(device = %device.public(), "this machine's device key");
-        let known = iroh::address_lookup::MemoryLookup::new();
+        let addresses = addresses::Addresses::load(store.clone()).await?;
         let endpoint = network
-            .bind(device.clone(), known.clone())
+            .bind(device.clone(), addresses.lookup())
             .await
             .map_err(RunError::Iroh)?;
         let devices = Arc::new(devices::DeviceService::open(store.clone(), device).await?);
         let pairing = Arc::new(pairing::Pairing::new(
             endpoint.clone(),
             Arc::clone(&devices),
-            known,
+            addresses.clone(),
         ));
         let providers = Arc::new(providers::ProviderService::new(
             store.clone(),
@@ -442,6 +448,7 @@ impl Shared {
             started: Instant::now(),
             devices,
             pairing,
+            addresses,
             endpoint,
             shutdown,
             store,

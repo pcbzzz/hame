@@ -151,6 +151,7 @@ impl Handler for ControlHandler {
                     self.local_only()?;
                     let op = decode(&p.operation, "operation")?;
                     shared.pairing.approve(&p.id, op).await?;
+                    tokio::spawn(crate::sync::all_owned(Arc::clone(shared)));
                     Ok(Done {})
                 })
                 .await;

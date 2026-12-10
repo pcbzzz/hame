@@ -25,7 +25,10 @@ async fn a_link_adds_the_device_that_uses_it_and_refuses_a_second_use() {
     let (inviting, joining) = (inviter.client().await, joiner.client().await);
     let late = latecomer.client().await;
 
-    let (link, codes) = pair(&inviting, &joining).await;
+    let admin = SoftwareKey::generate();
+    start_network(&inviting, &admin).await;
+
+    let (link, codes) = pair(&inviting, &joining, &admin).await;
     let mut second = late.stream(join_with(&link)).await.unwrap();
     next(&mut second).await;
     let refused = ended(second.next()).await;
@@ -45,7 +48,9 @@ async fn a_link_adds_the_device_that_uses_it_and_refuses_a_second_use() {
 async fn a_paired_node_is_reached_through_the_tunnel_but_not_for_local_only_calls() {
     let (inviter, joiner, stranger) = (Home::new(), Home::new(), Home::new());
     let (inviting, joining) = (inviter.client().await, joiner.client().await);
-    pair(&inviting, &joining).await;
+    let admin = SoftwareKey::generate();
+    start_network(&inviting, &admin).await;
+    pair(&inviting, &joining, &admin).await;
     let inviter_key = devices(&inviting).await.key;
 
     let through = Client::connect(ConnectOptions::new(joiner.paths(), "test").node(&inviter_key))
@@ -75,12 +80,35 @@ async fn a_paired_node_is_reached_through_the_tunnel_but_not_for_local_only_call
     );
 }
 
-/// Pairs `joiner`'s daemon into a network `inviter`'s daemon starts: the link, and the
-/// codes both sides showed.
-async fn pair(inviting: &Client, joining: &Client) -> (String, (String, String)) {
+#[tokio::test]
+async fn a_node_that_was_down_learns_of_a_device_added_meanwhile() {
+    let (first, second, third) = (Home::new(), Home::new(), Home::new());
     let admin = SoftwareKey::generate();
-    start_network(inviting, &admin).await;
+    let (on_first, on_third) = (first.client().await, third.client().await);
+    start_network(&on_first, &admin).await;
+    pair(&on_first, &second.client().await, &admin).await;
+    second.run(&["daemon", "stop"]);
 
+    pair(&on_first, &on_third, &admin).await;
+    let on_second = second.client().await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while devices(&on_second).await.devices.len() < 3 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert_eq!(
+        keys(&devices(&on_second).await),
+        keys(&devices(&on_first).await)
+    );
+}
+
+/// Pairs `joining`'s daemon into the network `inviting`'s daemon is in, approved with
+/// `admin`: the link, and the codes both sides showed.
+async fn pair(
+    inviting: &Client,
+    joining: &Client,
+    admin: &SoftwareKey,
+) -> (String, (String, String)) {
     let mut invitation = inviting.stream(PairInvite {}).await.unwrap();
     let Invitation::Link { link } = next(&mut invitation).await else {
         panic!("the invitation starts with the link");
@@ -103,7 +131,7 @@ async fn pair(inviting: &Client, joining: &Client) -> (String, (String, String))
         change: Change::Add(device),
         signer: admin.key(),
     }
-    .sign(&admin)
+    .sign(admin)
     .unwrap();
     inviting
         .call(PairApprove {
@@ -151,6 +179,10 @@ fn join_with(link: &str) -> NetworkJoin {
 
 async fn devices(client: &Client) -> Devices {
     client.call(DeviceStatus {}).await.unwrap()
+}
+
+fn keys(devices: &Devices) -> BTreeSet<String> {
+    devices.devices.iter().map(|d| d.key.clone()).collect()
 }
 
 fn names(devices: &Devices) -> BTreeSet<String> {

@@ -1,0 +1,118 @@
+//! Catching up on the device list with your other nodes
+//! (docs/architecture/networking.md#the-gossip-mesh-shared-state): on start, after every
+//! change here, and every few minutes, each node swaps operation ids with each other node
+//! and sends what the other lacks.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use hame_identity::{DeviceKey, Have, Missing, Signed};
+use iroh::endpoint::{RecvStream, SendStream};
+use tracing::{debug, info};
+
+use crate::Shared;
+use crate::wire::{read, write};
+
+/// The device list sync's ALPN.
+pub const SYNC_ALPN: &[u8] = b"hame/sync/1";
+
+/// How often every node is caught up with, for those offline when a change spread.
+const INTERVAL: Duration = Duration::from_secs(5 * 60);
+
+/// How long one exchange may take.
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Catches up with every node now and then every [`INTERVAL`], until the daemon stops.
+pub(crate) async fn run(shared: Arc<Shared>) {
+    loop {
+        all(&shared).await;
+        tokio::time::sleep(INTERVAL).await;
+    }
+}
+
+/// [`all`], for spawning.
+pub(crate) async fn all_owned(shared: Arc<Shared>) {
+    all(&shared).await;
+}
+
+/// Catches up with every other node at once.
+pub(crate) async fn all(shared: &Arc<Shared>) {
+    let nodes = shared.devices.nodes().await;
+    let syncs = nodes.into_iter().map(|node| {
+        let shared = Arc::clone(shared);
+        async move {
+            match tokio::time::timeout(TIMEOUT, with(&shared, node)).await {
+                Ok(Ok(0)) => {}
+                Ok(Ok(new)) => info!(%node, new, "learned device list changes"),
+                Ok(Err(e)) => debug!(%node, "couldn't catch up: {e}"),
+                Err(_) => debug!(%node, "catching up timed out"),
+            }
+        }
+    });
+
+    futures_util::future::join_all(syncs).await;
+}
+
+/// Catches up with `node`; returns how many operations were new here.
+async fn with(shared: &Shared, node: DeviceKey) -> anyhow::Result<usize> {
+    let connection = shared.endpoint.connect(node, SYNC_ALPN).await?;
+    let (mut send, mut recv) = connection.open_bi().await?;
+
+    let have = Have {
+        ids: shared.devices.ids().await,
+        addrs: own_addrs(shared),
+    };
+    write(&mut send, &have).await?;
+    let missing: Missing = read(&mut recv).await?;
+    shared.addresses.learn(node, &missing.addrs).await;
+    let new = shared
+        .devices
+        .merge(missing.ops)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.message))?;
+    let wanted = shared.devices.ops(|id| missing.want.contains(id)).await?;
+    write(&mut send, &wanted).await?;
+    send.finish()?;
+    let _ = send.stopped().await;
+
+    Ok(new)
+}
+
+/// Answers a node catching up with this one.
+pub(crate) async fn answer(
+    shared: &Shared,
+    peer: DeviceKey,
+    mut send: SendStream,
+    mut recv: RecvStream,
+) {
+    let answered = async {
+        let have: Have = read(&mut recv).await?;
+        shared.addresses.learn(peer, &have.addrs).await;
+        let ours = shared.devices.ids().await;
+        let missing = Missing {
+            ops: shared.devices.ops(|id| !have.ids.contains(id)).await?,
+            want: have.ids.difference(&ours).copied().collect(),
+            addrs: own_addrs(shared),
+        };
+        write(&mut send, &missing).await?;
+
+        let wanted: Vec<Signed> = read(&mut recv).await?;
+        let new = shared
+            .devices
+            .merge(wanted)
+            .await
+            .map_err(|e| anyhow::anyhow!(e.message))?;
+        anyhow::Ok(new)
+    };
+
+    match tokio::time::timeout(TIMEOUT, answered).await {
+        Ok(Ok(0)) => {}
+        Ok(Ok(new)) => info!(node = %peer, new, "learned device list changes"),
+        Ok(Err(e)) => debug!(node = %peer, "a node couldn't catch up: {e}"),
+        Err(_) => debug!(node = %peer, "a node catching up timed out"),
+    }
+}
+
+fn own_addrs(shared: &Shared) -> Vec<std::net::SocketAddr> {
+    shared.endpoint.addr().ip_addrs().copied().collect()
+}

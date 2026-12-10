@@ -11,6 +11,7 @@ dunce.workspace = true
 fff-search.workspace = true
 base64.workspace = true
 bytes.workspace = true
+anyhow.workspace = true
 futures-util = { workspace = true, features = ["std"] }
 grep-matcher.workspace = true
 grep-regex.workspace = true

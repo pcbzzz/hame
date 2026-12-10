@@ -17,7 +17,8 @@ const MIGRATIONS: &[M<'static>] = &[
     // project or workspace (keyed by the session id or the folder); and every attachment an
     // event refers to, so attachment files nothing refers to can be swept; and commands the
     // supervisor runs for sessions, until their end is handled; and the device list's
-    // signed operations, in the order they were accepted, which puts parents first.
+    // signed operations, in the order they were accepted, which puts parents first; and the
+    // last addresses each of your other nodes was reached at.
     M::up(
         r"
     CREATE TABLE sessions (
@@ -114,6 +115,11 @@ const MIGRATIONS: &[M<'static>] = &[
         seq       INTEGER PRIMARY KEY,
         id        BLOB    NOT NULL UNIQUE,
         operation BLOB    NOT NULL
+    ) STRICT;
+
+    CREATE TABLE node_addresses (
+        key   BLOB PRIMARY KEY,
+        addrs TEXT NOT NULL
     ) STRICT;
     ",
     ),

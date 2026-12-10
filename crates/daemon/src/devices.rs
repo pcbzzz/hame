@@ -116,6 +116,71 @@ impl DeviceService {
             .collect())
     }
 
+    /// Every operation's id; empty outside a network.
+    pub(crate) async fn ids(&self) -> BTreeSet<OpId> {
+        self.log
+            .lock()
+            .await
+            .as_ref()
+            .map(Log::ids)
+            .unwrap_or_default()
+    }
+
+    /// The operations whose id `keep` accepts, parents first.
+    pub(crate) async fn ops(
+        &self,
+        keep: impl Fn(&OpId) -> bool,
+    ) -> Result<Vec<Signed>, StoreError> {
+        let stored = self.store.read(|r| r.device_ops().all()).await?;
+
+        Ok(stored
+            .iter()
+            .map(|bytes| Signed::from_bytes(bytes).expect("stored operations were checked"))
+            .filter(|op| keep(&op.id()))
+            .collect())
+    }
+
+    /// The other nodes in the device list.
+    pub(crate) async fn nodes(&self) -> Vec<DeviceKey> {
+        let log = self.log.lock().await;
+
+        log.iter()
+            .flat_map(|log| log.devices())
+            .filter(|d| d.kind == DeviceKind::Node && d.key != self.key.public())
+            .map(|d| d.key)
+            .collect()
+    }
+
+    /// Adds operations another node had, parents first; returns how many were new.
+    pub(crate) async fn merge(&self, ops: Vec<Signed>) -> Result<usize, ErrorBody> {
+        let mut current = self.log.lock().await;
+        let log = current
+            .as_mut()
+            .ok_or_else(|| invalid("this machine isn't in a network"))?;
+        let mut next = log.clone();
+        let mut new = Vec::new();
+        for op in ops {
+            let id = op.id();
+            if next.ids().contains(&id) {
+                continue;
+            }
+            next.insert(op.clone())
+                .map_err(|e| invalid(e.to_string()))?;
+            new.push((id, op.to_bytes()));
+        }
+
+        let count = new.len();
+        self.store
+            .write(move |w| {
+                new.iter()
+                    .try_for_each(|(id, bytes)| w.device_ops().add(id.as_bytes(), bytes))
+            })
+            .await?;
+        *log = next;
+
+        Ok(count)
+    }
+
     /// Joins a network from the operations an inviting node sent, which must add this one.
     pub(crate) async fn join(&self, ops: Vec<Signed>) -> Result<Devices, ErrorBody> {
         let mut ops = ops.into_iter();

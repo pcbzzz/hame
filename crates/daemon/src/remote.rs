@@ -10,6 +10,7 @@ use iroh::{Endpoint, RelayMode};
 use tracing::{info, warn};
 
 use crate::pairing::PAIR_ALPN;
+use crate::sync::{self, SYNC_ALPN};
 use crate::{Shared, connection};
 
 /// The control service's ALPN; each service has its own (docs/architecture/protocol.md).
@@ -49,7 +50,11 @@ impl Network {
         builder
             .address_lookup(known)
             .secret_key(key)
-            .alpns(vec![CONTROL_ALPN.to_vec(), PAIR_ALPN.to_vec()])
+            .alpns(vec![
+                CONTROL_ALPN.to_vec(),
+                PAIR_ALPN.to_vec(),
+                SYNC_ALPN.to_vec(),
+            ])
             .bind()
             .await
     }
@@ -80,6 +85,9 @@ pub(crate) async fn serve(shared: Arc<Shared>) {
             let Ok((send, recv)) = connection.accept_bi().await else {
                 return;
             };
+            if connection.alpn() == SYNC_ALPN {
+                return sync::answer(&shared, peer, send, recv).await;
+            }
             connection::serve_remote(tokio::io::join(recv, send), shared).await;
         });
     }

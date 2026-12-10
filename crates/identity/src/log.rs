@@ -188,6 +188,11 @@ impl Log {
         Ok(id)
     }
 
+    /// Every operation's id.
+    pub fn ids(&self) -> BTreeSet<OpId> {
+        self.ops.keys().copied().collect()
+    }
+
     /// The operations no other builds on: the parents of the next one signed here.
     pub fn heads(&self) -> BTreeSet<OpId> {
         let built_on: BTreeSet<&OpId> = self

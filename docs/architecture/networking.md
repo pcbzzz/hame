@@ -54,6 +54,8 @@ Topics (per user):
 - node capabilities: OS, arch, GPU, Docker, and so on (used to pick a node by requirement, see [messaging.md](messaging.md))
 - project registry: which project lives where on which node ([projects.md](projects.md))
 
+**Catching up (built):** gossip only reaches nodes online at the time, so each node also catches up on the device list with every other node in it: on start, after every change made there, and every five minutes. Over the `hame/sync/1` ALPN (listed devices only), the connecting node sends the ids of every operation it has and its addresses; the other answers with the operations it lacks, parents first, the ids it wants back, and its own addresses; the first sends those. Each remembers the other's addresses in the store, so nodes find each other on a network with no lookup service, even after a restart.
+
 This is what makes many nodes practical. Nodes don't hold connections to every other node; iroh connections are opened on demand and closed when idle.
 
 Open: whether to build replicated state (device list, contacts, grants) directly on gossip messages plus local storage, or on a replicated document layer like iroh-docs. Check that layer's maturity and stability promise first; it may not share core iroh's 1.0 guarantees.
