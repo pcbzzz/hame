@@ -16,6 +16,7 @@ grep-matcher.workspace = true
 grep-regex.workspace = true
 grep-searcher.workspace = true
 hame-config.workspace = true
+hame-identity.workspace = true
 hame-llm.workspace = true
 hame-permissions.workspace = true
 hame-platform.workspace = true

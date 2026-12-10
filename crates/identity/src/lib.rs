@@ -1,0 +1,10 @@
+//! Who your devices are (docs/architecture/identity.md): each device's key, the admin keys
+//! that change the device list, and the device list itself, a log of signed operations.
+
+mod admin;
+mod fixed;
+mod log;
+
+pub use admin::{AdminKey, AdminSigner, SoftwareKey};
+pub use iroh_base::{PublicKey as DeviceKey, SecretKey as DeviceSecret};
+pub use log::{Change, Device, DeviceKind, Log, LogError, OpId, Operation, Signed, UserId};

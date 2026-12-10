@@ -6,6 +6,7 @@ mod agent;
 mod commands;
 mod config;
 mod connection;
+mod device;
 mod files;
 mod images;
 mod providers;
@@ -136,6 +137,8 @@ pub enum RunError {
     Store(#[from] StoreError),
     #[error("setting up HTTP: {0}")]
     Http(LlmError),
+    #[error("reading or making this machine's device key: {0}")]
+    DeviceKey(secrets::SecretError),
     #[error("{context}: {source}")]
     Io {
         context: String,
@@ -325,9 +328,12 @@ impl Shared {
             shutdown.subscribe(),
         );
 
+        let secrets = secret_store.open(&paths);
+        let device = device::device_key(&*secrets).map_err(RunError::DeviceKey)?;
+        info!(device = %device.public(), "this machine's device key");
         let providers = Arc::new(providers::ProviderService::new(
             store.clone(),
-            secret_store.open(&paths),
+            secrets,
             connector,
         ));
         let config = config::ConfigService::start(&paths, home.clone(), store.clone());

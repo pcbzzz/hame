@@ -26,6 +26,7 @@ hame-platform = { path = "crates/platform" }
 hame-supervisor = { path = "crates/supervisor" }
 hame-permissions = { path = "crates/permissions" }
 hame-shell = { path = "crates/shell" }
+hame-identity = { path = "crates/identity" }
 
 anyhow = "1"
 getopts = "0.2"
