@@ -11,6 +11,7 @@ mod device;
 mod devices;
 mod directory;
 mod files;
+mod git;
 mod gossip;
 mod images;
 mod pairing;
@@ -258,6 +259,9 @@ impl Daemon {
         for dir in [&paths.data, &paths.state] {
             dir.create_private_dir()
                 .map_err(io_err(format!("creating {}", dir.display())))?;
+        }
+        if let Err(e) = git::link_helper(&paths.git_helper(), &options.program) {
+            warn!("linking {}: {e}", paths.git_helper().display());
         }
         let store = Store::open(&paths.database())?;
         let blobs = Blobs::new(paths.blobs());

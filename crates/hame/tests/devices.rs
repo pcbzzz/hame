@@ -167,6 +167,68 @@ async fn a_session_started_on_one_node_is_listed_on_another() {
 }
 
 #[tokio::test]
+async fn a_project_is_cloned_from_another_node_through_its_hame_remote() {
+    let (first, second) = (Home::new(), Home::new());
+    let admin = SoftwareKey::generate();
+    let (on_first, on_second) = (first.client().await, second.client().await);
+    start_network(&on_first, &admin).await;
+    pair(&on_first, &on_second, &admin).await;
+    let project = first.folder("app");
+    std::fs::write(project.join("notes.txt"), "from the first node\n").unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "."],
+        &["commit", "-qm", "first"],
+    ] {
+        git(&first, &project).args(args).status().unwrap();
+    }
+    let added = on_first
+        .call(ProjectAdd {
+            path: project.display().to_string(),
+        })
+        .await
+        .unwrap();
+
+    let url = format!("hame://{}/{}", devices(&on_first).await.key, added.id);
+    let into = second.folder("copies");
+    let cloned = git(&second, &into)
+        .args(["clone", "-q", &url, "app"])
+        .output()
+        .unwrap();
+
+    assert!(
+        cloned.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cloned.stderr)
+    );
+    let copied = std::fs::read_to_string(into.join("app/notes.txt")).unwrap();
+    assert_eq!(copied, "from the first node\n");
+}
+
+/// git run in `dir` as `home`'s user would, with hame's `git-remote-hame` on `PATH`.
+fn git(home: &Home, dir: &std::path::Path) -> std::process::Command {
+    let hame = home.cmd(&[]);
+    let mut git = std::process::Command::new("git");
+    for (key, value) in hame.get_envs() {
+        match value {
+            Some(value) => git.env(key, value),
+            None => git.env_remove(key),
+        };
+    }
+    let helpers = home.paths().git_helper().parent().unwrap().to_path_buf();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(std::iter::once(helpers).chain(std::env::split_paths(&path)));
+    git.current_dir(dir).env("PATH", path.unwrap()).args([
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+    ]);
+
+    git
+}
+
+#[tokio::test]
 async fn a_removed_device_is_cut_off_including_a_connection_it_has_open() {
     let (inviter, joiner) = (Home::new(), Home::new());
     let (inviting, joining) = (inviter.client().await, joiner.client().await);

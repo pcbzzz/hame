@@ -6,6 +6,7 @@
 mod auto_start;
 mod feed;
 
+use hame_proto::tunnel::{Git, Request, Service};
 use std::ops::Deref;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -90,14 +91,20 @@ impl Client {
             return Ok(Self(client::Client::connect(stream, &hello).await?));
         };
 
-        let mut tunnel = options.connect_tunnel().await?;
-        hame_proto::tunnel::request(&mut tunnel, node)
-            .await
-            .map_err(ClientError::Connect)?
-            .map_err(ClientError::Tunnel)?;
+        let tunnel = options.tunnel(node, Service::Control).await?;
 
         Ok(Self(client::Client::connect(tunnel, &hello).await?))
     }
+}
+
+/// A stream speaking git's protocol with a git service for a project on `node`, through
+/// the daemon's tunnel.
+pub async fn git_stream(
+    options: &ConnectOptions,
+    node: &str,
+    git: Git,
+) -> Result<Stream, ClientError> {
+    options.tunnel(node, Service::Git(git)).await
 }
 
 impl ConnectOptions {
@@ -111,6 +118,21 @@ impl ConnectOptions {
             },
             Err(ConnectError::Io(e)) => Err(ClientError::Connect(e)),
         }
+    }
+
+    /// A pipe to `service` on `node` through the daemon's tunnel socket.
+    async fn tunnel(&self, node: &str, to: Service) -> Result<Stream, ClientError> {
+        let mut tunnel = self.connect_tunnel().await?;
+        let request = Request {
+            node: node.to_string(),
+            to,
+        };
+        hame_proto::tunnel::request(&mut tunnel, &request)
+            .await
+            .map_err(ClientError::Connect)?
+            .map_err(ClientError::Tunnel)?;
+
+        Ok(tunnel)
     }
 
     /// Connects to the daemon's tunnel socket. The daemon binds it before its main socket,

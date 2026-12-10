@@ -1,21 +1,50 @@
 //! The tunnel socket (docs/architecture/clients.md#across-machines): a client on a node
-//! names another of your nodes, and its daemon pipes the connection there. The client then
-//! runs the control service's handshake end to end with that node.
+//! names another of your nodes and a service there, and its daemon pipes the connection.
+//! For the control service the client then runs the handshake end to end with that node;
+//! for git, the stream is git's own protocol (docs/architecture/projects.md#how-a-sync-works).
 //!
-//! Plain length-prefixed text, read without buffering ahead, so the stream is the pipe as
-//! soon as the reply is in.
+//! Length-prefixed JSON, read without buffering ahead, so the stream is the pipe as soon as
+//! the reply is in. The node's daemon answers a git request the same way on `hame/git/1`.
 
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// The longest request or reply: a key, or an error message.
+/// The longest request or reply.
 const MAX_LEN: u32 = 4096;
 
-/// Asks for a pipe to `node` (its device key); `Err` carries the daemon's reason.
-pub async fn request<S>(stream: &mut S, node: &str) -> std::io::Result<Result<(), String>>
+/// A pipe to `node` (its device key) and the service there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    pub node: String,
+    pub to: Service,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Service {
+    Control,
+    Git(Git),
+}
+
+/// A git service for a project on the node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Git {
+    /// As git names it, e.g. `git-upload-pack`.
+    pub service: String,
+    /// The project's id or name.
+    pub project: String,
+    /// git's `GIT_PROTOCOL`, which asks for protocol v2.
+    pub protocol: Option<String>,
+}
+
+/// Sends a request; `Err` carries the other side's reason for refusing it.
+pub async fn request<S, T>(stream: &mut S, request: &T) -> std::io::Result<Result<(), String>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
+    T: Serialize,
 {
-    write(stream, node).await?;
+    let text = serde_json::to_string(request).expect("requests serialize");
+    write(stream, &text).await?;
     let reply = read(stream).await?;
 
     Ok(match reply.is_empty() {
@@ -24,9 +53,14 @@ where
     })
 }
 
-/// The node a client asked for.
-pub async fn read_request<S: AsyncRead + Unpin>(stream: &mut S) -> std::io::Result<String> {
-    read(stream).await
+pub async fn read_request<S, T>(stream: &mut S) -> std::io::Result<T>
+where
+    S: AsyncRead + Unpin,
+    T: DeserializeOwned,
+{
+    let text = read(stream).await?;
+
+    serde_json::from_str(&text).map_err(std::io::Error::other)
 }
 
 /// Answers a request: `None` once the pipe is open, or why it couldn't be.

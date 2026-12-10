@@ -9,6 +9,7 @@ use iroh::endpoint::{BindError, Connection, presets};
 use iroh::{Endpoint, RelayMode};
 use tracing::{info, warn};
 
+use crate::git::{self, GIT_ALPN};
 use crate::gossip::GOSSIP_ALPN;
 use crate::pairing::PAIR_ALPN;
 use crate::sync::{self, SYNC_ALPN};
@@ -56,6 +57,7 @@ impl Network {
                 PAIR_ALPN.to_vec(),
                 SYNC_ALPN.to_vec(),
                 GOSSIP_ALPN.to_vec(),
+                GIT_ALPN.to_vec(),
             ])
             .bind()
             .await
@@ -103,6 +105,9 @@ pub(crate) async fn serve(shared: Arc<Shared>) {
             };
             if connection.alpn() == SYNC_ALPN {
                 return sync::answer(&shared, peer, send, recv).await;
+            }
+            if connection.alpn() == GIT_ALPN {
+                return git::serve(&shared, peer, send, recv).await;
             }
             tokio::select! {
                 () = connection::serve_remote(tokio::io::join(recv, send), Arc::clone(&shared)) => {}

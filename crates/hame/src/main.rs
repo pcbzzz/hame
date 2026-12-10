@@ -1,6 +1,7 @@
 //! The `hame` command: no arguments opens the TUI, subcommands are the CLI, and
 //! `hame daemon` runs the daemon itself.
 
+mod git_remote;
 mod provider;
 mod tui;
 
@@ -61,6 +62,24 @@ enum DaemonAction {
 }
 
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().collect();
+    let invoked_as = args.first().and_then(|a| {
+        std::path::Path::new(a)
+            .file_stem()?
+            .to_str()
+            .map(String::from)
+    });
+    if invoked_as.as_deref() == Some("git-remote-hame") {
+        return block_on(async {
+            let paths = Paths::from_env().context("resolving hame folders")?;
+            init_logging("warn");
+            let url = args
+                .get(2)
+                .context("git runs this with a remote's name and URL")?;
+            git_remote::run(connect_options(paths, "git")?, url).await
+        });
+    }
+
     let cli = Cli::parse();
     if matches!(
         cli.command,
@@ -68,6 +87,10 @@ fn main() -> ExitCode {
     ) {
         hame_platform::spawn::close_inherited_fds();
     }
+    block_on(run(cli))
+}
+
+fn block_on(work: impl Future<Output = anyhow::Result<ExitCode>>) -> ExitCode {
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(e) => {
@@ -75,7 +98,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(run(cli)) {
+    match runtime.block_on(work) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e:#}");

@@ -179,6 +179,13 @@ impl Paths {
         self.data.join("admin-key")
     }
 
+    /// `git-remote-hame`, a link to the hame binary that git runs for `hame://` remotes
+    /// (docs/architecture/projects.md#how-a-sync-works).
+    pub fn git_helper(&self) -> PathBuf {
+        let name = format!("git-remote-hame{}", std::env::consts::EXE_SUFFIX);
+        self.data.join("bin").join(name)
+    }
+
     /// The daemon's SQLite database: session event logs and derived tables.
     pub fn database(&self) -> PathBuf {
         self.data.join("hame.db")
