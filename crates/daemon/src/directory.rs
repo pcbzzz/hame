@@ -189,6 +189,42 @@ impl Directory {
         all
     }
 
+    /// The key of another node, given as its key or its name.
+    pub(crate) async fn node(&self, node: &str) -> Result<DeviceKey, String> {
+        if let Ok(key) = node.parse::<DeviceKey>() {
+            return match self.devices.contains(key).await && key != self.key.public() {
+                true => Ok(key),
+                false => Err(format!("{node} isn't another of your devices")),
+            };
+        }
+        let mut found = Vec::new();
+        for snapshot in self.all().await {
+            let named = serde_json::from_slice::<NodeInfo>(&snapshot.body)
+                .is_ok_and(|info| info.name == node);
+            if named && snapshot.node != self.key.public() {
+                found.push(snapshot.node);
+            }
+        }
+
+        match found.as_slice() {
+            [key] => Ok(*key),
+            [] => Err(format!("none of your other nodes is called {node}")),
+            _ => Err(format!(
+                "more than one of your nodes is called {node}; use its key"
+            )),
+        }
+    }
+
+    /// A node's name, from its newest snapshot.
+    pub(crate) async fn name(&self, key: DeviceKey) -> Option<String> {
+        let held = self.held.lock().await;
+        let snapshot = held.get(&key)?;
+
+        serde_json::from_slice::<NodeInfo>(&snapshot.body)
+            .ok()
+            .map(|info| info.name)
+    }
+
     /// This node, fresh, then every listed node's newest snapshot.
     pub(crate) async fn list(&self) -> Result<Listing, ErrorBody> {
         let now = now_ms();

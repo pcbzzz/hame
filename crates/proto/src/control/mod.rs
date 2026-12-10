@@ -8,6 +8,7 @@ pub mod directory;
 pub mod files;
 pub mod provider;
 pub mod session;
+pub mod sync;
 
 use serde::{Deserialize, Serialize};
 

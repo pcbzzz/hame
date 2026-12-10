@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
+use hame_identity::DeviceKey;
 use hame_identity::{Link, from_text};
 use hame_platform::socket::PeerCheck;
 use hame_proto::control::blob::{Blob, BlobGet, BlobPut};
@@ -27,6 +28,7 @@ use hame_proto::control::session::{
     SessionSetModel, SessionSubscribe, SessionTasks, SessionUnarchive, Sessions, ShellRun,
     ShellRunning, SubscriptionItem, Tasks,
 };
+use hame_proto::control::sync::{ProjectReceive, ProjectSend};
 use hame_proto::control::{Control, DaemonRestart, DaemonShutdown, DaemonStatus, Status};
 use hame_proto::conversation::Attachment;
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
@@ -53,19 +55,21 @@ pub(crate) async fn serve(stream: Stream, shared: Arc<Shared>) {
     Arc::new(ControlHandler {
         shared,
         local: true,
+        peer: None,
     })
     .serve(stream)
     .await;
 }
 
 /// Serves one of the user's other devices, already checked against the device list.
-pub(crate) async fn serve_remote<T>(stream: T, shared: Arc<Shared>)
+pub(crate) async fn serve_remote<T>(stream: T, shared: Arc<Shared>, peer: DeviceKey)
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static,
 {
     Arc::new(ControlHandler {
         shared,
         local: false,
+        peer: Some(peer),
     })
     .serve(stream)
     .await;
@@ -77,6 +81,8 @@ struct ControlHandler {
     /// Whether the client connected through the local socket. Secrets may only be
     /// handled for local clients.
     local: bool,
+    /// The device on the other end of a remote connection.
+    peer: Option<DeviceKey>,
 }
 
 impl Handler for ControlHandler {
@@ -146,6 +152,25 @@ impl Handler for ControlHandler {
                 call.run_stream(async |_: PairInvite, mut items| {
                     self.local_only()?;
                     shared.pairing.invite(&mut items).await
+                })
+                .await;
+            }
+            ProjectSend::NAME => {
+                call.run(async |p: ProjectSend| {
+                    self.local_only()?;
+                    shared.project_sync.send(&p.project, &p.to).await
+                })
+                .await;
+            }
+            ProjectReceive::NAME => {
+                call.run(async |p: ProjectReceive| {
+                    let Some(from) = self.peer else {
+                        return Err(ErrorBody::new(
+                            ErrorCode::Forbidden,
+                            "only another of your nodes offers a sync",
+                        ));
+                    };
+                    shared.project_sync.receive(from, p).await
                 })
                 .await;
             }

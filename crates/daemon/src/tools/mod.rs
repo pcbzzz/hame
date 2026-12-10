@@ -11,6 +11,7 @@ mod powershell;
 mod question;
 mod read;
 mod search;
+mod sync;
 mod task_stop;
 mod tasks;
 mod write;
@@ -230,6 +231,7 @@ impl Tools {
         blobs: Blobs,
         commands: Arc<CommandService>,
         store: &Arc<Store>,
+        projects: Arc<crate::project_sync::ProjectSync>,
     ) -> Self {
         let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
         let shells = &commands.shells;
@@ -256,9 +258,10 @@ impl Tools {
                 files: Arc::clone(&files),
             }),
             Arc::new(edit::Edit { files }),
+            Arc::new(sync::Sync { projects }),
             Arc::new(glob::Glob),
             Arc::new(grep::Grep),
-        ] as [Arc<dyn Tool>; 5]);
+        ] as [Arc<dyn Tool>; 6]);
         tools.extend(tasks::tools(store));
         tools.push(Arc::new(AskUserQuestion));
         let deferred: Vec<search::Entry> = tools

@@ -19,7 +19,8 @@ const MIGRATIONS: &[M<'static>] = &[
     // supervisor runs for sessions, until their end is handled; and the device list's
     // signed operations, in the order they were accepted, which puts parents first; and the
     // last addresses each of your other nodes was reached at; and each node's newest signed
-    // snapshot for the session directory.
+    // snapshot for the session directory; and what a project sync last wrote into each
+    // copy here, so a copy changed since can be told apart.
     M::up(
         r"
     CREATE TABLE sessions (
@@ -127,6 +128,12 @@ const MIGRATIONS: &[M<'static>] = &[
     CREATE TABLE node_snapshots (
         key      BLOB PRIMARY KEY,
         snapshot BLOB NOT NULL
+    ) STRICT;
+
+    CREATE TABLE project_writes (
+        project BLOB PRIMARY KEY,
+        head    TEXT NOT NULL,
+        tree    TEXT NOT NULL
     ) STRICT;
     ",
     ),

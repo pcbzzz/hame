@@ -87,6 +87,9 @@ pub enum ErrorCode {
     NotTrusted,
     /// Something the daemon needed (e.g. a provider's API) couldn't be reached.
     Unavailable,
+    /// Doing it would overwrite changes someone made, e.g. a project sync to a copy that
+    /// changed since the last.
+    Conflict,
     ShuttingDown,
     Internal,
     /// An error code from a newer server that this caller doesn't know.

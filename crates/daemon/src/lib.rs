@@ -15,6 +15,7 @@ mod git;
 mod gossip;
 mod images;
 mod pairing;
+mod project_sync;
 mod providers;
 mod remote;
 mod secrets;
@@ -217,7 +218,8 @@ pub(crate) struct Shared {
     pub files: Arc<files::FileIndex>,
     pub devices: Arc<devices::DeviceService>,
     pub pairing: Arc<pairing::Pairing>,
-    pub directory: directory::Directory,
+    pub directory: Arc<directory::Directory>,
+    pub project_sync: Arc<project_sync::ProjectSync>,
     pub addresses: addresses::Addresses,
     /// Where the user's other devices connect.
     pub endpoint: iroh::Endpoint,
@@ -404,13 +406,26 @@ impl Shared {
             connector,
         ));
         let config = config::ConfigService::start(&paths, home.clone(), store.clone());
-        let directory = directory::Directory::load(
-            store.clone(),
-            device,
-            Arc::clone(&devices),
-            Arc::clone(&config),
-        )
-        .await?;
+        let directory = Arc::new(
+            directory::Directory::load(
+                store.clone(),
+                device,
+                Arc::clone(&devices),
+                Arc::clone(&config),
+            )
+            .await?,
+        );
+        let project_sync = Arc::new(project_sync::ProjectSync {
+            endpoint: endpoint.clone(),
+            store: store.clone(),
+            config: Arc::clone(&config),
+            directory: Arc::clone(&directory),
+            helpers: paths
+                .git_helper()
+                .parent()
+                .expect("in a folder")
+                .to_path_buf(),
+        });
         let frecency = paths.frecency();
         frecency
             .create_private_dir()
@@ -422,6 +437,7 @@ impl Shared {
             blobs.clone(),
             Arc::clone(&commands),
             &store,
+            Arc::clone(&project_sync),
         );
         let context = Arc::new(agent::context::SessionContext {
             config: Arc::clone(&config),
@@ -471,6 +487,7 @@ impl Shared {
             started: Instant::now(),
             devices,
             directory,
+            project_sync,
             mesh: gossip::Mesh::new(endpoint.clone()),
             pairing,
             addresses,

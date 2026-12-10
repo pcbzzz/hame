@@ -51,7 +51,7 @@ async fn start(shared: &Shared, git: &Git) -> Result<tokio::process::Child, Stri
         ));
     }
     let projects = shared.config.list_projects().await.map_err(|e| e.message)?;
-    let path = find(&projects, &git.project)?;
+    let path = &find_project(&projects, &git.project)?.path;
 
     let mut command = Command::new("git");
     command
@@ -69,9 +69,12 @@ async fn start(shared: &Shared, git: &Git) -> Result<tokio::process::Child, Stri
 }
 
 /// The project whose id is `wanted`, or the one whose folder is named it.
-fn find<'p>(projects: &'p [ProjectInfo], wanted: &str) -> Result<&'p str, String> {
+pub(crate) fn find_project<'p>(
+    projects: &'p [ProjectInfo],
+    wanted: &str,
+) -> Result<&'p ProjectInfo, String> {
     if let Some(project) = projects.iter().find(|p| p.id.to_string() == wanted) {
-        return Ok(&project.path);
+        return Ok(project);
     }
     let named: Vec<&ProjectInfo> = projects
         .iter()
@@ -79,7 +82,7 @@ fn find<'p>(projects: &'p [ProjectInfo], wanted: &str) -> Result<&'p str, String
         .collect();
 
     match named.as_slice() {
-        [project] => Ok(&project.path),
+        [project] => Ok(project),
         [] => Err(format!("no project called {wanted} here")),
         _ => Err(format!(
             "more than one project here is called {wanted}; use its id"

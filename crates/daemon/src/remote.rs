@@ -110,7 +110,7 @@ pub(crate) async fn serve(shared: Arc<Shared>) {
                 return git::serve(&shared, peer, send, recv).await;
             }
             tokio::select! {
-                () = connection::serve_remote(tokio::io::join(recv, send), Arc::clone(&shared)) => {}
+                () = connection::serve_remote(tokio::io::join(recv, send), Arc::clone(&shared), peer) => {}
                 () = revoked(&shared, peer) => cut_off(&connection, peer),
             }
         });

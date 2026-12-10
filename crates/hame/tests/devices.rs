@@ -12,7 +12,7 @@ use hame_identity::{
     AdminSigner, Change, Device, DeviceKind, OpId, Operation, SoftwareKey, from_text, to_text,
 };
 use hame_proto::control::DaemonStatus;
-use hame_proto::control::config::ProjectAdd;
+use hame_proto::control::config::{ProjectAdd, ProjectList, WorkspaceAdd};
 use hame_proto::control::device::{
     DeviceRevoke, DeviceStatus, Devices, Invitation, NetworkCreate, NetworkJoin, PairApprove,
     PairInvite,
@@ -20,6 +20,7 @@ use hame_proto::control::device::{
 use hame_proto::control::directory::{Directory, DirectoryList};
 use hame_proto::control::provider::{ProviderAdd, ProviderType, Secret};
 use hame_proto::control::session::SessionCreate;
+use hame_proto::control::sync::{ProjectSend, Synced};
 use hame_proto::rpc::client::Error;
 use hame_proto::rpc::message::ErrorCode;
 
@@ -203,6 +204,171 @@ async fn a_project_is_cloned_from_another_node_through_its_hame_remote() {
     );
     let copied = std::fs::read_to_string(into.join("app/notes.txt")).unwrap();
     assert_eq!(copied, "from the first node\n");
+}
+
+#[tokio::test]
+async fn a_first_sync_copies_the_working_tree_and_keeps_the_project_id_but_not_ignored_files() {
+    let (source, target) = synced_pair().await;
+    std::fs::write(source.dir.join("notes.txt"), "edited, not committed\n").unwrap();
+    std::fs::write(source.dir.join("new.txt"), "untracked\n").unwrap();
+    std::fs::write(source.dir.join("secret.env"), "ignored\n").unwrap();
+
+    let synced = source.send(&target).await.unwrap();
+
+    assert!(synced.first_copy);
+    let copy = std::path::Path::new(&synced.path);
+    assert_eq!(read(copy, "notes.txt"), "edited, not committed\n");
+    assert_eq!(read(copy, "new.txt"), "untracked\n");
+    assert!(
+        !copy.join("secret.env").exists(),
+        "an ignored file was copied"
+    );
+    assert_eq!(
+        git_out(&target.home, copy, &["rev-parse", "HEAD"]),
+        source.head()
+    );
+    assert_eq!(
+        git_out(&target.home, copy, &["status", "--porcelain"]),
+        " M notes.txt\n?? new.txt"
+    );
+    let projects = target.client.call(ProjectList {}).await.unwrap().projects;
+    assert!(
+        projects
+            .iter()
+            .any(|p| p.id == source.id && p.path == synced.path),
+        "{projects:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_second_sync_brings_new_commits_and_removes_files_deleted_on_the_source() {
+    let (source, target) = synced_pair().await;
+    std::fs::write(source.dir.join("gone.txt"), "soon deleted\n").unwrap();
+    let synced = source.send(&target).await.unwrap();
+    std::fs::remove_file(source.dir.join("gone.txt")).unwrap();
+    std::fs::write(source.dir.join("notes.txt"), "second commit\n").unwrap();
+    git(&source.home, &source.dir)
+        .args(["commit", "-qam", "second"])
+        .status()
+        .unwrap();
+
+    let again = source.send(&target).await.unwrap();
+
+    let copy = std::path::Path::new(&synced.path);
+    assert!(!again.first_copy);
+    assert!(
+        !copy.join("gone.txt").exists(),
+        "a file deleted on the source is still there"
+    );
+    assert_eq!(read(copy, "notes.txt"), "second commit\n");
+    assert_eq!(
+        git_out(&target.home, copy, &["rev-parse", "HEAD"]),
+        source.head()
+    );
+    assert_eq!(git_out(&target.home, copy, &["status", "--porcelain"]), "");
+}
+
+#[tokio::test]
+async fn a_sync_refuses_a_copy_changed_since_the_last_and_leaves_it_as_it_was() {
+    let (source, target) = synced_pair().await;
+    let synced = source.send(&target).await.unwrap();
+    let copy = std::path::Path::new(&synced.path);
+    std::fs::write(copy.join("notes.txt"), "edited on the target\n").unwrap();
+    std::fs::write(source.dir.join("notes.txt"), "edited on the source\n").unwrap();
+
+    let refused = source.send(&target).await;
+
+    match refused {
+        Err(Error::Remote(e)) => assert_eq!(e.code, ErrorCode::Conflict, "{}", e.message),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert_eq!(read(copy, "notes.txt"), "edited on the target\n");
+}
+
+/// A node with a committed git project, paired with a node that has a workspace.
+struct Source {
+    home: Home,
+    client: Client,
+    dir: std::path::PathBuf,
+    id: hame_proto::control::config::ProjectId,
+}
+
+struct Target {
+    home: Home,
+    client: Client,
+    key: String,
+}
+
+impl Source {
+    async fn send(&self, target: &Target) -> Result<Synced, Error> {
+        let send = ProjectSend {
+            project: self.id.to_string(),
+            to: target.key.clone(),
+        };
+
+        self.client.call(send).await
+    }
+
+    fn head(&self) -> String {
+        git_out(&self.home, &self.dir, &["rev-parse", "HEAD"])
+    }
+}
+
+async fn synced_pair() -> (Source, Target) {
+    let (first, second) = (Home::new(), Home::new());
+    let admin = SoftwareKey::generate();
+    let (on_first, on_second) = (first.client().await, second.client().await);
+    start_network(&on_first, &admin).await;
+    pair(&on_first, &on_second, &admin).await;
+
+    let dir = first.folder("app");
+    std::fs::write(dir.join("notes.txt"), "committed\n").unwrap();
+    std::fs::write(dir.join(".gitignore"), "*.env\n").unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "."],
+        &["commit", "-qm", "first"],
+    ] {
+        git(&first, &dir).args(args).status().unwrap();
+    }
+    let path = dir.display().to_string();
+    let id = on_first.call(ProjectAdd { path }).await.unwrap().id;
+    let workspace = second.folder("workspace").display().to_string();
+    on_second
+        .call(WorkspaceAdd { path: workspace })
+        .await
+        .unwrap();
+    let key = devices(&on_second).await.key;
+
+    let source = Source {
+        home: first,
+        client: on_first,
+        dir,
+        id,
+    };
+    let target = Target {
+        home: second,
+        client: on_second,
+        key,
+    };
+
+    (source, target)
+}
+
+fn read(dir: &std::path::Path, file: &str) -> String {
+    std::fs::read_to_string(dir.join(file)).unwrap()
+}
+
+/// git's trimmed output, failing the test if git does.
+fn git_out(home: &Home, dir: &std::path::Path, args: &[&str]) -> String {
+    let out = git(home, dir).args(args).output().unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    String::from_utf8_lossy(&out.stdout).trim_end().to_string()
 }
 
 /// git run in `dir` as `home`'s user would, with hame's `git-remote-hame` on `PATH`.

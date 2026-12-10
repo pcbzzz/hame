@@ -41,6 +41,42 @@ impl Projects<'_> {
             .map_err(Into::into)
     }
 
+    /// Adds a copy of a project from another node, under that project's id.
+    pub fn add_copy(&self, path: &str, id: Uuid) -> Result<ProjectInfo, StoreError> {
+        self.0
+            .conn
+            .query_row(
+                "INSERT INTO projects (path, id, added_at) VALUES (?1, ?2, ?3)
+                 RETURNING path, id, added_at",
+                params![path, id, self.0.now],
+                ProjectInfo::from_row,
+            )
+            .map_err(Into::into)
+    }
+
+    /// The HEAD commit and working tree a sync last wrote into a project's copy here.
+    pub fn last_write(&self, id: Uuid) -> Result<Option<(String, String)>, StoreError> {
+        self.0
+            .conn
+            .query_row(
+                "SELECT head, tree FROM project_writes WHERE project = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn set_last_write(&self, id: Uuid, head: &str, tree: &str) -> Result<(), StoreError> {
+        self.0.conn.execute(
+            "INSERT INTO project_writes (project, head, tree) VALUES (?1, ?2, ?3)
+             ON CONFLICT (project) DO UPDATE SET head = excluded.head, tree = excluded.tree",
+            params![id, head, tree],
+        )?;
+
+        Ok(())
+    }
+
     /// Removes (stops trusting) a project.
     pub fn remove(&self, path: &str) -> Result<ProjectInfo, StoreError> {
         self.0
