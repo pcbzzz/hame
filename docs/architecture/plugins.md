@@ -35,7 +35,7 @@ daemon (always ours)                            provider (built-in or plugin)
 agent loop: build context from event log  ──►   Request (canonical)
                                                   │ translate, authenticate, send
 tool execution, permissions, retries,      ◄──   stream of canonical Events
-fallback, event log, budgets, compaction             (text, reasoning, tool calls,
+fallback, event log, compaction                     (text, reasoning, tool calls,
                                                    usage, stop reason, raw blocks)
 ```
 

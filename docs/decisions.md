@@ -34,7 +34,7 @@ The same mechanism covers a user's own sessions with a broad default grant.
 Routing header readable by forwarders; payload end-to-end signed and encrypted. v1 only sends directly, but forwarding, gateways and store-and-forward can be added without a protocol change.
 
 ### D11. Messages from other users are untrusted input
-Marked as untrusted to the model, can't trigger tool use without approval, limited by grants, with hop and budget limits on every conversation.
+Marked as untrusted to the model, can't trigger tool use without approval, limited by grants.
 
 ### D12. One SwiftUI multiplatform app for iOS and macOS, using the Rust client through UniFFI
 **Why:** one Apple codebase; no second implementation of networking and security in Swift.
@@ -64,7 +64,7 @@ One machine and a terminal client first, then outward: more providers, remote cl
 Any of your clients can open a terminal on any of your nodes. It's a human at a keyboard, not an agent, so it fits with D14. Planned for phase 2.
 
 ### D20. Session history sent to models is append-only
-Requests are built from the event log and earlier turns are never rewritten; new context (like the per-turn ledger) is appended as new messages.
+Requests are built from the event log and earlier turns are never rewritten; new context (like the per-turn ledger) is appended as new messages. Only a compaction, which the session's history strategy decides (D23), starts a request from somewhere new.
 **Why:** keeps prompt caches warm and keeps providers' opaque reasoning blocks valid; newer Claude models check that earlier history wasn't edited.
 
 ### D21. Our own `llm` crate for model providers
@@ -74,8 +74,9 @@ One canonical conversation model, one trait, one adapter per API. See [models.md
 ### D22. Each model defines its own reasoning levels
 Each model's levels come from its provider's model list; clients show those, and with none chosen the model's own default applies. On a model change, the level maps to the nearest one by position.
 
-### D23. Use provider compaction where it exists
-Our own summarization only for providers without it.
+### D23. Pluggable history strategies decide how history becomes a request
+A session's strategy builds each request from its events and its own derived data, keeps that data up after each turn, may give the agent tools, and does `/compact`. Built in: the provider's own compaction (the default where it exists), our own summary with nothing replayed after it, and later a summary tree with a `zoom` tool. The ledger and the rest of the context state are rebuilt in full after any compaction. See [models.md](architecture/models.md#compaction).
+**Why:** a summary adds a compaction point while a summary tree replaces history replay altogether, so the pluggable part has to be the whole of how a request is built; keeping the ledger out of summaries means a manager's threads and subagents survive whatever a summary drops.
 
 ### D24. Providers sync between nodes, chosen per node at pairing
 A new node gets all, selected or no providers. Their secrets are encrypted per node; revoking a node prompts rotating the keys it held. See [providers.md](architecture/providers.md).
@@ -358,3 +359,19 @@ Each node gossips a snapshot of its projects, unarchived sessions, OS and archit
 ### D102. Project sync is git fetch over iroh, done by the target
 `git-remote-hame`, the hame binary under a second name, gives git `hame://node/project` remotes through git's `connect` capability: the local daemon pipes the stream to the node on `hame/git/1`, which runs `git upload-pack` in the project. Uncommitted changes go as a commit of the working tree under `refs/hame/worktree`. The target fetches, refuses if its HEAD or working tree moved since hame last wrote it, then checks out the source's commit and working tree. See [projects.md](architecture/projects.md#how-a-sync-works).
 **Why:** git already moves only the missing objects, and a working-tree commit carries uncommitted and untracked files through the same path without a separate patch format; the target is the side that can tell whether its own copy changed, and fetch-only means no node can rewrite another's refs.
+
+### D103. A message from another session is an inbox item
+It arrives in the recipient's persisted inbox, is delivered at the next steer point or wakes an idle recipient, and is shown to the model in a block naming the sending session, as information rather than your authorization. See [messaging.md](architecture/messaging.md#delivery).
+**Why:** the inbox already delivers input atomically at safe points and keeps it across restarts and interrupts; a second path would repeat the bugs it was built to avoid.
+
+### D104. Messages to another node wait in the sender's outbox
+The sending daemon stores the message and delivers it over the control service, retrying until the recipient's node has stored it; both nodes record the thread. See [messaging.md](architecture/messaging.md#delivery).
+**Why:** your nodes are often not online together, and only the sender has the message until it lands; delivering over the control service reuses the gated connection every other node-to-node call uses.
+
+### D105. Agents send without blocking: SendMessage, StartSubagent and a wait tool
+Addresses between your own nodes are a session or a manager (`node/project`); the reply to a message arrives later as a message. See [messaging.md](architecture/messaging.md#sending).
+**Why:** a lead that carries on while its subagents work finishes sooner, and a wait tool covers the times it should wait without polling; published and requirement-based addresses only matter once other users and capabilities exist.
+
+### D106. No loop limits between sessions
+hame doesn't count hops or cap replies; keeping agents from talking in circles is the operator's responsibility. See [messaging.md](architecture/messaging.md#no-loop-limits).
+**Why:** a limit either stops legitimate long work or is set so high it catches nothing; the operator decides what their sessions may start and how they're prompted.

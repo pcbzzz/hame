@@ -14,7 +14,7 @@ There is no remote `exec`. A session only ever runs tools on the node it lives o
 
 - **Remote exec is remote code execution.** With messaging, the requesting node can only ask. The session on the target node decides what to run, under that node's own policy, permission prompts and audit log. A production box can require approval for everything, and no remote caller can get around it.
 - **Local knowledge stays local.** The agent that lives on x86-box keeps track of x86-box: where it put things, what's installed, what it already downloaded. A remote agent guessing paths on a machine it can't see is exactly how things get re-downloaded, copied to new places, or looked for in the wrong ones.
-- **One mechanism.** Grants, untrusted-input handling and loop budgets apply the same way to your own nodes and to other users.
+- **One mechanism.** Grants and untrusted-input handling apply the same way to your own nodes and to other users.
 
 This isn't a perfect security boundary: a message saying "run X" to an agent with a shell is still influence over execution. But authority now sits with the node doing the work, not with whoever sent the request.
 
@@ -22,7 +22,7 @@ Costs we accept: two agents means more tokens and latency (a subagent can run a 
 
 ## Addresses
 
-**Proposed:** three kinds of address, all resolved by the daemon, never by the agent remembering where things are.
+**Decided (D105):** addresses are resolved by the daemon, never by the agent remembering where things are. Between your own nodes there are two kinds, session and manager; published addresses and nodes named by requirement come with other users ([roadmap.md](../roadmap.md)).
 
 | Address | Example | Resolves to |
 |---|---|---|
@@ -31,6 +31,24 @@ Costs we accept: two agents means more tokens and latency (a subagent can run a 
 | **Published** | `bob/research` | A name a user publishes for other users, mapped to one of their sessions or managers. Grants refer to these. |
 
 A manager address can also name a node by requirement instead of name, e.g. "any x86_64 Linux node" + `proj`. The daemon picks from the capabilities nodes announce over gossip ([networking.md](networking.md)), preferring online and nearby nodes, and the choice is recorded so later messages go to the same manager.
+
+## Sending
+
+**Decided (D105):** sending never blocks the sender. The agent has three tools:
+
+- **`SendMessage {to, body, thread?}`** sends to an address and returns at once with the thread. The reply arrives later as a message ([below](#delivery)).
+- **`StartSubagent {task}`** starts a session nested under the caller ([below](#managers-and-subagents)) with the task as its first message, and returns its thread.
+- **A wait tool** that waits for replies on the caller's open threads. A lead finishes sooner when starting a subagent doesn't block it, but models often still choose to wait, and need a way to that doesn't poll.
+
+## Delivery
+
+**Decided (D103):** a message is an item in the recipient's inbox ([agent-loop.md](agent-loop.md#messages-sent-while-the-agent-is-working)), the same persisted inbox that holds your queued and steering input.
+
+- **A working recipient gets it at its next steer point;** an idle one is woken by it. A human can open the session and see it waiting either way.
+- **To the model** it comes in a block naming the sending session, never mixed with your words, and is treated as information from another session rather than your authorization ([below](#untrusted-input)).
+- **Atomic hand-off** as for any inbox item: it leaves the inbox in the transaction that appends it to the conversation.
+
+**Between nodes (Decided, D104):** the sending daemon writes the message to an **outbox** in its store and delivers it to the recipient's node over the control service, as `project.receive` reaches a node today ([projects.md](projects.md#how-a-sync-works)). A node that's offline gets it when it's back ([networking.md](networking.md#the-session-directory-and-presence)); a message leaves the outbox once the recipient's node has stored it. The thread is recorded on both nodes, so a client of either shows it.
 
 ## Managers and subagents
 
@@ -63,10 +81,11 @@ Every message belongs to a **thread**, and a thread has a state: **open** (waiti
 - Replies go back into the thread, so results arrive as messages to the sender.
 - **Duplicate check:** if the sender already has an open thread with that recipient, `send_message` returns it instead of silently starting another: "you already have open thread #12 with `x86-box/proj`, started 4 min ago: 'run the test suite'". The agent then continues that thread or explicitly starts a new one.
 - Threads are events in both sessions' event logs, so clients see them like any other activity.
+- **A subagent's final report answers its thread.** When the session that started it closes the thread, the subagent is archived.
 
 ## The ledger
 
-**Proposed:** don't rely on the agent remembering. Each turn, the daemon puts a short **ledger** in the session's context:
+**Decided:** don't rely on the agent remembering. Each turn, the daemon puts a short **ledger** in the session's context:
 
 - open threads (with whom, about what, how long ago)
 - managers and subagents this session talks to, with what each is doing
@@ -74,7 +93,7 @@ Every message belongs to a **thread**, and a thread has a state: **open** (waiti
 
 The answer to "is someone already doing this?" or "where is that project on x86-box?" is in front of the agent every time.
 
-The ledger is a section of the session's context state: it starts in the first context message and changes are appended as small updates, never written into the system prompt or earlier turns ([context.md](context.md)).
+The ledger is a section of the session's context state: it starts in the first context message and changes are appended as small updates, never written into the system prompt or earlier turns ([context.md](context.md)). It's rebuilt in full after a compaction, so it never depends on what a summary kept ([models.md](models.md#compaction)).
 
 ## Message contents
 
@@ -86,20 +105,19 @@ to:      <address>
 thread:  thread id, reply-to, state change (e.g. answered / closed)
 body:    text | structured data (goal, project, expected output) | file references
 sync:    a project to sync to the recipient's node before the message is delivered (projects.md)
-budget:  hop count, remaining token/cost budget for this conversation
 ```
 
 Files are sent by reference: a content hash the receiver fetches with iroh-blobs. Verified, resumable and deduplicated; size limits come from the grant. Syncing whole projects between nodes is covered in [projects.md](projects.md).
 
-## Inbox policy (Proposed)
+## Inbox policy
 
-Each session decides what happens when a message arrives:
+Messages from your own sessions are delivered as [above](#delivery); managers and subagents depend on it. **Proposed** for messages from other users: each session decides what happens when one arrives:
 
 - **Ignore**
 - **Queue for a human** to read and decide
 - **Wake the agent,** which then sees the message as input
 
-Defaults differ by source: messages from your own sessions wake the agent (managers and subagents depend on this); messages from other users queue for a human unless the user has explicitly trusted that contact.
+The default for other users: queue for a human unless the user has explicitly trusted that contact.
 
 ## Untrusted input
 
@@ -111,13 +129,9 @@ A message from another user's agent is **untrusted input to your agent**. That i
 
 Messages between your own sessions are trusted as coming from you, but **never as your authorization**: the receiving session and auto mode's reviewer see that a request came from another session on another node, and treat it like text from a tool result, not like your own messages. The receiving node's own mode and policy decide what runs; a compromised node can ask, not command ([identity.md](identity.md#what-your-devices-may-do-on-each-node)).
 
-## Loop protection
+## No loop limits
 
-Two agents replying to each other forever is the first bug this system will hit, even between your own sessions.
-
-- Every conversation carries a **hop count** and a **token/cost budget**, decremented by each reply.
-- When either runs out, the conversation stops and a human is notified.
-- Per-session and per-contact rate limits as a backstop.
+**Decided (D106):** hame doesn't count hops or cap the replies between sessions. Keeping agents from talking in circles is the operator's job, through their prompts and what they let sessions start; a conversation runs until a session stops replying or someone stops it.
 
 ## Outbound messages to other users (Open)
 

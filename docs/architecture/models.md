@@ -148,7 +148,7 @@ Things every provider needs, written once:
 
 - **Retries** with backoff, honoring the provider's retry-after hints; distinguish retryable errors (rate limit, overload, network) from permanent ones (bad request).
 - **Fallback:** the ordered list of models a session moves through on rate or quota limits, and back on reset ([providers.md](providers.md#fallback)).
-- **Usage and cost accounting** from each response's usage numbers, feeding the loop budgets in [messaging.md](messaging.md).
+- **Usage and cost accounting** from each response's usage numbers.
 - **Rate limiting** per provider key.
 - **Record and replay** of raw provider traffic for tests, so adapter tests don't call real APIs.
 
@@ -158,7 +158,7 @@ The session event log ([event-log.md](event-log.md)) and provider requirements l
 
 - The log stores what was actually sent and received, canonical blocks plus raw provider payloads. The next request is built from the log, so it's byte-identical to the last one plus new turns. That keeps the cache warm and keeps reasoning blocks valid.
 - **Never rewrite earlier turns** to inject context. Context that changes (environment, permission mode, later the ledger) is appended as small updates, not edited into the system prompt ([context.md](context.md)).
-- **Compaction** (summarizing old history when the context gets long) is itself a new event. Use provider-native compaction where available, our own summarization otherwise.
+- **Compaction** (shortening old history when the context gets long) is chosen per session from pluggable strategies ([below](#compaction)); what a strategy produces is stored as new events or as data derived from the log, never by editing it.
 - **Switching models mid-session** is allowed. Reasoning blocks from the old model are kept in the log; the adapter decides what to send.
 
 ## Reasoning levels
@@ -171,11 +171,26 @@ The session event log ([event-log.md](event-log.md)) and provider requirements l
 
 ## Compaction
 
-**Decided:** use the provider's own compaction when it has one. Fall back to our own summarization only for providers that don't.
+**Decided (D23):** a session's **history strategy** decides how its event log becomes the next request, and so how it's compacted. Strategies are pluggable: a trait in the daemon, chosen per session with a default from config, and later open to Luau plugins ([plugins.md](plugins.md)) through the same interface.
 
-- Provider compaction returns blocks that must be kept and sent back on later requests. They're stored in the event log like any other raw provider block, so this fits the append-only rule.
-- Our own summarization, where used, is a new event that marks where the summary replaces older history when building the next request.
-- A second method, a tree of summaries sent in place of history, is to be designed with compaction ([open-questions.md](../open-questions.md#model-providers)).
+A strategy provides:
+
+- **Build:** the messages for the next request, from the session's events and any data the strategy keeps.
+- **Maintain:** its upkeep after each turn: deciding when to compact, writing a summary, merging tree nodes. Results are stored as events or as data derived from the log, never by editing it.
+- **Tools** it gives the agent, if any.
+- **Compact now:** what `/compact` does.
+
+Three built in:
+
+- **Provider (default where the provider has it):** the provider's own compaction; for Anthropic, the `compact_20260112` edit, with our own instructions for what the summary keeps. It returns a compaction block that must be sent back on later requests, stored in the log like any other raw provider block. It triggers at the provider's default threshold (150K tokens for Anthropic), configurable per session.
+- **Summary (any provider, and the fallback):** our own model call writes one summary of the conversation, stored as an event marking what it replaces. The next request starts from that summary and the new turn, and replays nothing else. Keeping the last turns verbatim beside the summary, or swapping in a summary written in the background, is ruled out: the turns kept would carry reasoning produced with the full history, which newer Claude models refuse once that history has changed.
+- **Tree:** the summary tree ([open-questions.md](../open-questions.md#model-providers)): the raw log stays, a tree of short summaries is built over it in batches, requests carry a view that's detailed near now and coarse in the past, and a `zoom` tool opens a line back down to raw messages. Built after the other two; its cache savings are to be measured on real sessions.
+
+For every strategy:
+
+- **The context state is rebuilt in full** after a compaction ([context.md](context.md)), including the ledger, so open threads, subagents and project locations never depend on what a summary kept.
+- **Never in the middle of a tool round.** Steers wait until it's done ([agent-loop.md](agent-loop.md)).
+- **Earlier reasoning is dropped, not replayed** after the history it was produced with has changed.
 
 ## Model catalog
 

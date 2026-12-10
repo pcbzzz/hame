@@ -40,8 +40,8 @@ The reason for hame: sessions on your Mac and your Windows machine reaching each
 - iroh endpoint on the daemon; control protocol over iroh
 - The TUI connects to a daemon on another machine
 - Gossip: device list, revocation, presence, session directory, node capabilities
-- Messaging between your own sessions; managers, subagents, threads and the ledger
-- Compaction, which long-lived managers need
+- Compaction through pluggable history strategies, which long-lived managers need
+- Messaging between your own sessions: subagents, threads and the ledger on one node, then between nodes through the outbox, then managers
 - Project registry and sync
 - Provider sync to nodes allowed at pairing, OAuth refresh leases
 - **Remote terminal** into any of your nodes from any client
@@ -68,7 +68,6 @@ A phone reaching your machines is most of why the network matters, and it needs 
 
 - Grants, published addresses, entry points
 - Untrusted-input handling, inbox policies, outbound approval
-- Loop budgets across users
 
 ## Phase 6: service node and forwarding
 

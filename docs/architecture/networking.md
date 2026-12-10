@@ -100,10 +100,8 @@ Interactive control streams through a forwarder (e.g. the phone driving a node o
 
 ## Delivery and store-and-forward
 
-**Proposed:**
-
-- **v1: the sending node queues.** It retries with backoff and uses gossip presence to learn when the recipient comes back online.
-- **Later: store-and-forward.** If the recipient has been unreachable for a while, leave the message with any of the recipient's online nodes that accepts storage (or a service node). Nodes can opt out of holding messages (e.g. a Raspberry Pi with a small SD card).
+- **First: the sending node queues (Decided, D104).** Its outbox keeps the message until the recipient's node has stored it, retrying with backoff and using gossip presence to learn when that node is back ([messaging.md](messaging.md#delivery)).
+- **Later, proposed: store-and-forward.** If the recipient has been unreachable for a while, leave the message with any of the recipient's online nodes that accepts storage (or a service node). Nodes can opt out of holding messages (e.g. a Raspberry Pi with a small SD card).
 
 The mailbox only matters when sender and recipient are never online at the same time (e.g. two laptops that are rarely both awake). Sender-side queueing covers everything else.
 
