@@ -8,6 +8,7 @@ use iroh::endpoint::{BindError, presets};
 use iroh::{Endpoint, RelayMode};
 use tracing::{info, warn};
 
+use crate::pairing::PAIR_ALPN;
 use crate::{Shared, connection};
 
 /// The control service's ALPN; each service has its own (docs/architecture/protocol.md).
@@ -40,16 +41,16 @@ impl Network {
 
         builder
             .secret_key(key)
-            .alpns(vec![CONTROL_ALPN.to_vec()])
+            .alpns(vec![CONTROL_ALPN.to_vec(), PAIR_ALPN.to_vec()])
             .bind()
             .await
     }
 }
 
-/// Accepts connections until the endpoint closes. A device not in the device list is
-/// refused before any call.
-pub(crate) async fn serve(endpoint: Endpoint, shared: Arc<Shared>) {
-    while let Some(incoming) = endpoint.accept().await {
+/// Accepts connections until the endpoint closes. Any device may ask to pair; one not in
+/// the device list is refused the control service before any call.
+pub(crate) async fn serve(shared: Arc<Shared>) {
+    while let Some(incoming) = shared.endpoint.accept().await {
         let shared = Arc::clone(&shared);
         tokio::spawn(async move {
             let connection = match incoming.await {
@@ -57,6 +58,12 @@ pub(crate) async fn serve(endpoint: Endpoint, shared: Arc<Shared>) {
                 Err(e) => return warn!("an iroh connection failed: {e}"),
             };
             let peer = connection.remote_id();
+            if connection.alpn() == PAIR_ALPN {
+                if let Ok((send, recv)) = connection.accept_bi().await {
+                    shared.pairing.answer(peer, send, recv).await;
+                }
+                return;
+            }
             if !shared.devices.contains(peer).await {
                 info!(%peer, "refused a device not in the device list");
                 return connection.close(1u32.into(), b"not one of this user's devices");

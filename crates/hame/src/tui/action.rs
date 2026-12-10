@@ -9,11 +9,15 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use base64::Engine;
 use hame_client::Client;
-use hame_identity::{AdminSigner, Change, Device, DeviceKind, Operation, SoftwareKey};
+use hame_identity::{
+    AdminSigner, Change, Device, DeviceKind, OpId, Operation, SoftwareKey, from_text, to_text,
+};
 use hame_proto::control::DaemonStatus;
 use hame_proto::control::blob::BlobPut;
 use hame_proto::control::config::{PermissionMode, ProjectAdd};
-use hame_proto::control::device::{DeviceStatus, NetworkCreate};
+use hame_proto::control::device::{
+    DeviceStatus, Invitation, NetworkCreate, NetworkJoin, PairApprove, PairInvite,
+};
 use hame_proto::control::files::FilesPicked;
 use hame_proto::control::provider::{
     ProviderAdd, ProviderModels, ProviderRemove, ProviderType, Secret,
@@ -145,6 +149,25 @@ pub enum Action {
         name: String,
         passphrase: Secret,
         again: Secret,
+    },
+    /// Asks for the link, this machine's name and, to make it an admin, a passphrase.
+    JoinForm {
+        name: String,
+    },
+    JoinNetwork {
+        link: String,
+        name: String,
+        passphrase: Secret,
+        again: Secret,
+    },
+    /// Makes a pairing link and waits for a device to use it.
+    Invite,
+    /// Signs the add of a device that used the link.
+    ApproveDevice {
+        id: String,
+        device: Device,
+        parents: BTreeSet<OpId>,
+        passphrase: Secret,
     },
     /// Opens the picker of providers to remove.
     Logout,
@@ -437,12 +460,137 @@ impl App {
                     .sign(&admin)
                     .map_err(anyhow::Error::msg)?;
                     let create = NetworkCreate {
-                        genesis: base64::engine::general_purpose::STANDARD
-                            .encode(genesis.to_bytes()),
+                        genesis: to_text(&genesis),
                     };
                     let devices = client.call(create).await?;
 
                     Ok(Some(Msg::Devices(devices)))
+                })
+            }
+            Action::JoinForm { name } => {
+                let form = Form::new("Join a network", |values| {
+                    let mut values = values.into_iter();
+                    Action::JoinNetwork {
+                        link: values.next().unwrap_or_default(),
+                        name: values.next().unwrap_or_default(),
+                        passphrase: Secret::new(values.next().unwrap_or_default()),
+                        again: Secret::new(values.next().unwrap_or_default()),
+                    }
+                })
+                .body(
+                    "Paste the link /devices showed on a machine in the network. With a \
+                     passphrase, this device gets an admin key too; leave it empty for a \
+                     server.",
+                )
+                .field("Link", "")
+                .field("Name", &name)
+                .secret("Passphrase")
+                .secret("Again");
+                self.views.push(Box::new(form));
+            }
+            Action::JoinNetwork {
+                link,
+                name,
+                passphrase,
+                again,
+            } => {
+                let (path, tx) = (self.admin_key.clone(), self.tx.clone());
+                self.spawn(move |client| async move {
+                    anyhow::ensure!(passphrase == again, "The passphrases don't match");
+                    let admin = match passphrase.expose().is_empty() {
+                        true => None,
+                        false => {
+                            let key =
+                                tokio::task::spawn_blocking(move || admin_key(&path, &passphrase))
+                                    .await??;
+                            Some(to_text(&key.key()))
+                        }
+                    };
+
+                    let join = NetworkJoin { link, name, admin };
+                    let mut codes = client.stream(join).await?;
+                    while let Some(code) = codes.next().await {
+                        let code = code?.code;
+                        let _ = tx.send(Msg::Show {
+                            title: "Joining".into(),
+                            lines: vec![
+                                format!("Code {code}"),
+                                String::new(),
+                                "Approve on the other machine if it shows the same code.".into(),
+                            ],
+                        });
+                    }
+                    let devices = client.call(DeviceStatus {}).await?;
+
+                    Ok(Some(Msg::Devices(devices)))
+                })
+            }
+            Action::Invite => {
+                let tx = self.tx.clone();
+                self.spawn(move |client| async move {
+                    let mut invitation = client.stream(PairInvite {}).await?;
+                    while let Some(step) = invitation.next().await {
+                        let msg = match step? {
+                            Invitation::Link { link } => Msg::Show {
+                                title: "Add a device".into(),
+                                lines: vec![
+                                    "On the other machine, open /devices, choose Join and paste:"
+                                        .into(),
+                                    String::new(),
+                                    link,
+                                    String::new(),
+                                    "It works once, for ten minutes. /raw lets you select it."
+                                        .into(),
+                                ],
+                            },
+                            Invitation::Request {
+                                id,
+                                code,
+                                device,
+                                parents,
+                            } => Msg::PairRequest {
+                                id,
+                                code,
+                                device: from_text(&device, "device")?,
+                                parents: from_text(&parents, "operation ids")?,
+                            },
+                        };
+                        let _ = tx.send(msg);
+                    }
+                    let devices = client.call(DeviceStatus {}).await?;
+
+                    Ok(Some(Msg::Devices(devices)))
+                })
+            }
+            Action::ApproveDevice {
+                id,
+                device,
+                parents,
+                passphrase,
+            } => {
+                let path = self.admin_key.clone();
+                self.spawn(move |client| async move {
+                    anyhow::ensure!(path.exists(), "This device isn't an admin");
+                    let admin = tokio::task::spawn_blocking(move || {
+                        SoftwareKey::open(&path, passphrase.expose())
+                    })
+                    .await??;
+
+                    let name = device.name.clone();
+                    let add = Operation {
+                        parents,
+                        change: Change::Add(device),
+                        signer: admin.key(),
+                    }
+                    .sign(&admin)
+                    .map_err(anyhow::Error::msg)?;
+                    let approve = PairApprove {
+                        id,
+                        operation: to_text(&add),
+                    };
+                    client.call(approve).await?;
+
+                    Ok(Some(Msg::Info(format!("Added {name}"))))
                 })
             }
             Action::Status => self.spawn(|client| async move {

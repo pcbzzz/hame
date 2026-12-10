@@ -5,13 +5,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
+use hame_identity::{JoinRequest, Link, from_text};
 use hame_platform::socket::PeerCheck;
 use hame_proto::control::blob::{Blob, BlobGet, BlobPut};
 use hame_proto::control::config::{
     ConfigResolve, ConfigSubscribe, ProjectAdd, ProjectList, ProjectRemove, Projects, Resolution,
     WorkspaceAdd, WorkspaceList, WorkspaceRemove, Workspaces,
 };
-use hame_proto::control::device::{DeviceStatus, NetworkCreate};
+use hame_proto::control::device::{
+    DeviceStatus, NetworkCreate, NetworkJoin, PairApprove, PairInvite,
+};
 use hame_proto::control::files::{FileMatches, FilesPicked, FilesSearch};
 use hame_proto::control::provider::{
     Models, ProviderAdd, ProviderList, ProviderModels, ProviderRemove, Providers,
@@ -129,7 +132,41 @@ impl Handler for ControlHandler {
             NetworkCreate::NAME => {
                 call.run(async |p: NetworkCreate| {
                     self.local_only()?;
-                    shared.devices.create(&p.genesis).await
+                    shared
+                        .devices
+                        .create(decode(&p.genesis, "operation")?)
+                        .await
+                })
+                .await;
+            }
+            PairInvite::NAME => {
+                call.run_stream(async |_: PairInvite, mut items| {
+                    self.local_only()?;
+                    shared.pairing.invite(&mut items).await
+                })
+                .await;
+            }
+            PairApprove::NAME => {
+                call.run(async |p: PairApprove| {
+                    self.local_only()?;
+                    let op = decode(&p.operation, "operation")?;
+                    shared.pairing.approve(&p.id, op).await?;
+                    Ok(Done {})
+                })
+                .await;
+            }
+            NetworkJoin::NAME => {
+                call.run_stream(async |p: NetworkJoin, mut items| {
+                    self.local_only()?;
+                    let link: Link = p.link.parse().map_err(|e: hame_identity::BadLink| {
+                        ErrorBody::new(ErrorCode::InvalidParams, e.to_string())
+                    })?;
+                    let request = JoinRequest {
+                        token: link.token,
+                        name: p.name,
+                        admin: p.admin.map(|a| decode(&a, "admin key")).transpose()?,
+                    };
+                    shared.pairing.join(link, request, &mut items).await
                 })
                 .await;
             }
@@ -493,7 +530,7 @@ impl ControlHandler {
             .session)
     }
 
-    /// Refuses provider changes from remote clients.
+    /// Refuses secrets and device list changes from remote clients.
     fn local_only(&self) -> Result<(), ErrorBody> {
         if self.local {
             return Ok(());
@@ -501,7 +538,7 @@ impl ControlHandler {
 
         Err(ErrorBody::new(
             ErrorCode::Forbidden,
-            "providers can only be managed from this machine",
+            "only a client on this machine can do this",
         ))
     }
 
@@ -662,4 +699,9 @@ impl ControlHandler {
             }
         }
     }
+}
+
+/// An identity value a client sent as text.
+fn decode<T: serde::de::DeserializeOwned>(text: &str, what: &'static str) -> Result<T, ErrorBody> {
+    from_text(text, what).map_err(|e| ErrorBody::new(ErrorCode::InvalidParams, e.to_string()))
 }

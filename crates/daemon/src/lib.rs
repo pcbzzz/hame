@@ -10,6 +10,7 @@ mod device;
 mod devices;
 mod files;
 mod images;
+mod pairing;
 mod providers;
 mod remote;
 mod secrets;
@@ -33,6 +34,7 @@ use tracing::{info, warn};
 
 pub use commands::powershell::{Edition, PowerShellExe};
 pub use commands::shell::LoginShell;
+pub use pairing::PAIR_ALPN;
 pub use remote::{CONTROL_ALPN, Network};
 pub use secrets::SecretStoreKind;
 
@@ -203,6 +205,9 @@ pub(crate) struct Shared {
     pub blobs: Blobs,
     pub files: Arc<files::FileIndex>,
     pub devices: Arc<devices::DeviceService>,
+    pub pairing: Arc<pairing::Pairing>,
+    /// Where the user's other devices connect.
+    pub endpoint: iroh::Endpoint,
 }
 
 /// A started daemon: the only one for its folders, recovered from the last run and
@@ -213,8 +218,6 @@ pub struct Daemon {
     /// socket left by a crashed one safe.
     _lock: SingletonLock,
     listener: Listener,
-    /// Where the user's other devices connect.
-    endpoint: iroh::Endpoint,
     shared: Arc<Shared>,
     shutdown: watch::Receiver<bool>,
 }
@@ -254,7 +257,6 @@ impl Daemon {
             info!(swept, "removed attachment files nothing refers to");
         }
 
-        let network = options.network;
         let (shutdown_tx, shutdown) = watch::channel(false);
         let shared = Arc::new(Shared::new(options, store, blobs, shutdown_tx).await?);
         // Turns the last daemon was in the middle of end as interrupted, and their commands
@@ -262,17 +264,12 @@ impl Daemon {
         let interrupted = shared.agents.recover().await?;
         shared.commands.recover(&interrupted).await?;
 
-        let endpoint = network
-            .bind(shared.devices.key())
-            .await
-            .map_err(RunError::Iroh)?;
         let listener = socket_path.bind()?;
         info!(pid = std::process::id(), socket = %socket_path.as_path().display(), "daemon started");
 
         Ok(Self {
             _lock: lock,
             listener,
-            endpoint,
             shared,
             shutdown,
         })
@@ -281,10 +278,7 @@ impl Daemon {
     /// Serves connections until `stop` completes or a client calls `daemon.shutdown`.
     pub async fn serve(mut self, stop: impl Future<Output = ()>) {
         tokio::pin!(stop);
-        tokio::spawn(remote::serve(
-            self.endpoint.clone(),
-            Arc::clone(&self.shared),
-        ));
+        tokio::spawn(remote::serve(Arc::clone(&self.shared)));
         loop {
             tokio::select! {
                 accepted = self.listener.accept() => match accepted {
@@ -305,7 +299,7 @@ impl Daemon {
         }
 
         info!("daemon stopping");
-        self.endpoint.close().await;
+        self.shared.endpoint.close().await;
     }
 }
 
@@ -324,7 +318,7 @@ impl Shared {
             powershell,
             search_path,
             secret_store,
-            network: _,
+            network,
             program,
         } = options;
         let connector = Connector::new().map_err(RunError::Http)?;
@@ -361,7 +355,12 @@ impl Shared {
         let secrets = secret_store.open(&paths);
         let device = device::device_key(&*secrets).map_err(RunError::DeviceKey)?;
         info!(device = %device.public(), "this machine's device key");
+        let endpoint = network.bind(device.clone()).await.map_err(RunError::Iroh)?;
         let devices = Arc::new(devices::DeviceService::open(store.clone(), device).await?);
+        let pairing = Arc::new(pairing::Pairing::new(
+            endpoint.clone(),
+            Arc::clone(&devices),
+        ));
         let providers = Arc::new(providers::ProviderService::new(
             store.clone(),
             secrets,
@@ -427,6 +426,8 @@ impl Shared {
         Ok(Self {
             started: Instant::now(),
             devices,
+            pairing,
+            endpoint,
             shutdown,
             store,
             providers,

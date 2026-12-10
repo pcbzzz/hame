@@ -58,3 +58,74 @@ pub struct Device {
     pub kind: DeviceKind,
     pub admin: bool,
 }
+
+/// Invites a device: streams the link, then the joining device's request once it connects;
+/// ends once it has joined, or when cancelled or the link expires. Local clients only.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PairInvite {}
+
+impl Method for PairInvite {
+    type Service = Control;
+    const NAME: &'static str = "pair.invite";
+    type Output = crate::rpc::Done;
+}
+
+impl crate::rpc::Streaming for PairInvite {
+    type Item = Invitation;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Invitation {
+    /// `hame:pair/<key>/<token>`, single-use, valid for ten minutes.
+    Link { link: String },
+    /// A device used the link. The client shows `code` for you to compare, then signs the
+    /// add and sends it with `pair.approve`.
+    Request {
+        id: String,
+        code: String,
+        /// The device to add, as `hame-identity` encodes it (postcard, then base64).
+        device: String,
+        /// The operations the add builds on, encoded the same way.
+        parents: String,
+    },
+}
+
+/// Approves a request from `pair.invite` with the signed add (postcard, then base64).
+/// Local clients only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairApprove {
+    pub id: String,
+    pub operation: String,
+}
+
+impl Method for PairApprove {
+    type Service = Control;
+    const NAME: &'static str = "pair.approve";
+    type Output = crate::rpc::Done;
+}
+
+/// Joins the network a link invites to: streams the code to compare, and ends once an admin
+/// approved. Local clients only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkJoin {
+    pub link: String,
+    pub name: String,
+    /// This device's admin key, if it should be an admin (postcard, then base64).
+    pub admin: Option<String>,
+}
+
+impl Method for NetworkJoin {
+    type Service = Control;
+    const NAME: &'static str = "network.join";
+    type Output = crate::rpc::Done;
+}
+
+impl crate::rpc::Streaming for NetworkJoin {
+    type Item = JoinCode;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinCode {
+    pub code: String,
+}

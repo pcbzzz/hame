@@ -13,6 +13,7 @@ mod select;
 mod transcript;
 mod views;
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -46,12 +47,14 @@ use action::Action;
 use burst::Burst;
 use commands::{COMMANDS, Command};
 use frame::Frames;
+use hame_proto::control::provider::Secret;
 use keymap::Keymap;
 use model::{Model, Prompt};
 use render::{Column, Inset, Lines, Renderable, theme};
 use select::Selection;
 use transcript::Transcript;
 use views::composer::Composer;
+use views::form::Form;
 use views::menu::{Item, Menu};
 use views::pager::Pager;
 use views::popup::{Popup, PopupItem};
@@ -108,6 +111,18 @@ enum Msg {
     Archived(SessionId),
     Status(Status),
     Devices(Devices),
+    /// Text to show in a pager, such as a pairing link.
+    Show {
+        title: String,
+        lines: Vec<String>,
+    },
+    /// A device used this machine's pairing link and waits for approval.
+    PairRequest {
+        id: String,
+        code: String,
+        device: hame_identity::Device,
+        parents: BTreeSet<hame_identity::OpId>,
+    },
     /// What a command did, when it worked.
     Info(String),
     /// A pasted image, stored.
@@ -633,21 +648,62 @@ impl App {
                 self.views.push(Box::new(pager));
             }
             Msg::Devices(devices) if devices.user.is_none() => {
-                let item = Item::new(
-                    "Start a network from this machine",
-                    Action::NetworkForm {
-                        key: devices.key,
-                        name: devices.name,
-                    },
-                );
-                let menu = Menu::new(vec![item])
+                let items = vec![
+                    Item::new(
+                        "Start a network from this machine",
+                        Action::NetworkForm {
+                            key: devices.key,
+                            name: devices.name.clone(),
+                        },
+                    ),
+                    Item::new(
+                        "Join a network with a link",
+                        Action::JoinForm { name: devices.name },
+                    ),
+                ];
+                let menu = Menu::new(items)
                     .title("Devices")
                     .body("This machine isn't in a network of your devices yet.");
                 self.views.push(Box::new(menu));
             }
             Msg::Devices(devices) => {
-                let pager = Pager::new("Devices", device_lines(&devices), &self.keymap);
-                self.views.push(Box::new(pager));
+                let menu = Menu::new(vec![Item::new("Add a device", Action::Invite)])
+                    .title("Devices")
+                    .body(&device_text(&devices));
+                self.views.push(Box::new(menu));
+            }
+            Msg::Show { title, lines } => {
+                let lines = lines.into_iter().map(Line::from).collect();
+                self.views
+                    .push(Box::new(Pager::new(title, lines, &self.keymap)));
+            }
+            Msg::PairRequest {
+                id,
+                code,
+                device,
+                parents,
+            } => {
+                let body = format!(
+                    "Code {code}: approve only if the other machine shows the same.\n\
+                     Key {}{}",
+                    device.key.fmt_short(),
+                    if device.admin.is_some() {
+                        ", as an admin"
+                    } else {
+                        ""
+                    },
+                );
+                let form = Form::new(format!("Add {}?", device.name), move |values| {
+                    Action::ApproveDevice {
+                        id: id.clone(),
+                        device: device.clone(),
+                        parents: parents.clone(),
+                        passphrase: Secret::new(values.into_iter().next().unwrap_or_default()),
+                    }
+                })
+                .body(&body)
+                .secret("Passphrase");
+                self.views.push(Box::new(form));
             }
             Msg::Info(info) => self.model.info = Some(info),
             Msg::Image(image) => self.composer.add_image(image),
@@ -868,11 +924,11 @@ fn now_ms() -> i64 {
 }
 
 /// The device list, this machine first.
-fn device_lines(devices: &Devices) -> Vec<Line<'static>> {
-    let mut lines = vec![Line::from(vec![
-        Span::styled(format!("{:<12}", "Network"), theme::BOLD),
-        Span::raw(devices.user.clone().unwrap_or_default()),
-    ])];
+fn device_text(devices: &Devices) -> String {
+    let mut lines = vec![format!(
+        "Network {}",
+        &devices.user.as_deref().unwrap_or_default()[..12]
+    )];
     let mut sorted: Vec<_> = devices.devices.iter().collect();
     sorted.sort_by_key(|device| (device.key != devices.key, device.name.clone()));
     for device in sorted {
@@ -887,13 +943,15 @@ fn device_lines(devices: &Devices) -> Vec<Line<'static>> {
         if device.key == devices.key {
             notes.push("this machine");
         }
-        lines.push(Line::from(vec![
-            Span::styled(format!("{:<12}", device.name), theme::BOLD),
-            Span::raw(format!("{}  {}", notes.join(", "), &device.key[..12])),
-        ]));
+        lines.push(format!(
+            "{}  {}  {}",
+            device.name,
+            notes.join(", "),
+            &device.key[..12]
+        ));
     }
 
-    lines
+    lines.join("\n")
 }
 
 /// The `/` list for what's typed after the slash: prefix matches, then other substrings.

@@ -4,8 +4,12 @@
 mod admin;
 mod fixed;
 mod log;
+mod pair;
+mod text;
 
 pub use admin::{AdminKey, AdminSigner, KeyFileError, SoftwareKey};
 pub use hame_proto::control::device::DeviceKind;
 pub use iroh_base::{PublicKey as DeviceKey, SecretKey as DeviceSecret};
 pub use log::{Change, Device, Log, LogError, OpId, Operation, Signed, UserId};
+pub use pair::{BadLink, JoinReply, JoinRequest, Link, Token};
+pub use text::{TextError, from_text, to_text};
