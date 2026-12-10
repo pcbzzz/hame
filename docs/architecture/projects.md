@@ -90,6 +90,8 @@ project: hame  (id 01J…)
 - **The copy's `origin`** points at the same remote as the source's, so a node that has its own git-host access can also pull directly.
 - **Ongoing sync is ordinary git.** Each copy is a normal working tree; a session on another node commits to a branch, and the source fetches that branch back over iroh. git handles direction and conflicts, as it does between people.
 
+**What comes with a copy besides its files:** the project's id, its personal `.hame/config.local.toml` (yours, no secrets, usually gitignored), and the "always allow" grants made for it, which are keyed by its id. Workspace config and workspace grants stay on their node.
+
 **Ignored files** (`node_modules`, `target/`, `.env`, …) **are never copied by default.** A project can list ignored files it wants copied, `.env`-style secrets included, approved once when you trust the copy. They travel over iroh's encrypted connection and are written readable only by you on the other node.
 
 **Where a copy lands:** in the target node's default workspace, under the project's name (`~/Developer/hame`), unless asked for elsewhere. Syncing to a node that already has the project updates that copy. If the folder exists and is a different project, the sync refuses and says so; it never overwrites.

@@ -6,7 +6,8 @@
 
 | Level | File | Who controls it |
 |---|---|---|
-| Global | `~/.config/hame/config.toml` | You only |
+| Global | `~/.config/hame/config.toml`, synced to your nodes that accept it | You only |
+| Machine | `~/.config/hame/machine.toml`, never synced: this machine's own settings, and overrides of the global file here | You only |
 | Workspace | `<workspace>/.hame/config.toml`, e.g. `~/Projects/.hame/config.toml` | Whoever controls that folder; it may be a repo |
 | Project | `<project>/.hame/config.toml` | The repo: shared with anyone who clones it |
 | Project, personal | `<project>/.hame/config.local.toml` | Meant to be yours, but it sits in the repo folder, so a repo could ship one |
@@ -29,34 +30,37 @@ reasoning = "high"            # optional; else the model's own default
 fallback = ["anthropic/claude-opus-5-5", "deepseek/deepseek-v4"]   # optional; see providers.md
 
 [permissions]
-mode = "ask"                  # global config only may loosen; see below
-allow = ["Bash(cargo test *)"]   # global config only
+mode = "ask"                  # only global or machine config may loosen; see below
+allow = ["Bash(cargo test *)"]   # global or machine config only
 ask   = []
 deny  = ["Read(~/.ssh/**)"]
 
 [instructions]
 text = "Prefer small commits."
 
-[shell]                       # global config only
+[shell]                       # machine.toml only
 git_bash = 'C:\Users\me\scoop\apps\git\current\bin\bash.exe'   # Windows: Git Bash outside the usual places
 
-[files]                       # global config only
+[files]                       # machine.toml only
 stop_watching_after = "10m"   # a duration ("1h 30m") or "never"; see clients.md
 
-[auto]                        # global config only; see tools.md#auto-mode
+[auto]                        # global or machine config only; see tools.md#auto-mode
 model = "anthropic/claude-sonnet-5"   # optional; else the session provider's default reviewer
 environment = ["Pushing to github.com/acme is trusted"]
 allow = ["Running database migrations against the local dev database"]
 deny  = ["Anything touching the production cluster"]
 
-[[workspace]]                 # global config only
+[[workspace]]                 # machine.toml only
 path = "~/Projects"
 default = true                # where projects synced from other nodes land; else the first
+
+[sync]                        # machine.toml only
+config = true                 # take the global config.toml synced from your other nodes
 ```
 
 ### How levels combine
 
-- **Single values** (model, reasoning, fallback list, mode): the most specific level wins, in the order global, workspace, project, personal project file, session.
+- **Single values** (model, reasoning, fallback list, mode): the most specific level wins, in the order global, machine, workspace, project, personal project file, session.
 - **Lists** (allow, ask, deny rules) **add up across levels**: a rule from any level applies, and deny always wins.
 - **Instructions** are joined in level order.
 - **Every value keeps its source**, so a client can show where a setting came from.
@@ -65,10 +69,19 @@ default = true                # where projects synced from other nodes land; els
 
 **Decided:** repo files can never grant permissions. Granting means allow rules or a looser permission mode, and it comes from only two places:
 
-- **your global config**, a file only you control;
-- **approvals you make in a client**: the "always allow" choice on a permission prompt, scoped to this session, this project or this workspace. These grants are stored in the daemon's database, keyed by project or workspace, never written into a file inside a repo.
+- **your global and machine config**, files only you control;
+- **approvals you make in a client**: the "always allow" choice on a permission prompt, scoped to this session, this project or this workspace. These grants are stored in the daemon's database, keyed by project id or workspace, never written into a file inside a repo. Project grants travel with the project to your other nodes ([projects.md](projects.md#project-identity)); workspace grants stay on their node, as workspaces do.
 
-Workspace and project files (personal ones included) can make things stricter (deny and ask rules, a stricter mode) and set everything that isn't a permission: model, reasoning, fallback, instructions. They choose only among providers you added; providers are never defined in config. A `git pull` can tighten a project's permissions but never loosen them. The workspace list and the shell are global-only too: a repo file mustn't choose what runs commands. So is `[files]`, which spends the daemon's memory and watchers rather than shaping a session, and `[auto]`: a repo file mustn't tell the reviewer what's safe.
+Workspace and project files (personal ones included) can make things stricter (deny and ask rules, a stricter mode) and set everything that isn't a permission: model, reasoning, fallback, instructions. They choose only among providers you added; providers are never defined in config. A `git pull` can tighten a project's permissions but never loosen them. The workspace list and the shell are machine-only: a repo file mustn't choose what runs commands, and their paths differ between machines. So is `[files]`, which spends the daemon's memory and watchers rather than shaping a session. `[auto]` is global or machine only: a repo file mustn't tell the reviewer what's safe.
+
+## Syncing between your nodes
+
+**Decided:** the global `config.toml` syncs between your nodes that accept it; `machine.toml` never does.
+
+- **Each node decides for itself, at any time,** with `[sync] config = true` in its `machine.toml`, set by hand or from a client. Pairing offers the first choice. A node that accepts gets your allow rules and permission mode, so a production box you add can stay out.
+- **The newest version wins.** Editing the file on any accepting node sends it to the others. The daemon replaces the file only when it has changed elsewhere, never merging into it.
+- **Turning sync off** leaves the file as it is, now this node's own. **Turning it on** with a file that differs from the synced one asks which to keep.
+- **Machine-only sections** (`[shell]`, `[[workspace]]`, `[files]`, `[sync]`) live in `machine.toml`; anything else there overrides the global file on this node, e.g. a different model on a slow box.
 
 ## Trust
 
@@ -102,4 +115,3 @@ Registering a workspace (editing `[[workspace]]` in your global config) trusts t
 ## Open
 
 - The full list of settings at each level.
-- Whether the global config syncs between your nodes (phase 2), the way providers can.

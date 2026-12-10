@@ -44,7 +44,7 @@ Proposed flow:
 1. The new device generates its own device key.
 2. An existing device that holds the user key (or can reach it, see below) shows a QR code or pairing link, or the new device shows one to be scanned.
 3. The user key signs a new device list that includes the new device.
-   During this step the user also chooses which providers the new node receives: all, selected, or none ([providers.md](providers.md)).
+   During this step the user also chooses which providers the new node receives: all, selected, or none ([providers.md](providers.md)), and whether it takes your synced config, which it can change later ([config.md](config.md#syncing-between-your-nodes)).
 4. The new list gossips to all nodes.
 
 For headless boxes: `hame node add user@host` uses SSH once to install the daemon, then runs the same pairing over the SSH session. After that, SSH isn't needed.

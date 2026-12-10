@@ -305,7 +305,7 @@ Pattern rules on shell strings are a convenience, not a security boundary: shell
 
 **On failure** (both do this): a reviewer error or timeout blocks the call, telling the agent it was a review failure, not a verdict, so it may retry once or ask. Up to 3 attempts within 90 seconds, as Codex.
 
-**Custom rules** in the global config only, never a repo file (D68): `[auto]` `environment` (what's trusted: your source hosts, buckets, domains), `allow` and `deny`, each a list of plain sentences added to the policy.
+**Custom rules** in the global or machine config only, never a repo file (D68): `[auto]` `environment` (what's trusted: your source hosts, buckets, domains), `allow` and `deny`, each a list of plain sentences added to the policy.
 
 Every review is a `permission.reviewed` session event (the call, the outcome, the risk, the reason and the model), shown in clients.
 
