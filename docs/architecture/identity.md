@@ -33,9 +33,13 @@ Proposed contents:
 
 It spreads to all of the user's nodes through the gossip mesh ([networking.md](networking.md)). Nodes keep the newest valid version they've seen.
 
-### Per-device scopes (Proposed)
+### What your devices may do on each node
 
-Not every device needs full power. Example: the phone may chat and approve tool calls but not change node config or add devices. Scopes are part of the signed device list.
+**Decided:** your devices form one trust domain by default: a device with full access that's compromised can drive sessions, answer prompts and open terminals on every node it reaches, so everything it reaches should be treated as compromised. Guarding the user key keeps a compromise from becoming permanent; these contain it:
+
+- **Each node sets what your other devices may do on it.** Full access is the default (your laptops). A home server or production box can allow only messages from other devices: no client control, no remote terminal, no answering its prompts. Then a compromised laptop can only ask that node's manager, and the work runs under the node's own permission mode.
+- **Requests from other sessions are never your authorization** ([messaging.md](messaging.md#untrusted-input)).
+- **Approvals that need you present,** opt-in per node: an approval on that node must be signed with a key the approving device unlocks only with Face ID, Touch ID or Windows Hello, which malware on another device can't produce.
 
 ## Adding a device (pairing)
 
@@ -53,25 +57,25 @@ For headless boxes: `hame node add user@host` uses SSH once to install the daemo
 
 - Sign a new device list with the device moved to the revoked set. It gossips to every node.
 - **Revocation must spread fast.** Nodes should check for newer device lists often, and reject revoked keys on existing connections as well as new ones.
-- A stolen device of your own can reach all your nodes until revoked, by design. Mitigations: revocation, per-device scopes, and a second confirmation (on the device or with Face ID) for dangerous actions from a device.
+- **Revocations are final.** A revoked device can't sign itself back in. Two admin devices that revoke each other are both out; you go on from another admin or start over.
+- A stolen device of your own can reach your nodes until revoked, within what each node lets it do (above).
 
-## Where the user key lives (Open)
+## Where the user key lives
 
-Options:
+**Decided:** on admin devices, each with its own key, used only with you present.
 
-1. On every device the user carries (simple, but more copies to lose).
-2. On one or two "admin" devices; other devices ask them to sign.
-3. Offline only, with a long-lived intermediate key on devices for everyday signing.
+- **Admin devices** hold an admin key each, signed into the device list. The first device you set up is one; any admin can make another device an admin, offered at pairing (yes for your laptops and phone, no for servers). Only admins can change the device list or sign grants, which is rare.
+- **Their own keys, not copies of one,** so revoking an admin ends its key and nothing has to be rotated. Devices an admin added stay until revoked too; clients show who added what.
+- **Signing needs you present:** Touch ID, Windows Hello or your password, asked by the client. A compromised daemon can't quietly add a device, and a headless box is never an admin.
 
-The user key is only needed to change the device list or sign grants, which is rare.
+## Recovery
 
-## Recovery (Open)
+**Decided:** no recovery phrase by default.
 
-If all devices holding the user key are lost, the identity is gone. Candidates, which can be combined:
-
-- A recovery phrase shown once at setup.
-- The user key held on several devices.
-- Social recovery (trusted contacts hold shares). Probably later.
+- **One admin lost, another left:** revoke the lost one from the other.
+- **Every admin lost:** make a new identity and pair your machines again. Nothing else is lost: sessions, projects and config stay on each node, unlike an account whose loss takes everything.
+- **An optional backup** (a key file or words) can be exported from settings for those who want one.
+- Social recovery waits for other users (phase 5), if ever.
 
 ## Grants: cross-user authorization
 

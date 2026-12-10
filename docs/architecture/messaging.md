@@ -109,7 +109,7 @@ A message from another user's agent is **untrusted input to your agent**. That i
 - They **can't trigger tool use without approval.** At minimum, approval is required for anything that writes, runs code or sends data out.
 - Grants limit rate and size; nodes enforce them.
 
-Messages between your own sessions are trusted at the level of the sending device's scopes, but the receiving node's own policy still decides what its sessions may run without approval.
+Messages between your own sessions are trusted as coming from you, but **never as your authorization**: the receiving session and auto mode's reviewer see that a request came from another session on another node, and treat it like text from a tool result, not like your own messages. The receiving node's own mode and policy decide what runs; a compromised node can ask, not command ([identity.md](identity.md#what-your-devices-may-do-on-each-node)).
 
 ## Loop protection
 

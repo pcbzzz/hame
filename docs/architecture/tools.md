@@ -289,7 +289,7 @@ Pattern rules on shell strings are a convenience, not a security boundary: shell
 **The model.** `[auto] model` in the global config, else a default for the session model's provider: Sonnet 5 for Anthropic (what Claude Code uses), `gpt-5.6-luna` at low reasoning effort for OpenAI (what Codex uses with an API key; `codex-auto-review` needs ChatGPT sign-in). Through the `llm` crate, with the session's provider.
 
 **What it sees** (Claude Code's choice):
-- The person's messages, the project's instructions, the session's earlier tool calls (name and input), the folder and project, the custom rules below, and the call to review.
+- The person's messages, the project's instructions, the session's earlier tool calls (name and input), the folder and project, the custom rules below, and the call to review. A message from another session (phase 2) is marked as such and doesn't count as the person's authorization ([messaging.md](messaging.md#untrusted-input)).
 - **Not** tool results or the agent's own text. Tool results are where injected instructions come from, and the agent's text could argue for its own call; Anthropic found that keeping the person's messages anchors the reviewer on what was asked. Codex sends both, marked untrusted; leaving them out is the stronger defense and keeps requests small.
 - Budgets from Codex: messages 5,000 tokens each and 20,000 in all, tool calls 1,000 each and 10,000 in all, at most the last 40 calls; the person's messages are kept over everything else. Cut text is marked, and the reviewer is told to be careful about what it can't see.
 - One request per review, no tools, its fixed prefix cached by the provider.

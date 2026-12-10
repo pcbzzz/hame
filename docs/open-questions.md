@@ -4,9 +4,7 @@ Grouped by area. When one is settled, record it in [decisions.md](decisions.md) 
 
 ## Identity
 
-- **Where does the user key live?** Every device, one or two admin devices, or offline with an everyday intermediate key? See [identity.md](architecture/identity.md).
-- **Recovery:** recovery phrase, multiple devices, social recovery, or a combination?
-- **Per-device scopes:** what's the initial set of scopes? (e.g. chat, approve, admin)
+- **Node policies for your own devices:** the exact set of things a node can allow or refuse (messages, client control, prompts, terminal). See [identity.md](architecture/identity.md#what-your-devices-may-do-on-each-node).
 - **Grant format:** biscuit-auth, or something simpler and custom?
 
 ## Daemon
