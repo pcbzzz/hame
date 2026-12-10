@@ -76,6 +76,7 @@ from:    alice/sess_42 (+ hint: macbook)  (signed by the macbook node key)
 to:      <address>
 thread:  thread id, reply-to, state change (e.g. answered / closed)
 body:    text | structured data (goal, project, expected output) | file references
+sync:    a project to sync to the recipient's node before the message is delivered (projects.md)
 budget:  hop count, remaining token/cost budget for this conversation
 ```
 

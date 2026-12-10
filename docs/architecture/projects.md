@@ -83,12 +83,21 @@ project: hame  (id 01J…)
 
 **Git repos:**
 
-- **Your node is the git remote.** hame ships a git remote helper (`git-remote-hame`), so to git another of your nodes looks like any remote (`hame://macbook/hame`). git does the work (packfiles, deltas, only what's missing); iroh carries the bytes.
+- **Your node is the git remote.** hame ships a git remote helper (`git-remote-hame`), so to git another of your nodes looks like any remote (`hame://macbook/hame`). git does the work (packfiles, deltas, only what's missing); iroh carries the bytes. Each copy has your other nodes that hold the project as remotes named after them, so work committed on `windows` shows up as `windows/main` after a `git fetch windows`.
 - **The target needs no access to the git host:** no SSH key, no token, no route to GitHub. That's how a box on a private network gets a project.
 - **Unpushed commits and local branches come along,** which a clone from GitHub wouldn't give you.
 - **Uncommitted changes** (modified tracked files and new untracked ones) go across as a patch on top, so the copy matches the working tree, not just the last commit.
 - **The copy's `origin`** points at the same remote as the source's, so a node that has its own git-host access can also pull directly.
-- **Ongoing sync is ordinary git.** Each copy is a normal working tree; a session on another node commits to a branch, and the source fetches that branch back over iroh. git handles direction and conflicts, as it does between people.
+
+**The sync rule, the same in both directions:** syncing from A to B makes B's copy match A's: the same branch, commit and uncommitted changes. It refuses if B has changed since hame last wrote it (new commits or edits), and says so; nothing is lost. hame records what it wrote each time, so it can tell your changes from its own.
+
+- **The usual loop just works:** edit on the Mac, sync, test on Windows, edit again, sync again. A fix made on Windows comes back the same way, as long as the Mac hasn't changed meanwhile.
+- **When both sides have changed,** git settles it as between people: commit on one side, fetch, merge.
+- **Folders that aren't repos** follow the same rule, by file hashes.
+
+**When it runs:** only when asked, never continuously, so a test never runs against a half-made edit and two copies don't change at once. The agent calls the `Sync` tool (`{project, to}`), a person can sync from a client, and a message to a session on another node can carry a sync, so the code and the request arrive together ([messaging.md](messaging.md#message-contents)).
+
+**Permissions:** sending your project to your own node doesn't ask, since the rule above can't destroy anything. The receiving node applies its own policy: a production box can require approval for every sync that arrives.
 
 **What comes with a copy besides its files:** the project's id, its personal `.hame/config.local.toml` (yours, no secrets, usually gitignored), and the "always allow" grants made for it, which are keyed by its id. Workspace config and workspace grants stay on their node.
 
@@ -106,9 +115,9 @@ project: hame  (id 01J…)
 
 ### Typical flow for "test this on x86"
 
-1. The session on macbook syncs the project to x86-box (commits, branch, uncommitted changes).
-2. It sends a message to a session in that project on x86-box: "run the test suite and report failures."
-3. That session runs the tests locally and replies in the thread. If it fixes something, it commits to a branch; the macbook session fetches the branch and, having push access, pushes it.
+1. The session on macbook messages a session in that project on x86-box, "run the test suite and report failures", with a sync of the project attached (commits, branch, uncommitted changes).
+2. That session runs the tests locally and replies in the thread.
+3. If it fixed something, it syncs back to macbook, or commits and macbook fetches `x86-box/<branch>`. The macbook session, having push access, pushes.
 
 The destination folder comes from the project registry, not the agent: syncing twice changes nothing and always lands in the same place.
 
