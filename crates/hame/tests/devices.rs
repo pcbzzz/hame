@@ -192,8 +192,9 @@ async fn a_project_is_cloned_from_another_node_through_its_hame_remote() {
 
     let url = format!("hame://{}/{}", devices(&on_first).await.key, added.id);
     let into = second.folder("copies");
+    // Kept as committed: Git for Windows turns line endings to CRLF on checkout by default.
     let cloned = git(&second, &into)
-        .args(["clone", "-q", &url, "app"])
+        .args(["-c", "core.autocrlf=false", "clone", "-q", &url, "app"])
         .output()
         .unwrap();
 
@@ -393,9 +394,6 @@ fn git(home: &Home, dir: &std::path::Path) -> std::process::Command {
         "user.name=test",
         "-c",
         "user.email=test@example.com",
-        // Git for Windows turns line endings to CRLF on checkout by default.
-        "-c",
-        "core.autocrlf=false",
     ]);
 
     git
