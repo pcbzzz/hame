@@ -109,6 +109,16 @@ project: hame  (id 01J…)
 
 **Trust travels with the copy:** a project synced from one of your own nodes arrives trusted ([config.md](config.md)).
 
+### How a sync works
+
+**Decided (D102):**
+
+- **`git-remote-hame` is the hame binary** under a second name (a link next to it), so nothing else installs and Windows gets it the same way. git runs it for `hame://<node>/<project>` remotes, where the node is a name or key and the project a name or id. git commands hame runs find it through `PATH`; your own shell needs hame's folder on `PATH` too.
+- **The helper uses git's `connect` capability:** it asks its daemon's tunnel socket for a git stream to the node, naming the git service and the project (and `GIT_PROTOCOL`, so protocol v2 works). The daemon dials the node on `hame/git/1`, as itself; the node checks the device is listed, finds the project by id or name, and pipes the stream to `git upload-pack` in its folder. Only fetching: nothing pushes into another node's repo.
+- **Uncommitted changes travel as a commit:** the source writes its working tree (tracked changes and new untracked files, ignores respected) into a commit through a temporary index, under `refs/hame/worktree`, without touching your index, stash or files. It comes across with an ordinary fetch.
+- **The target does the sync:** "sync hame to windows" asks the Windows node to fetch from the source. It first compares its own working tree, written the same way, and its HEAD with what hame recorded on its last write; if either moved, it refuses. Otherwise it checks out the source's branch at its commit, puts the source's working tree in place, and records both.
+- **The first copy** clones into the default workspace under the project's name and adds the project with the source's id.
+
 ### Pushing to the git host
 
 **Decided:** the session on the node that has git-host access does the pushing. Work done on other nodes comes back to it by fetching over iroh, and it pushes from there. No keys are copied to other nodes and no SSH agent is forwarded by default.
