@@ -7,23 +7,79 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use common::{Home, next};
-use hame_client::Client;
+use hame_client::{Client, ClientError, ConnectOptions};
 use hame_identity::{
     AdminSigner, Change, Device, DeviceKind, OpId, Operation, SoftwareKey, from_text, to_text,
 };
+use hame_proto::control::DaemonStatus;
 use hame_proto::control::device::{
     DeviceStatus, Devices, Invitation, NetworkCreate, NetworkJoin, PairApprove, PairInvite,
 };
+use hame_proto::control::provider::{ProviderAdd, ProviderType, Secret};
 use hame_proto::rpc::client::Error;
 use hame_proto::rpc::message::ErrorCode;
 
 #[tokio::test]
 async fn a_link_adds_the_device_that_uses_it_and_refuses_a_second_use() {
     let (inviter, joiner, latecomer) = (Home::new(), Home::new(), Home::new());
+    let (inviting, joining) = (inviter.client().await, joiner.client().await);
+    let late = latecomer.client().await;
+
+    let (link, codes) = pair(&inviting, &joining).await;
+    let mut second = late.stream(join_with(&link)).await.unwrap();
+    next(&mut second).await;
+    let refused = ended(second.next()).await;
+
+    assert_eq!(codes.0, codes.1);
+    let (on_inviter, on_joiner) = (devices(&inviting).await, devices(&joining).await);
+    assert_eq!(on_inviter.user, on_joiner.user);
+    assert_eq!(names(&on_inviter), names(&on_joiner));
+    assert_eq!(on_joiner.devices.len(), 2);
+    assert!(
+        matches!(&refused, Some(Err(Error::Remote(e))) if e.code == ErrorCode::Forbidden),
+        "a second use wasn't refused: {refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_paired_node_is_reached_through_the_tunnel_but_not_for_local_only_calls() {
+    let (inviter, joiner, stranger) = (Home::new(), Home::new(), Home::new());
+    let (inviting, joining) = (inviter.client().await, joiner.client().await);
+    pair(&inviting, &joining).await;
+    let inviter_key = devices(&inviting).await.key;
+
+    let through = Client::connect(ConnectOptions::new(joiner.paths(), "test").node(&inviter_key))
+        .await
+        .unwrap();
+    let status = through.call(DaemonStatus {}).await.unwrap();
+    let add = through.call(ProviderAdd {
+        provider_type: ProviderType::Anthropic,
+        name: None,
+        url: None,
+        secret: Some(Secret::new("sk-test")),
+        verify: false,
+    });
+    let add = add.await;
+    stranger.client().await;
+    let outside =
+        Client::connect(ConnectOptions::new(stranger.paths(), "test").node(&inviter_key)).await;
+
+    assert_eq!(status.pid, inviter.status().pid);
+    assert!(
+        matches!(&add, Err(Error::Remote(e)) if e.code == ErrorCode::Forbidden),
+        "a provider was added from another node: {add:?}"
+    );
+    assert!(
+        matches!(outside, Err(ClientError::Tunnel(_))),
+        "a node outside the network got a tunnel: {outside:?}"
+    );
+}
+
+/// Pairs `joiner`'s daemon into a network `inviter`'s daemon starts: the link, and the
+/// codes both sides showed.
+async fn pair(inviting: &Client, joining: &Client) -> (String, (String, String)) {
     let admin = SoftwareKey::generate();
-    let inviting = inviter.client().await;
-    start_network(&inviting, &admin).await;
-    let (joining, late) = (joiner.client().await, latecomer.client().await);
+    start_network(inviting, &admin).await;
 
     let mut invitation = inviting.stream(PairInvite {}).await.unwrap();
     let Invitation::Link { link } = next(&mut invitation).await else {
@@ -57,23 +113,9 @@ async fn a_link_adds_the_device_that_uses_it_and_refuses_a_second_use() {
         .await
         .unwrap();
     let joined = ended(join.next()).await;
-    let mut second = late.stream(join_with(&link)).await.unwrap();
-    next(&mut second).await;
-    let refused = ended(second.next()).await;
-
-    assert_eq!(code, joiner_code);
     assert!(joined.is_none(), "the join failed: {joined:?}");
-    let (on_inviter, on_joiner) = (devices(&inviting).await, devices(&joining).await);
-    assert_eq!(on_inviter.user, on_joiner.user);
-    assert_eq!(names(&on_inviter), names(&on_joiner));
-    assert_eq!(on_joiner.devices.len(), 2);
-    assert!(
-        matches!(
-            &refused,
-            Some(Err(Error::Remote(e))) if e.code == ErrorCode::Forbidden
-        ),
-        "a second use wasn't refused: {refused:?}"
-    );
+
+    (link, (code, joiner_code))
 }
 
 async fn start_network(client: &Client, admin: &SoftwareKey) {

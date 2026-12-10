@@ -111,6 +111,13 @@ enum Msg {
     Archived(SessionId),
     Status(Status),
     Devices(Devices),
+    /// Connected to a node (`None`: this machine): its sessions and projects.
+    Opened {
+        connection: Arc<Connection>,
+        node: Option<String>,
+        sessions: Vec<SessionInfo>,
+        projects: Vec<String>,
+    },
     /// Text to show in a pager, such as a pairing link.
     Show {
         title: String,
@@ -145,7 +152,11 @@ struct PromptMenu {
 }
 
 struct App {
+    /// The node on screen: this machine's daemon, or another node through it.
     connection: Arc<Connection>,
+    /// This machine's daemon, which manages your devices.
+    local: Arc<Connection>,
+    options: ConnectOptions,
     tx: mpsc::UnboundedSender<Msg>,
     frames: Frames,
     /// Forwards the open session's feed into the loop.
@@ -188,7 +199,7 @@ struct App {
 /// Runs the TUI until the user quits.
 pub async fn run(options: ConnectOptions, start: Start) -> anyhow::Result<ExitCode> {
     let admin_key = options.paths.admin_key();
-    let connection = Arc::new(Connection::open(options).await?);
+    let connection = Arc::new(Connection::open(options.clone()).await?);
     let here = std::env::current_dir()
         .context("reading the current folder")?
         .display()
@@ -211,7 +222,9 @@ pub async fn run(options: ConnectOptions, start: Start) -> anyhow::Result<ExitCo
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (frames, mut draws) = Frames::new();
     let mut app = App {
+        local: Arc::clone(&connection),
         connection,
+        options,
         tx,
         frames,
         feed: None,
@@ -667,9 +680,69 @@ impl App {
                 self.views.push(Box::new(menu));
             }
             Msg::Devices(devices) => {
-                let menu = Menu::new(vec![Item::new("Add a device", Action::Invite)])
+                let mut items = vec![Item::new("Add a device", Action::Invite)];
+                if self.model.node.is_some() {
+                    items.push(Item::new("Back to this machine", Action::OpenNode(None)));
+                }
+                for device in &devices.devices {
+                    let other = device.key != devices.key && device.kind == DeviceKind::Node;
+                    if other && self.model.node.as_ref() != Some(&device.name) {
+                        let target = Some((device.key.clone(), device.name.clone()));
+                        items.push(Item::new(
+                            format!("Open {}", device.name),
+                            Action::OpenNode(target),
+                        ));
+                    }
+                }
+                let menu = Menu::new(items)
                     .title("Devices")
                     .body(&device_text(&devices));
+                self.views.push(Box::new(menu));
+            }
+            Msg::Opened {
+                connection,
+                node,
+                mut sessions,
+                projects,
+            } => {
+                self.connection = connection;
+                if let Some((_, task)) = self.config.take() {
+                    task.abort();
+                }
+                if node.is_none()
+                    && let Ok(dir) = std::env::current_dir()
+                {
+                    self.here = dir.display().to_string();
+                }
+                if let Some(project) = node.as_ref().and(projects.first()) {
+                    self.here = project.clone();
+                }
+                self.model.node = node.clone();
+                self.show(Model::draft(self.here.clone()));
+
+                sessions.sort_by_key(|s| std::cmp::Reverse(s.created_at));
+                let mut items: Vec<Item> = projects
+                    .into_iter()
+                    .map(|path| {
+                        Item::new(format!("New session in {path}"), Action::NewDraftIn(path))
+                    })
+                    .collect();
+                items.extend(sessions.into_iter().map(|s| {
+                    let title = s.title.clone().unwrap_or_else(|| "untitled".into());
+                    Item::new(title, Action::Open(Box::new(s.clone()))).detail(s.working_dir)
+                }));
+                let title = match &node {
+                    Some(node) => format!("On {node}"),
+                    None => "On this machine".into(),
+                };
+                let body = match items.is_empty() {
+                    true => {
+                        "No projects here yet: run hame in a folder on that machine to trust \
+                             one."
+                    }
+                    false => "Start a session in a project, or resume one.",
+                };
+                let menu = Menu::new(items).title(title).body(body).filterable();
                 self.views.push(Box::new(menu));
             }
             Msg::Show { title, lines } => {
@@ -753,6 +826,7 @@ impl App {
             self.model.settings = previous.settings;
         }
         self.model.models = previous.models;
+        self.model.node = previous.node;
         self.follow_config();
         let Some(id) = session else {
             return;
@@ -894,14 +968,31 @@ impl App {
         });
     }
 
-    /// Runs `work` with the connected client and reports its message, or its failure.
+    /// Runs `work` with the node on screen's client and reports its message, or its
+    /// failure.
     fn spawn<F, Fut>(&self, work: F)
     where
         F: FnOnce(Arc<hame_client::Client>) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<Option<Msg>>> + Send,
     {
+        self.spawn_on(Arc::clone(&self.connection), work);
+    }
+
+    /// Like [`App::spawn`], on this machine's daemon.
+    fn spawn_local<F, Fut>(&self, work: F)
+    where
+        F: FnOnce(Arc<hame_client::Client>) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Option<Msg>>> + Send,
+    {
+        self.spawn_on(Arc::clone(&self.local), work);
+    }
+
+    fn spawn_on<F, Fut>(&self, connection: Arc<Connection>, work: F)
+    where
+        F: FnOnce(Arc<hame_client::Client>) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Option<Msg>>> + Send,
+    {
         let tx = self.tx.clone();
-        let connection = Arc::clone(&self.connection);
         tokio::spawn(async move {
             let result = match connection.client().await {
                 Ok(client) => work(client).await,

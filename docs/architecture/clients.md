@@ -8,7 +8,7 @@
 
 **Decided:** a client sees every session on every one of your nodes, and talks to each session's host directly.
 
-- **A client on a node goes through its own daemon.** The TUI asks its local daemon to open a stream to the host and pipes the control service through it; the host sees that node's key, which is the device asking, so its policy for your other devices applies to the right one ([identity.md](identity.md#what-your-devices-may-do-on-each-node)). One key per machine: a second iroh endpoint with the same key would fight the daemon's over relays and address lookup.
+- **A client on a node goes through its own daemon (built).** The TUI connects to its daemon's tunnel socket, names the host's key and pipes the control service through it, running the handshake end to end with the host; the host sees that node's key, which is the device asking, so its policy for your other devices applies to the right one ([identity.md](identity.md#what-your-devices-may-do-on-each-node)). One key per machine: a second iroh endpoint with the same key would fight the daemon's over relays and address lookup.
 - **A client with no daemon connects directly** with its own device key, over iroh through the `client` crate: the phone, which has none.
 - **Forwarding is the fallback** when a client can't reach the host, e.g. a node reachable only over Tailscale and a phone not on the tailnet. One of your nodes that can reach it pipes a stream encrypted end to end between the client's key and the host's, so the host still sees the client and applies its policy, and the forwarder reads nothing ([networking.md](networking.md#forwarding)).
 - **The list comes from the session directory** that gossip keeps on every node ([networking.md](networking.md)), so any connected node can supply it.
@@ -118,7 +118,7 @@ A waiting item shows a clickable `[send now]`, the same as Ctrl+Enter, for termi
 | /approve | Run the call auto mode last blocked: sends "I approve the blocked … call" as the person's message, which the reviewer sees when the agent tries again | `input.send` |
 | /trust | Trust this folder as a project | — |
 | /login, /logout | Add or remove a provider: pick a type, paste the key at a hidden prompt | — (`provider.add`/`remove` exist) |
-| /devices | Your devices and "Add a device" (shows a link, then the request with its code to approve with your passphrase); on a machine in no network, start one or join with a link | — (`device.status`, `network.create`, `pair.invite`, `pair.approve`, `network.join`) |
+| /devices | Your devices, "Add a device" (shows a link, then the request with its code to approve with your passphrase) and "Open <node>", which puts that node on screen with its projects to start in and sessions to resume, its name before the folder in the footer; on a machine in no network, start one or join with a link | — (`device.status`, `network.create`, `pair.invite`, `pair.approve`, `network.join`) |
 | /status | Daemon, session, model, mode and context | — |
 | /tasks, /export, /raw, /help, /exit | As named | — |
 | /cd \<dir\> | Move the session's current folder | `session.set_dir` |

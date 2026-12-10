@@ -4,17 +4,18 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use base64::Engine;
-use hame_client::Client;
+use hame_client::{Client, Connection};
 use hame_identity::{
     AdminSigner, Change, Device, DeviceKind, OpId, Operation, SoftwareKey, from_text, to_text,
 };
 use hame_proto::control::DaemonStatus;
 use hame_proto::control::blob::BlobPut;
-use hame_proto::control::config::{PermissionMode, ProjectAdd};
+use hame_proto::control::config::{PermissionMode, ProjectAdd, ProjectList};
 use hame_proto::control::device::{
     DeviceStatus, Invitation, NetworkCreate, NetworkJoin, PairApprove, PairInvite,
 };
@@ -162,6 +163,10 @@ pub enum Action {
     },
     /// Makes a pairing link and waits for a device to use it.
     Invite,
+    /// Puts another of your nodes on screen (`None`: this machine) with its sessions.
+    OpenNode(Option<(String, String)>),
+    /// A draft in one of the node on screen's projects.
+    NewDraftIn(String),
     /// Signs the add of a device that used the link.
     ApproveDevice {
         id: String,
@@ -410,7 +415,7 @@ impl App {
                     Ok(Some(Msg::Info(format!("Trusted {}", project.path))))
                 });
             }
-            Action::Devices => self.spawn(|client| async move {
+            Action::Devices => self.spawn_local(|client| async move {
                 let devices = client.call(DeviceStatus {}).await?;
                 Ok(Some(Msg::Devices(devices)))
             }),
@@ -440,7 +445,7 @@ impl App {
                 again,
             } => {
                 let path = self.admin_key.clone();
-                self.spawn(move |client| async move {
+                self.spawn_local(move |client| async move {
                     anyhow::ensure!(!passphrase.expose().is_empty(), "Choose a passphrase");
                     anyhow::ensure!(passphrase == again, "The passphrases don't match");
                     let admin = tokio::task::spawn_blocking(move || admin_key(&path, &passphrase))
@@ -495,7 +500,7 @@ impl App {
                 again,
             } => {
                 let (path, tx) = (self.admin_key.clone(), self.tx.clone());
-                self.spawn(move |client| async move {
+                self.spawn_local(move |client| async move {
                     anyhow::ensure!(passphrase == again, "The passphrases don't match");
                     let admin = match passphrase.expose().is_empty() {
                         true => None,
@@ -527,7 +532,7 @@ impl App {
             }
             Action::Invite => {
                 let tx = self.tx.clone();
-                self.spawn(move |client| async move {
+                self.spawn_local(move |client| async move {
                     let mut invitation = client.stream(PairInvite {}).await?;
                     while let Some(step) = invitation.next().await {
                         let msg = match step? {
@@ -569,7 +574,7 @@ impl App {
                 passphrase,
             } => {
                 let path = self.admin_key.clone();
-                self.spawn(move |client| async move {
+                self.spawn_local(move |client| async move {
                     anyhow::ensure!(path.exists(), "This device isn't an admin");
                     let admin = tokio::task::spawn_blocking(move || {
                         SoftwareKey::open(&path, passphrase.expose())
@@ -592,6 +597,38 @@ impl App {
 
                     Ok(Some(Msg::Info(format!("Added {name}"))))
                 })
+            }
+            Action::OpenNode(target) => {
+                let (tx, options) = (self.tx.clone(), self.options.clone());
+                let (options, node) = match target {
+                    Some((key, name)) => (options.node(key), Some(name)),
+                    None => (options, None),
+                };
+                tokio::spawn(async move {
+                    let opened = async {
+                        let connection = Arc::new(Connection::open(options).await?);
+                        let client = connection.client().await?;
+                        let list = SessionList {
+                            include_archived: false,
+                        };
+                        let sessions = client.call(list).await?.sessions;
+                        let projects = client.call(ProjectList {}).await?.projects;
+                        anyhow::Ok(Msg::Opened {
+                            connection,
+                            node,
+                            sessions,
+                            projects: projects.into_iter().map(|p| p.path).collect(),
+                        })
+                    };
+                    let msg = opened
+                        .await
+                        .unwrap_or_else(|e| Msg::Failed(format!("{e:#}")));
+                    let _ = tx.send(msg);
+                });
+            }
+            Action::NewDraftIn(dir) => {
+                self.here = dir;
+                self.show(Model::draft(self.here.clone()));
             }
             Action::Status => self.spawn(|client| async move {
                 let status = client.call(DaemonStatus {}).await?;

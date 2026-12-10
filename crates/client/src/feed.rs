@@ -63,13 +63,15 @@ impl Connection {
 }
 
 impl ClientError {
-    /// Whether trying again later can succeed: the daemon is down or restarting.
+    /// Whether trying again later can succeed: the daemon is down or restarting, or the
+    /// node a tunnel leads to can't be reached.
     fn is_transient(&self) -> bool {
         match self {
             ClientError::NotRunning
             | ClientError::Connect(_)
             | ClientError::StartFailed { .. }
-            | ClientError::StartTimedOut { .. } => true,
+            | ClientError::StartTimedOut { .. }
+            | ClientError::Tunnel(_) => true,
             ClientError::Rpc(e) => matches!(
                 e,
                 client::Error::Disconnected

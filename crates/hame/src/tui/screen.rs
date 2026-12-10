@@ -134,7 +134,11 @@ impl Model {
             };
             spans.push(Span::styled(model, theme::DIM));
         }
-        spans.push(Span::styled(format!(" {} ", self.dir()), theme::DIM));
+        let place = match &self.node {
+            Some(node) => format!(" {node}: {} ", self.dir()),
+            None => format!(" {} ", self.dir()),
+        };
+        spans.push(Span::styled(place, theme::DIM));
         if let Some(used) = self.context_used() {
             spans.push(Span::styled(format!(" {used}% context "), theme::DIM));
         }

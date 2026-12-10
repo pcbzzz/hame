@@ -282,6 +282,8 @@ pub struct Model {
     pub session: Option<SessionInfo>,
     /// The folder a draft starts in.
     pub here: String,
+    /// The node it's on, when that's another of your nodes.
+    pub node: Option<String>,
 
     pub entries: BTreeMap<Seq, Entry>,
     /// The entry of each call or command, by id, so its end finds it.

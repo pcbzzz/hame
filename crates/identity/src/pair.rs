@@ -107,6 +107,8 @@ pub struct JoinRequest {
     pub name: String,
     /// Its admin key, if it can be an admin.
     pub admin: Option<AdminKey>,
+    /// Its addresses, so the inviting node can reach it without looking it up.
+    pub addrs: Vec<SocketAddr>,
 }
 
 /// The inviting node's answer.

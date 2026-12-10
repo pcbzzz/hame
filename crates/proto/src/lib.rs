@@ -8,6 +8,7 @@ pub mod control;
 pub mod conversation;
 pub mod rpc;
 pub mod supervisor;
+pub mod tunnel;
 
 /// Version of this build of hame.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

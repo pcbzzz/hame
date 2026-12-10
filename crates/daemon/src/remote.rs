@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use hame_identity::DeviceSecret;
+use iroh::address_lookup::MemoryLookup;
 use iroh::endpoint::{BindError, presets};
 use iroh::{Endpoint, RelayMode};
 use tracing::{info, warn};
@@ -33,13 +34,20 @@ impl Network {
         }
     }
 
-    pub(crate) async fn bind(self, key: DeviceSecret) -> Result<Endpoint, BindError> {
+    /// Binds the endpoint; `known` holds addresses learned from pairing, so your nodes
+    /// reach each other on a network with no lookup.
+    pub(crate) async fn bind(
+        self,
+        key: DeviceSecret,
+        known: MemoryLookup,
+    ) -> Result<Endpoint, BindError> {
         let builder = match self {
             Self::Public => Endpoint::builder(presets::N0),
             Self::Local => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
         };
 
         builder
+            .address_lookup(known)
             .secret_key(key)
             .alpns(vec![CONTROL_ALPN.to_vec(), PAIR_ALPN.to_vec()])
             .bind()

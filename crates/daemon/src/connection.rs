@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
-use hame_identity::{JoinRequest, Link, from_text};
+use hame_identity::{Link, from_text};
 use hame_platform::socket::PeerCheck;
 use hame_proto::control::blob::{Blob, BlobGet, BlobPut};
 use hame_proto::control::config::{
@@ -161,12 +161,8 @@ impl Handler for ControlHandler {
                     let link: Link = p.link.parse().map_err(|e: hame_identity::BadLink| {
                         ErrorBody::new(ErrorCode::InvalidParams, e.to_string())
                     })?;
-                    let request = JoinRequest {
-                        token: link.token,
-                        name: p.name,
-                        admin: p.admin.map(|a| decode(&a, "admin key")).transpose()?,
-                    };
-                    shared.pairing.join(link, request, &mut items).await
+                    let admin = p.admin.map(|a| decode(&a, "admin key")).transpose()?;
+                    shared.pairing.join(link, p.name, admin, &mut items).await
                 })
                 .await;
             }

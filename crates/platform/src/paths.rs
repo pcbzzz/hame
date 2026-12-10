@@ -188,6 +188,11 @@ impl Paths {
         self.state.join("daemon.log")
     }
 
+    /// Where local clients ask the daemon for a pipe to another of your nodes.
+    pub fn tunnel_socket(&self) -> SocketPath {
+        SocketPath::new(self.runtime.join("tunnel.sock"))
+    }
+
     /// The process supervisor's socket and lock, next to the daemon's.
     pub fn supervisor_socket(&self) -> SocketPath {
         SocketPath::new(self.runtime.join("supervisor.sock"))

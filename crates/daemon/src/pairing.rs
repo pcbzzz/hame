@@ -13,8 +13,9 @@ use hame_proto::control::device::{Invitation, JoinCode};
 use hame_proto::rpc::Done;
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
 use hame_proto::rpc::server::Items;
-use iroh::Endpoint;
+use iroh::address_lookup::MemoryLookup;
 use iroh::endpoint::{RecvStream, SendStream};
+use iroh::{Endpoint, EndpointAddr, TransportAddr};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -39,6 +40,8 @@ const MAX_MESSAGE: u32 = 4 << 20;
 pub(crate) struct Pairing {
     endpoint: Endpoint,
     devices: Arc<DeviceService>,
+    /// Addresses learned from pairing, which the endpoint looks keys up in.
+    known: MemoryLookup,
     /// Open links, by their token's hash.
     links: Mutex<HashMap<[u8; 32], Open>>,
     /// Requests shown to a client and waiting for `pair.approve`, by id.
@@ -65,10 +68,15 @@ struct Waiting {
 }
 
 impl Pairing {
-    pub(crate) fn new(endpoint: Endpoint, devices: Arc<DeviceService>) -> Self {
+    pub(crate) fn new(
+        endpoint: Endpoint,
+        devices: Arc<DeviceService>,
+        known: MemoryLookup,
+    ) -> Self {
         Self {
             endpoint,
             devices,
+            known,
             links: Mutex::default(),
             waiting: Mutex::default(),
         }
@@ -194,6 +202,7 @@ impl Pairing {
         let Some(open) = open.filter(|open| open.expires > Instant::now()) else {
             return JoinReply::Refused("this link was already used or has expired".into());
         };
+        self.known.add_endpoint_info(address(peer, &request.addrs));
         let device = Device {
             key: peer,
             name: request.name,
@@ -210,26 +219,29 @@ impl Pairing {
             .unwrap_or_else(|_| JoinReply::Refused("the invitation was closed".into()))
     }
 
-    /// Joins the network `link` invites to, as `name`.
+    /// Joins the network `link` invites to, as `name`, with `admin` if it should be one.
     pub(crate) async fn join(
         &self,
         link: Link,
-        request: JoinRequest,
+        name: String,
+        admin: Option<hame_identity::AdminKey>,
         items: &mut Items<JoinCode>,
     ) -> Result<Done, ErrorBody> {
         let unavailable = |e: String| ErrorBody::new(ErrorCode::Unavailable, e);
         if self.devices.heads().await.is_some() {
             return Err(invalid("this machine already belongs to a network"));
         }
+        let request = JoinRequest {
+            token: link.token,
+            name,
+            admin,
+            addrs: self.endpoint.addr().ip_addrs().copied().collect(),
+        };
+        self.known
+            .add_endpoint_info(address(link.node, &link.addrs));
         let connection = self
             .endpoint
-            .connect(
-                iroh::EndpointAddr::from_parts(
-                    link.node,
-                    link.addrs.iter().copied().map(iroh::TransportAddr::Ip),
-                ),
-                PAIR_ALPN,
-            )
+            .connect(link.node, PAIR_ALPN)
             .await
             .map_err(|e| unavailable(format!("reaching the inviting node: {e}")))?;
         let (mut send, mut recv) = connection
@@ -255,6 +267,10 @@ impl Pairing {
             JoinReply::Refused(reason) => Err(ErrorBody::new(ErrorCode::Forbidden, reason)),
         }
     }
+}
+
+fn address(key: DeviceKey, addrs: &[std::net::SocketAddr]) -> EndpointAddr {
+    EndpointAddr::from_parts(key, addrs.iter().copied().map(TransportAddr::Ip))
 }
 
 /// Reads one length-prefixed postcard message.

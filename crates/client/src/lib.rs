@@ -15,6 +15,7 @@ use hame_platform::socket::ConnectError;
 use hame_proto::control::Control;
 use hame_proto::rpc::client;
 use hame_proto::rpc::handshake::Hello;
+use interprocess::local_socket::tokio::Stream;
 
 pub use auto_start::AutoStart;
 pub use feed::{Connection, FeedItem, SessionFeed};
@@ -36,6 +37,8 @@ pub enum ClientError {
     Connect(std::io::Error),
     #[error("daemon: {0}")]
     Rpc(#[from] client::Error),
+    #[error("{0}")]
+    Tunnel(String),
 }
 
 /// How to connect.
@@ -46,6 +49,9 @@ pub struct ConnectOptions {
     pub client_kind: String,
     /// Start the daemon if it isn't running. `None` fails with [`ClientError::NotRunning`].
     pub auto_start: Option<AutoStart>,
+    /// Another of your nodes (its device key) to reach through this machine's daemon;
+    /// `None` for this machine's.
+    pub node: Option<String>,
 }
 
 impl ConnectOptions {
@@ -54,7 +60,14 @@ impl ConnectOptions {
             paths,
             client_kind: client_kind.into(),
             auto_start: None,
+            node: None,
         }
+    }
+
+    /// Connects to `node` through this machine's daemon instead.
+    pub fn node(mut self, node: impl Into<String>) -> Self {
+        self.node = Some(node.into());
+        self
     }
 
     pub fn auto_start(mut self, auto_start: AutoStart) -> Self {
@@ -68,22 +81,50 @@ impl ConnectOptions {
 pub struct Client(client::Client<Control>);
 
 impl Client {
-    /// Connects to the daemon, starting it first if allowed and needed.
+    /// Connects to the daemon, starting it first if allowed and needed, or through it to
+    /// the node `options` names.
     pub async fn connect(options: ConnectOptions) -> Result<Self, ClientError> {
-        let stream = match options.paths.socket().connect().await {
-            Ok(stream) => stream,
-            Err(ConnectError::Absent) => {
-                let Some(auto_start) = &options.auto_start else {
-                    return Err(ClientError::NotRunning);
-                };
-
-                auto_start.start_and_connect(&options.paths).await?
-            }
-            Err(ConnectError::Io(e)) => return Err(ClientError::Connect(e)),
+        let hello = Hello::new::<Control>(&options.client_kind);
+        let Some(node) = &options.node else {
+            let stream = options.connect_local().await?;
+            return Ok(Self(client::Client::connect(stream, &hello).await?));
         };
-        let hello = Hello::new::<Control>(options.client_kind);
 
-        Ok(Self(client::Client::connect(stream, &hello).await?))
+        let mut tunnel = options.connect_tunnel().await?;
+        hame_proto::tunnel::request(&mut tunnel, node)
+            .await
+            .map_err(ClientError::Connect)?
+            .map_err(ClientError::Tunnel)?;
+
+        Ok(Self(client::Client::connect(tunnel, &hello).await?))
+    }
+}
+
+impl ConnectOptions {
+    /// Connects to the daemon's socket, starting the daemon first if allowed and needed.
+    async fn connect_local(&self) -> Result<Stream, ClientError> {
+        match self.paths.socket().connect().await {
+            Ok(stream) => Ok(stream),
+            Err(ConnectError::Absent) => match &self.auto_start {
+                Some(auto_start) => auto_start.start_and_connect(&self.paths).await,
+                None => Err(ClientError::NotRunning),
+            },
+            Err(ConnectError::Io(e)) => Err(ClientError::Connect(e)),
+        }
+    }
+
+    /// Connects to the daemon's tunnel socket. The daemon binds it before its main socket,
+    /// so once the main one connects, so does this.
+    async fn connect_tunnel(&self) -> Result<Stream, ClientError> {
+        let tunnel = self.paths.tunnel_socket();
+        if let Err(ConnectError::Absent) = tunnel.connect().await.as_ref().map(|_| ()) {
+            self.connect_local().await?;
+        }
+
+        tunnel.connect().await.map_err(|e| match e {
+            ConnectError::Absent => ClientError::NotRunning,
+            ConnectError::Io(e) => ClientError::Connect(e),
+        })
     }
 }
 

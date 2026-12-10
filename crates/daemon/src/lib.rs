@@ -15,6 +15,7 @@ mod providers;
 mod remote;
 mod secrets;
 mod tools;
+mod tunnel;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -218,6 +219,7 @@ pub struct Daemon {
     /// socket left by a crashed one safe.
     _lock: SingletonLock,
     listener: Listener,
+    tunnels: Listener,
     shared: Arc<Shared>,
     shutdown: watch::Receiver<bool>,
 }
@@ -232,7 +234,7 @@ impl Daemon {
             .runtime
             .create_private_dir()
             .map_err(io_err(format!("creating {}", paths.runtime.display())))?;
-        let socket_path = paths.socket();
+        let (socket_path, tunnel_path) = (paths.socket(), paths.tunnel_socket());
         if !socket_path.fits() {
             return Err(RunError::SocketPathTooLong(
                 socket_path.as_path().to_path_buf(),
@@ -264,12 +266,14 @@ impl Daemon {
         let interrupted = shared.agents.recover().await?;
         shared.commands.recover(&interrupted).await?;
 
+        let tunnels = tunnel_path.bind()?;
         let listener = socket_path.bind()?;
         info!(pid = std::process::id(), socket = %socket_path.as_path().display(), "daemon started");
 
         Ok(Self {
             _lock: lock,
             listener,
+            tunnels,
             shared,
             shutdown,
         })
@@ -286,6 +290,12 @@ impl Daemon {
                         tokio::spawn(connection::serve(stream, Arc::clone(&self.shared)));
                     }
                     Err(e) => warn!(error = %e, "accept failed"),
+                },
+                accepted = self.tunnels.accept() => match accepted {
+                    Ok(stream) => {
+                        tokio::spawn(tunnel::serve(stream, Arc::clone(&self.shared)));
+                    }
+                    Err(e) => warn!(error = %e, "accepting a tunnel failed"),
                 },
                 _ = self.shutdown.changed() => {
                     info!("shutdown requested by a client");
@@ -355,11 +365,16 @@ impl Shared {
         let secrets = secret_store.open(&paths);
         let device = device::device_key(&*secrets).map_err(RunError::DeviceKey)?;
         info!(device = %device.public(), "this machine's device key");
-        let endpoint = network.bind(device.clone()).await.map_err(RunError::Iroh)?;
+        let known = iroh::address_lookup::MemoryLookup::new();
+        let endpoint = network
+            .bind(device.clone(), known.clone())
+            .await
+            .map_err(RunError::Iroh)?;
         let devices = Arc::new(devices::DeviceService::open(store.clone(), device).await?);
         let pairing = Arc::new(pairing::Pairing::new(
             endpoint.clone(),
             Arc::clone(&devices),
+            known,
         ));
         let providers = Arc::new(providers::ProviderService::new(
             store.clone(),
