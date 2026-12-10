@@ -102,7 +102,7 @@ The first exchange on every connection, the same for every service:
 Who's connecting:
 
 - **Local:** the socket only accepts the same OS user, and both ends check that the other runs as the same user ([daemon.md](daemon.md#a-lock-file-plus-the-socket-decided-built)).
-- **iroh:** the peer's device key, checked against the device list ([identity.md](identity.md)).
+- **iroh (built):** the peer's device key, checked against the device list ([identity.md](identity.md)); a device not in it is closed before any call. The control service's ALPN is `hame/control/1`. Calls only local clients may make (providers, starting a network) are refused. For now a connection carries one QUIC stream, multiplexed like the local socket; a stream per request comes later.
 
 ## Versioning
 

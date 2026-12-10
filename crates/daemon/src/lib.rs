@@ -11,6 +11,7 @@ mod devices;
 mod files;
 mod images;
 mod providers;
+mod remote;
 mod secrets;
 mod tools;
 
@@ -32,6 +33,7 @@ use tracing::{info, warn};
 
 pub use commands::powershell::{Edition, PowerShellExe};
 pub use commands::shell::LoginShell;
+pub use remote::{CONTROL_ALPN, Network};
 pub use secrets::SecretStoreKind;
 
 /// What a daemon is configured by, read from the environment by the binary.
@@ -49,6 +51,7 @@ pub struct Options {
     /// drive letters), so it reads as empty there and wrappers named by path ask.
     pub search_path: SearchPath,
     pub secret_store: SecretStoreKind,
+    pub network: Network,
     /// The `hame` binary, started as `hame supervisor` to run commands.
     pub program: PathBuf,
 }
@@ -59,13 +62,15 @@ pub enum OptionsError {
     NoHome,
     #[error("unknown HAME_SECRET_STORE value `{0}` (use keychain, file or auto)")]
     UnknownSecretStore(String),
+    #[error("unknown HAME_NETWORK value `{0}` (use public or local)")]
+    UnknownNetwork(String),
     #[error("cannot find the hame binary, which runs the process supervisor: {0}")]
     NoProgram(std::io::Error),
 }
 
 impl Options {
     /// Options from the process environment: `HOME` (the user profile on Windows), `SHELL`,
-    /// `PATH` and `HAME_SECRET_STORE`, the running binary, and on Windows the Git Bash path
+    /// `PATH`, `HAME_SECRET_STORE` and `HAME_NETWORK`, the running binary, and on Windows the Git Bash path
     /// from the global config.
     pub fn from_env(paths: Paths) -> Result<Self, OptionsError> {
         // Falls back to the account's entry on Unix when `HOME` isn't set.
@@ -76,6 +81,10 @@ impl Options {
             }
             Err(_) => SecretStoreKind::Auto,
         };
+        let network = match std::env::var("HAME_NETWORK") {
+            Ok(name) => Network::parse(&name).ok_or(OptionsError::UnknownNetwork(name))?,
+            Err(_) => Network::Public,
+        };
         let shell = login_shell(&paths);
 
         Ok(Self {
@@ -85,6 +94,7 @@ impl Options {
             powershell: PowerShellExe::find(),
             search_path: SearchPath::new(&std::env::var("PATH").unwrap_or_default()),
             secret_store,
+            network,
             program: std::env::current_exe().map_err(OptionsError::NoProgram)?,
         })
     }
@@ -140,6 +150,8 @@ pub enum RunError {
     Http(LlmError),
     #[error("reading or making this machine's device key: {0}")]
     DeviceKey(secrets::SecretError),
+    #[error("starting the iroh endpoint: {0}")]
+    Iroh(iroh::endpoint::BindError),
     #[error("loading the device list: {0}")]
     Devices(#[from] devices::LoadError),
     #[error("{context}: {source}")]
@@ -201,6 +213,8 @@ pub struct Daemon {
     /// socket left by a crashed one safe.
     _lock: SingletonLock,
     listener: Listener,
+    /// Where the user's other devices connect.
+    endpoint: iroh::Endpoint,
     shared: Arc<Shared>,
     shutdown: watch::Receiver<bool>,
 }
@@ -240,6 +254,7 @@ impl Daemon {
             info!(swept, "removed attachment files nothing refers to");
         }
 
+        let network = options.network;
         let (shutdown_tx, shutdown) = watch::channel(false);
         let shared = Arc::new(Shared::new(options, store, blobs, shutdown_tx).await?);
         // Turns the last daemon was in the middle of end as interrupted, and their commands
@@ -247,12 +262,17 @@ impl Daemon {
         let interrupted = shared.agents.recover().await?;
         shared.commands.recover(&interrupted).await?;
 
+        let endpoint = network
+            .bind(shared.devices.key())
+            .await
+            .map_err(RunError::Iroh)?;
         let listener = socket_path.bind()?;
         info!(pid = std::process::id(), socket = %socket_path.as_path().display(), "daemon started");
 
         Ok(Self {
             _lock: lock,
             listener,
+            endpoint,
             shared,
             shutdown,
         })
@@ -261,6 +281,10 @@ impl Daemon {
     /// Serves connections until `stop` completes or a client calls `daemon.shutdown`.
     pub async fn serve(mut self, stop: impl Future<Output = ()>) {
         tokio::pin!(stop);
+        tokio::spawn(remote::serve(
+            self.endpoint.clone(),
+            Arc::clone(&self.shared),
+        ));
         loop {
             tokio::select! {
                 accepted = self.listener.accept() => match accepted {
@@ -281,6 +305,7 @@ impl Daemon {
         }
 
         info!("daemon stopping");
+        self.endpoint.close().await;
     }
 }
 
@@ -299,6 +324,7 @@ impl Shared {
             powershell,
             search_path,
             secret_store,
+            network: _,
             program,
         } = options;
         let connector = Connector::new().map_err(RunError::Http)?;

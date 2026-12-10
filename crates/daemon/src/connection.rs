@@ -46,10 +46,22 @@ pub(crate) async fn serve(stream: Stream, shared: Arc<Shared>) {
         return;
     }
 
-    // This connection is the local socket; remote transports will pass false.
     Arc::new(ControlHandler {
         shared,
         local: true,
+    })
+    .serve(stream)
+    .await;
+}
+
+/// Serves one of the user's other devices, already checked against the device list.
+pub(crate) async fn serve_remote<T>(stream: T, shared: Arc<Shared>)
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static,
+{
+    Arc::new(ControlHandler {
+        shared,
+        local: false,
     })
     .serve(stream)
     .await;

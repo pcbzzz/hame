@@ -49,6 +49,7 @@ Other environment variables:
 | Variable | Effect |
 |---|---|
 | `HAME_SECRET_STORE` | `keychain`, `file` or `auto` (default). Tests always use `file`, so they never touch the real keychain. |
+| `HAME_NETWORK` | `public` (default: iroh's public relays and address lookup) or `local` (direct addresses only, nothing leaves the machine). Tests always use `local`. |
 | `HAME_SUPERVISOR_IDLE_SECS` | How long the supervisor stays up with nothing to do (default 30; tests shorten it). |
 
 Tests that touch the outside world are skipped unless asked for:

@@ -74,6 +74,8 @@ impl Home {
             .env("HAME_SUPERVISOR_IDLE_SECS", "1")
             // Tests must never touch the real keychain.
             .env("HAME_SECRET_STORE", "file")
+            // Tests never reach iroh's relays or address lookup.
+            .env("HAME_NETWORK", "local")
             .env_remove("RUST_LOG");
         cmd
     }

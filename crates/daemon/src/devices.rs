@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use base64::Engine;
-use hame_identity::{Change, DeviceKind, DeviceSecret, Log, Signed};
+use hame_identity::{Change, DeviceKey, DeviceKind, DeviceSecret, Log, Signed};
 use hame_proto::control::device::{Device, Devices};
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
 use hame_store::{Store, StoreError};
@@ -73,6 +73,19 @@ impl DeviceService {
             user: log.as_ref().map(|log| log.user().to_string()),
             devices: devices.collect(),
         }
+    }
+
+    pub(crate) fn key(&self) -> DeviceSecret {
+        self.key.clone()
+    }
+
+    /// Whether `key` is one of the user's devices now.
+    pub(crate) async fn contains(&self, key: DeviceKey) -> bool {
+        let log = self.log.lock().await;
+
+        log.iter()
+            .flat_map(|log| log.devices())
+            .any(|device| device.key == key)
     }
 
     /// Starts a network whose genesis names this machine as a node.
