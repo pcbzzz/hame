@@ -136,6 +136,9 @@ fn login_shell(paths: &Paths) -> Option<LoginShell> {
 /// How often unused projects' pickers are looked for.
 const PICKER_CHECK: Duration = Duration::from_secs(30);
 
+/// How long a stopping daemon waits for its iroh connections' closes to drain.
+const CLOSE_GRACE: Duration = Duration::from_millis(250);
+
 /// Drops the pickers of projects unused for the configured time, read each check so a
 /// config edit applies without a restart.
 async fn drop_unused_pickers(files: Arc<files::FileIndex>, config: Arc<config::ConfigService>) {
@@ -321,7 +324,10 @@ impl Daemon {
 
         info!("daemon stopping");
         let _ = self.shared.mesh.gossip().shutdown().await;
-        self.shared.endpoint.close().await;
+        // A connection closed mid-handshake has no RTT sample, so QUIC keeps it for three
+        // PTOs at the initial 333 ms RTT: 3 s (measured 3.0-3.1 s), though the peer already
+        // has the close. An established connection on a LAN drains in 1-3 ms.
+        let _ = tokio::time::timeout(CLOSE_GRACE, self.shared.endpoint.close()).await;
     }
 }
 

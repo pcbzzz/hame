@@ -11,8 +11,8 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use hame_client::{AutoStart, Client, ClientError, ConnectOptions};
 use hame_daemon::{Daemon, Options, RunError};
+use hame_platform::lock::{LockError, SingletonLock};
 use hame_platform::paths::Paths;
-use hame_platform::socket::ConnectError;
 use hame_proto::control::{DaemonRestart, DaemonShutdown, DaemonStatus};
 use tracing_subscriber::EnvFilter;
 
@@ -202,15 +202,19 @@ async fn restart_daemon(paths: Paths) -> anyhow::Result<ExitCode> {
 
 /// Waits until nothing listens on the daemon's socket, which it stops doing as it exits.
 async fn wait_until_gone(paths: &Paths) -> anyhow::Result<()> {
+    // The daemon holds its lock until it exits. Probing the socket instead fills its listen
+    // backlog, and the refusal after 128 tries looked like an exit.
     let deadline = tokio::time::Instant::now() + EXIT_TIMEOUT;
     loop {
-        match paths.socket().connect().await {
-            Err(ConnectError::Absent) => return Ok(()),
-            Err(ConnectError::Io(e)) => return Err(e).context("waiting for the daemon to exit"),
-            Ok(_) if tokio::time::Instant::now() >= deadline => {
+        match SingletonLock::acquire(&paths.lock()) {
+            Ok(_) => return Ok(()),
+            Err(LockError::Io { source, .. }) => {
+                return Err(source).context("waiting for the daemon to exit");
+            }
+            Err(LockError::Held) if tokio::time::Instant::now() >= deadline => {
                 anyhow::bail!("the daemon didn't exit within {EXIT_TIMEOUT:?}")
             }
-            Ok(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            Err(LockError::Held) => tokio::time::sleep(Duration::from_millis(20)).await,
         }
     }
 }
