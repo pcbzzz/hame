@@ -44,7 +44,7 @@ A server that decides who is who can be compromised into adding an attacker's de
 
 **Decided:** by a link or QR code carrying one node's key and a one-time token, approved on an admin device with you present. Example: the Mac is set up and you add the Windows PC.
 
-1. **On the Mac,** "Add a device" (`/devices` in the TUI, or the app) makes a token: random, single-use, valid 10 minutes, stored only as a hash. It shows a link, `hame:pair/<mac-key>/<token>`, and the same as a QR code (drawn in the terminal by the TUI, in a window by the desktop app).
+1. **On the Mac,** "Add a device" (`/devices` in the TUI, or the app) makes a token: random, single-use, valid 10 minutes, stored only as a hash. It shows a link, `hame:pair/<mac-key>/<token>?at=<ip:port>,…`, and the same as a QR code (drawn in the terminal by the TUI, in a window by the desktop app).
 2. **On Windows,** first run asks "Start a new network, or join one?"; join takes the link. Its daemon made its device key on first start.
 3. **Windows connects to the Mac by the key in the link** over iroh, through a relay if NAT is in the way. The connection is encrypted to that key, so nothing else can pose as the Mac.
 4. **It sends** the token, its name, kind (node or client), encryption key, and its admin key if it can be an admin (a desktop or phone, not a headless box).
@@ -55,7 +55,7 @@ A server that decides who is who can be compromised into adding an attacker's de
 - **Built:** the link and token (`pair.invite`, which streams the link and then the request), joining (`network.join`, which streams the code), the code, the signed add (`pair.approve`) and the device list sent back, over iroh's `hame/pair/1` ALPN with postcard messages; tried between two daemons over iroh's public relays. The request shows on the client that made the link, which picks no providers or config yet; no QR code yet; a joining device is always a node.
 - **Either side can show the code;** the one showing it waits and the other connects. The phone scans the code on the desktop's screen and joins as a client; a phone that's the admin scans a code a new desktop shows.
 - **Headless boxes:** `hame node add user@host`, run on an admin device, installs over SSH, starts the daemon and passes the link through the SSH session's input, never as an argument. The approval with its code still happens on the admin device.
-- **Without internet,** iroh's local discovery finds a machine on the same network (to confirm when the endpoint is built).
+- **Without internet,** the link's addresses (the Mac's own, at the moment it made the link) let a machine on the same network connect without looking the key up; relays are still found by lookup.
 - **First run** offers "Start a new network" too, which makes the genesis.
 
 ## Revocation

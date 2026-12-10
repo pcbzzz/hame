@@ -3,6 +3,7 @@
 //! joining node and the inviting node exchange.
 
 use std::fmt;
+use std::net::SocketAddr;
 use std::str::FromStr;
 
 use iroh_base::PublicKey;
@@ -27,11 +28,13 @@ impl Token {
     }
 }
 
-/// `hame:pair/<node key>/<token>`, shown as text and as a QR code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `hame:pair/<node key>/<token>?at=<ip:port>,…`, shown as text and as a QR code. The
+/// addresses let a device on the same network connect without looking the key up.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link {
     pub node: PublicKey,
     pub token: Token,
+    pub addrs: Vec<SocketAddr>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -41,7 +44,12 @@ pub struct BadLink;
 impl fmt::Display for Link {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "hame:pair/{}/", self.node)?;
-        self.token.0.iter().try_for_each(|b| write!(f, "{b:02x}"))
+        self.token.0.iter().try_for_each(|b| write!(f, "{b:02x}"))?;
+        let addrs: Vec<String> = self.addrs.iter().map(SocketAddr::to_string).collect();
+        match addrs.is_empty() {
+            true => Ok(()),
+            false => write!(f, "?at={}", addrs.join(",")),
+        }
     }
 }
 
@@ -50,6 +58,17 @@ impl FromStr for Link {
 
     fn from_str(s: &str) -> Result<Self, BadLink> {
         let rest = s.trim().strip_prefix("hame:pair/").ok_or(BadLink)?;
+        let (rest, addrs) = match rest.split_once("?at=") {
+            Some((rest, addrs)) => (
+                rest,
+                addrs
+                    .split(',')
+                    .map(str::parse)
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| BadLink)?,
+            ),
+            None => (rest, Vec::new()),
+        };
         let (node, token) = rest.split_once('/').ok_or(BadLink)?;
         let node = node.parse().map_err(|_| BadLink)?;
         let token: Vec<u8> = (0..token.len())
@@ -61,6 +80,7 @@ impl FromStr for Link {
         Ok(Self {
             node,
             token: Token(token.try_into().map_err(|_| BadLink)?),
+            addrs,
         })
     }
 }

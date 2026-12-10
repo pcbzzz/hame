@@ -85,6 +85,7 @@ impl Pairing {
         let link = Link {
             node: self.endpoint.id(),
             token: Token::generate(),
+            addrs: self.endpoint.addr().ip_addrs().copied().collect(),
         };
         let expires = Instant::now() + LINK_TTL;
         let (arrived, mut arrivals) = mpsc::channel(1);
@@ -222,7 +223,13 @@ impl Pairing {
         }
         let connection = self
             .endpoint
-            .connect(link.node, PAIR_ALPN)
+            .connect(
+                iroh::EndpointAddr::from_parts(
+                    link.node,
+                    link.addrs.iter().copied().map(iroh::TransportAddr::Ip),
+                ),
+                PAIR_ALPN,
+            )
             .await
             .map_err(|e| unavailable(format!("reaching the inviting node: {e}")))?;
         let (mut send, mut recv) = connection
