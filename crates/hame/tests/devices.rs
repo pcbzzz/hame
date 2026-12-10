@@ -355,8 +355,12 @@ async fn synced_pair() -> (Source, Target) {
     (source, target)
 }
 
+/// A file's text with CRLF read as LF: a copy takes its node's line endings, as a clone
+/// there would (CRLF under Git for Windows' default `core.autocrlf`).
 fn read(dir: &std::path::Path, file: &str) -> String {
-    std::fs::read_to_string(dir.join(file)).unwrap()
+    std::fs::read_to_string(dir.join(file))
+        .unwrap()
+        .replace("\r\n", "\n")
 }
 
 /// git's trimmed output, failing the test if git does.
