@@ -89,6 +89,7 @@ const MIGRATIONS: &[M<'static>] = &[
 
     CREATE TABLE projects (
         path     TEXT PRIMARY KEY,
+        id       BLOB    NOT NULL UNIQUE,
         added_at INTEGER NOT NULL
     ) STRICT;
 

@@ -109,9 +109,14 @@ pub struct Resolution {
     pub problems: Vec<ConfigProblem>,
 }
 
+/// A project's identity across your nodes; locally a project is keyed by its path (D78).
+pub type ProjectId = uuid::Uuid;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectInfo {
     pub path: String,
+    /// The same in every copy hame makes on your other nodes.
+    pub id: ProjectId,
     /// Milliseconds since the Unix epoch.
     pub added_at: i64,
 }
