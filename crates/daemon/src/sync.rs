@@ -1,7 +1,7 @@
 //! Catching up on the device list with your other nodes
-//! (docs/architecture/networking.md#the-gossip-mesh-shared-state): on start, after every
-//! change here, and every few minutes, each node swaps operation ids with each other node
-//! and sends what the other lacks.
+//! (docs/architecture/networking.md#the-gossip-mesh-shared-state), for changes gossip didn't
+//! bring: on start, every few minutes, and when a gossiped change arrives before its
+//! parents, each node swaps operation ids with another and sends what the other lacks.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,35 +22,36 @@ const INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// How long one exchange may take.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Catches up with every node now and then every [`INTERVAL`], until the daemon stops.
+/// Joins your nodes' gossip and catches up with every node, now and then every
+/// [`INTERVAL`], until the daemon stops.
 pub(crate) async fn run(shared: Arc<Shared>) {
     loop {
+        shared.mesh.join(&shared).await;
         all(&shared).await;
         tokio::time::sleep(INTERVAL).await;
     }
 }
 
-/// [`all`], for spawning.
-pub(crate) async fn all_owned(shared: Arc<Shared>) {
-    all(&shared).await;
-}
-
 /// Catches up with every other node at once.
-pub(crate) async fn all(shared: &Arc<Shared>) {
+async fn all(shared: &Arc<Shared>) {
     let nodes = shared.devices.nodes().await;
-    let syncs = nodes.into_iter().map(|node| {
-        let shared = Arc::clone(shared);
-        async move {
-            match tokio::time::timeout(TIMEOUT, with(&shared, node)).await {
-                Ok(Ok(0)) => {}
-                Ok(Ok(new)) => info!(%node, new, "learned device list changes"),
-                Ok(Err(e)) => debug!(%node, "couldn't catch up: {e}"),
-                Err(_) => debug!(%node, "catching up timed out"),
-            }
-        }
-    });
+    let syncs = nodes.into_iter().map(|node| logged(shared, node));
 
     futures_util::future::join_all(syncs).await;
+}
+
+/// Catches up with `node` in the background.
+pub(crate) fn spawn_with(shared: Arc<Shared>, node: DeviceKey) {
+    tokio::spawn(async move { logged(&shared, node).await });
+}
+
+async fn logged(shared: &Shared, node: DeviceKey) {
+    match tokio::time::timeout(TIMEOUT, with(shared, node)).await {
+        Ok(Ok(0)) => {}
+        Ok(Ok(new)) => info!(%node, new, "learned device list changes"),
+        Ok(Err(e)) => debug!(%node, "couldn't catch up: {e}"),
+        Err(_) => debug!(%node, "catching up timed out"),
+    }
 }
 
 /// Catches up with `node`; returns how many operations were new here.

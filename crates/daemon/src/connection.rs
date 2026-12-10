@@ -132,10 +132,12 @@ impl Handler for ControlHandler {
             NetworkCreate::NAME => {
                 call.run(async |p: NetworkCreate| {
                     self.local_only()?;
-                    shared
+                    let created = shared
                         .devices
                         .create(decode(&p.genesis, "operation")?)
-                        .await
+                        .await?;
+                    shared.mesh.join(shared).await;
+                    Ok(created)
                 })
                 .await;
             }
@@ -149,9 +151,9 @@ impl Handler for ControlHandler {
             DeviceRevoke::NAME => {
                 call.run(async |p: DeviceRevoke| {
                     self.local_only()?;
-                    let op = decode(&p.operation, "operation")?;
-                    shared.devices.revoke(op).await?;
-                    tokio::spawn(crate::sync::all_owned(Arc::clone(shared)));
+                    let op: hame_identity::Signed = decode(&p.operation, "operation")?;
+                    shared.devices.revoke(op.clone()).await?;
+                    shared.mesh.broadcast(&op).await;
                     Ok(Done {})
                 })
                 .await;
@@ -159,9 +161,9 @@ impl Handler for ControlHandler {
             PairApprove::NAME => {
                 call.run(async |p: PairApprove| {
                     self.local_only()?;
-                    let op = decode(&p.operation, "operation")?;
-                    shared.pairing.approve(&p.id, op).await?;
-                    tokio::spawn(crate::sync::all_owned(Arc::clone(shared)));
+                    let op: hame_identity::Signed = decode(&p.operation, "operation")?;
+                    shared.pairing.approve(&p.id, op.clone()).await?;
+                    shared.mesh.broadcast(&op).await;
                     Ok(Done {})
                 })
                 .await;
@@ -173,7 +175,9 @@ impl Handler for ControlHandler {
                         ErrorBody::new(ErrorCode::InvalidParams, e.to_string())
                     })?;
                     let admin = p.admin.map(|a| decode(&a, "admin key")).transpose()?;
-                    shared.pairing.join(link, p.name, admin, &mut items).await
+                    let joined = shared.pairing.join(link, p.name, admin, &mut items).await?;
+                    shared.mesh.join(shared).await;
+                    Ok(joined)
                 })
                 .await;
             }

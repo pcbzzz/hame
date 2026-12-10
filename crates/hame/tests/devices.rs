@@ -104,6 +104,26 @@ async fn a_node_that_was_down_learns_of_a_device_added_meanwhile() {
 }
 
 #[tokio::test]
+async fn a_device_added_on_one_node_reaches_the_others_while_they_run() {
+    let (first, second, third) = (Home::new(), Home::new(), Home::new());
+    let admin = SoftwareKey::generate();
+    let (on_first, on_second) = (first.client().await, second.client().await);
+    start_network(&on_first, &admin).await;
+    pair(&on_first, &on_second, &admin).await;
+
+    pair(&on_first, &third.client().await, &admin).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while devices(&on_second).await.devices.len() < 3 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert_eq!(
+        keys(&devices(&on_second).await),
+        keys(&devices(&on_first).await)
+    );
+}
+
+#[tokio::test]
 async fn a_removed_device_is_cut_off_including_a_connection_it_has_open() {
     let (inviter, joiner) = (Home::new(), Home::new());
     let (inviting, joining) = (inviter.client().await, joiner.client().await);

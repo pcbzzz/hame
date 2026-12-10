@@ -3,12 +3,13 @@
 
 use std::sync::Arc;
 
-use hame_identity::DeviceSecret;
+use hame_identity::{DeviceKey, DeviceSecret};
 use iroh::address_lookup::MemoryLookup;
-use iroh::endpoint::{BindError, presets};
+use iroh::endpoint::{BindError, Connection, presets};
 use iroh::{Endpoint, RelayMode};
 use tracing::{info, warn};
 
+use crate::gossip::GOSSIP_ALPN;
 use crate::pairing::PAIR_ALPN;
 use crate::sync::{self, SYNC_ALPN};
 use crate::{Shared, connection};
@@ -54,6 +55,7 @@ impl Network {
                 CONTROL_ALPN.to_vec(),
                 PAIR_ALPN.to_vec(),
                 SYNC_ALPN.to_vec(),
+                GOSSIP_ALPN.to_vec(),
             ])
             .bind()
             .await
@@ -82,29 +84,47 @@ pub(crate) async fn serve(shared: Arc<Shared>) {
                 return connection.close(1u32.into(), b"not one of this user's devices");
             }
 
+            if connection.alpn() == GOSSIP_ALPN {
+                if shared
+                    .mesh
+                    .gossip()
+                    .handle_connection(connection.clone())
+                    .await
+                    .is_ok()
+                {
+                    revoked(&shared, peer).await;
+                    cut_off(&connection, peer);
+                }
+                return;
+            }
+
             let Ok((send, recv)) = connection.accept_bi().await else {
                 return;
             };
             if connection.alpn() == SYNC_ALPN {
                 return sync::answer(&shared, peer, send, recv).await;
             }
-            // A device revoked while connected is cut off too.
-            let mut changes = shared.devices.changes();
-            let revoked = async {
-                while changes.changed().await.is_ok() {
-                    if !shared.devices.contains(peer).await {
-                        return;
-                    }
-                }
-                std::future::pending().await
-            };
             tokio::select! {
                 () = connection::serve_remote(tokio::io::join(recv, send), Arc::clone(&shared)) => {}
-                () = revoked => {
-                    info!(%peer, "closed a revoked device's connection");
-                    connection.close(2u32.into(), b"this device was removed");
-                }
+                () = revoked(&shared, peer) => cut_off(&connection, peer),
             }
         });
     }
+}
+
+/// Resolves once `peer` is no longer in the device list, so a device revoked while
+/// connected is cut off too.
+async fn revoked(shared: &Shared, peer: DeviceKey) {
+    let mut changes = shared.devices.changes();
+    while changes.changed().await.is_ok() {
+        if !shared.devices.contains(peer).await {
+            return;
+        }
+    }
+    std::future::pending().await
+}
+
+fn cut_off(connection: &Connection, peer: DeviceKey) {
+    info!(%peer, "closed a revoked device's connection");
+    connection.close(2u32.into(), b"this device was removed");
 }

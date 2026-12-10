@@ -43,18 +43,20 @@ A user who wants to hide their topology shrinks the list to one or two nodes. Th
 
 ## The gossip mesh (shared state)
 
-**Proposed:** a user's nodes share state through **iroh-gossip**, which keeps a partial mesh (each node has only a handful of active peers) and spreads updates hop by hop, reaching all nodes in about log(N) rounds.
+A user's nodes share state through **iroh-gossip**, which keeps a partial mesh (each node has only a handful of active peers) and spreads updates hop by hop, reaching all nodes in about log(N) rounds.
 
-Topics (per user):
+**Built:** one topic per network, its id derived from the user id, open only to listed devices (a node refuses the gossip ALPN from any other key, and closes a gossip connection when its device is revoked). A node subscribes on start and once it creates or joins a network, with its other nodes as bootstrap peers, and every device list change signed there is broadcast on it. A change that arrives before its parents makes the node catch up with the node that delivered it.
 
-- device list updates and **revocations** (must spread fast)
+What it carries, built or planned:
+
+- device list changes, including **revocations** (built)
 - grant revocations
 - presence: which nodes are online
 - session directory: which session lives on which node
 - node capabilities: OS, arch, GPU, Docker, and so on (used to pick a node by requirement, see [messaging.md](messaging.md))
 - project registry: which project lives where on which node ([projects.md](projects.md))
 
-**Catching up (built):** gossip only reaches nodes online at the time, so each node also catches up on the device list with every other node in it: on start, after every change made there, and every five minutes. Over the `hame/sync/1` ALPN (listed devices only), the connecting node sends the ids of every operation it has and its addresses; the other answers with the operations it lacks, parents first, the ids it wants back, and its own addresses; the first sends those. Each remembers the other's addresses in the store, so nodes find each other on a network with no lookup service, even after a restart.
+**Catching up (built):** gossip only reaches nodes online at the time, so each node also catches up on the device list with every other node in it: on start and every five minutes. Over the `hame/sync/1` ALPN (listed devices only), the connecting node sends the ids of every operation it has and its addresses; the other answers with the operations it lacks, parents first, the ids it wants back, and its own addresses; the first sends those. Each remembers the other's addresses in the store, so nodes find each other on a network with no lookup service, even after a restart.
 
 This is what makes many nodes practical. Nodes don't hold connections to every other node; iroh connections are opened on demand and closed when idle.
 

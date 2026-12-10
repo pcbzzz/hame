@@ -10,6 +10,7 @@ mod connection;
 mod device;
 mod devices;
 mod files;
+mod gossip;
 mod images;
 mod pairing;
 mod providers;
@@ -214,6 +215,7 @@ pub(crate) struct Shared {
     pub addresses: addresses::Addresses,
     /// Where the user's other devices connect.
     pub endpoint: iroh::Endpoint,
+    pub(crate) mesh: gossip::Mesh,
 }
 
 /// A started daemon: the only one for its folders, recovered from the last run and
@@ -315,6 +317,7 @@ impl Daemon {
         }
 
         info!("daemon stopping");
+        let _ = self.shared.mesh.gossip().shutdown().await;
         self.shared.endpoint.close().await;
     }
 }
@@ -447,6 +450,7 @@ impl Shared {
         Ok(Self {
             started: Instant::now(),
             devices,
+            mesh: gossip::Mesh::new(endpoint.clone()),
             pairing,
             addresses,
             endpoint,

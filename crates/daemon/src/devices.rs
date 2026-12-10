@@ -5,7 +5,9 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use hame_identity::{Change, DeviceKey, DeviceKind, DeviceSecret, Log, OpId, Signed, to_text};
+use hame_identity::{
+    Change, DeviceKey, DeviceKind, DeviceSecret, Log, OpId, Signed, UserId, to_text,
+};
 use hame_proto::control::device::{Device, Devices};
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
 use hame_store::{Store, StoreError};
@@ -80,6 +82,11 @@ impl DeviceService {
     }
 
     /// Whether `key` is one of the user's devices now.
+    /// The network's user id; `None` outside a network.
+    pub(crate) async fn user(&self) -> Option<UserId> {
+        self.log.lock().await.as_ref().map(Log::user)
+    }
+
     pub(crate) async fn contains(&self, key: DeviceKey) -> bool {
         let log = self.log.lock().await;
 

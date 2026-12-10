@@ -126,6 +126,12 @@ impl std::fmt::Display for UserId {
     }
 }
 
+impl UserId {
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
 impl Log {
     /// Starts a log from its genesis.
     pub fn new(genesis: Signed) -> Result<Self, LogError> {
