@@ -19,7 +19,6 @@ Grouped by area. When one is settled, record it in [decisions.md](decisions.md) 
 ## Networking
 
 - **Browser access to a remote daemon:** iroh over relays, `iroh-webrtc-transport` for direct connections, or a WebSocket bridge? See [protocol.md](architecture/protocol.md).
-- **Envelope encoding** for daemon-to-daemon payloads (inside the RPC layer's JSON or CBOR). See [networking.md](architecture/networking.md).
 - **Protocol limits:** maximum frame size and per-stream buffer sizes. See [protocol.md](architecture/protocol.md).
 - **Replicated state:** gossip messages plus local storage, or a replicated document layer like iroh-docs? Check maturity first.
 - **Default entry points:** all nodes (lean) vs only always-on nodes.

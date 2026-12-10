@@ -70,7 +70,7 @@ All three use the same mechanism: one of the user's nodes forwards an envelope a
 
 ## The envelope
 
-**Decided (shape), Open (encoding):** every node-to-node message is an envelope:
+**Decided:** every node-to-node message is an envelope, encoded with postcard like the device list ([identity.md](identity.md#device-list)):
 
 ```
 routing header:  to=<node key>, hop limit, message id, (ttl)     ← forwarders read this

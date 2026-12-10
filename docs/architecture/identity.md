@@ -23,15 +23,14 @@ A server that decides who is who can be compromised into adding an attacker's de
 
 ## Device list
 
-Proposed contents:
+**Decided:** a log of signed operations, not numbered versions.
 
-- user public key
-- a version number that only goes up (newer list always wins)
-- for each device: device key (signing), encryption key (for receiving synced provider secrets, see [providers.md](providers.md)), display name, kind (node or client), scopes (see below), which credentials it may hold
-- revoked device keys
-- signature by the user key
-
-It spreads to all of the user's nodes through the gossip mesh ([networking.md](networking.md)). Nodes keep the newest valid version they've seen.
+- **Each change is an operation:** add a device or revoke one, signed by an admin and naming the operations it builds on. An added device's entry holds its device key, encryption key (for receiving synced provider secrets, see [providers.md](providers.md)), display name, kind (node or client), which credentials it may hold, and its admin key if it's an admin.
+- **The first operation is the genesis:** your first admin key signs itself in, and its hash is your user id.
+- **Concurrent changes don't conflict:** two admins adding devices at once both count, which numbered versions would lose.
+- **A revocation voids every operation the revoked device signed that the revocation doesn't build on.** Devices it added before stay; anything it signed concurrently or after, a fight-back revocation included, doesn't count. Two admins that revoke each other are both out.
+- **Encoded with postcard,** iroh's own deterministic binary format, so every device signs and checks the same bytes.
+- It spreads to all of your nodes through the gossip mesh ([networking.md](networking.md)), and each node checks every operation back to the genesis.
 
 ### What your devices may do on each node
 
@@ -43,15 +42,20 @@ It spreads to all of the user's nodes through the gossip mesh ([networking.md](n
 
 ## Adding a device (pairing)
 
-Proposed flow:
+**Decided:** by a link or QR code carrying one node's key and a one-time token, approved on an admin device with you present. Example: the Mac is set up and you add the Windows PC.
 
-1. The new device generates its own device key.
-2. An existing device that holds the user key (or can reach it, see below) shows a QR code or pairing link, or the new device shows one to be scanned.
-3. The user key signs a new device list that includes the new device.
-   During this step the user also chooses which providers the new node receives: all, selected, or none ([providers.md](providers.md)), and whether it takes your synced config, which it can change later ([config.md](config.md#syncing-between-your-nodes)).
-4. The new list gossips to all nodes.
+1. **On the Mac,** "Add a device" (`/devices` in the TUI, or the app) makes a token: random, single-use, valid 10 minutes, stored only as a hash. It shows a link, `hame:pair/<mac-key>/<token>`, and the same as a QR code (drawn in the terminal by the TUI, in a window by the desktop app).
+2. **On Windows,** first run asks "Start a new network, or join one?"; join takes the link. Its daemon made its device key on first start.
+3. **Windows connects to the Mac by the key in the link** over iroh, through a relay if NAT is in the way. The connection is encrypted to that key, so nothing else can pose as the Mac.
+4. **It sends** the token, its name, kind (node or client), encryption key, and its admin key if it can be an admin (a desktop or phone, not a headless box).
+5. **The Mac checks the token** (valid, unused, unexpired), marks it used, and shows the request on its clients like a permission prompt: the device, a 6-digit code, and choices for kind, which providers it receives ([providers.md](providers.md)), whether it takes your synced config ([config.md](config.md#syncing-between-your-nodes)), and whether it's an admin.
+6. **Both screens show the same code,** derived from both keys and the token. A link someone else photographed and used first shows a code that isn't on your new device's screen.
+7. **You approve with Touch ID;** the client signs the add, and the Mac sends the device list and the provider keys wrapped for the new device over the same connection. Windows checks the list back to the genesis and joins the gossip.
 
-For headless boxes: `hame node add user@host` uses SSH once to install the daemon, then runs the same pairing over the SSH session. After that, SSH isn't needed.
+- **Either side can show the code;** the one showing it waits and the other connects. The phone scans the code on the desktop's screen and joins as a client; a phone that's the admin scans a code a new desktop shows.
+- **Headless boxes:** `hame node add user@host`, run on an admin device, installs over SSH, starts the daemon and passes the link through the SSH session's input, never as an argument. The approval with its code still happens on the admin device.
+- **Without internet,** iroh's local discovery finds a machine on the same network (to confirm when the endpoint is built).
+- **First run** offers "Start a new network" too, which makes the genesis.
 
 ## Revocation
 
@@ -64,6 +68,7 @@ For headless boxes: `hame node add user@host` uses SSH once to install the daemo
 
 **Decided:** on admin devices, each with its own key, used only with you present.
 
+- **Admin keys are hardware keys held by the client, never the daemon:** the Secure Enclave on Apple devices, a TPM key unlocked by Windows Hello on Windows, a passphrase-protected file on Linux. They can't be copied off the device, so malware can only use one while you approve a prompt. Admin signatures use the algorithm the hardware offers (P-256 on Apple); device keys stay ed25519, iroh's. The client signs and hands the signed operation to the daemon.
 - **Admin devices** hold an admin key each, signed into the device list. The first device you set up is one; any admin can make another device an admin, offered at pairing (yes for your laptops and phone, no for servers). Only admins can change the device list or sign grants, which is rare.
 - **Their own keys, not copies of one,** so revoking an admin ends its key and nothing has to be rotated. Devices an admin added stay until revoked too; clients show who added what.
 - **Signing needs you present:** Touch ID, Windows Hello or your password, asked by the client. A compromised daemon can't quietly add a device, and a headless box is never an admin.
