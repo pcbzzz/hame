@@ -173,6 +173,12 @@ impl Paths {
         self.data.join("frecency")
     }
 
+    /// This device's admin key, encrypted with a passphrase; held by clients, never the
+    /// daemon (docs/architecture/identity.md).
+    pub fn admin_key(&self) -> PathBuf {
+        self.data.join("admin-key")
+    }
+
     /// The daemon's SQLite database: session event logs and derived tables.
     pub fn database(&self) -> PathBuf {
         self.data.join("hame.db")

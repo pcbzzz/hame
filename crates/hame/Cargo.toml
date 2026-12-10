@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 hame-client.workspace = true
 hame-daemon.workspace = true
+hame-identity.workspace = true
 hame-platform.workspace = true
 hame-proto.workspace = true
 hame-supervisor.workspace = true

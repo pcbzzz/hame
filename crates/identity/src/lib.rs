@@ -5,6 +5,7 @@ mod admin;
 mod fixed;
 mod log;
 
-pub use admin::{AdminKey, AdminSigner, SoftwareKey};
+pub use admin::{AdminKey, AdminSigner, KeyFileError, SoftwareKey};
+pub use hame_proto::control::device::DeviceKind;
 pub use iroh_base::{PublicKey as DeviceKey, SecretKey as DeviceSecret};
-pub use log::{Change, Device, DeviceKind, Log, LogError, OpId, Operation, Signed, UserId};
+pub use log::{Change, Device, Log, LogError, OpId, Operation, Signed, UserId};

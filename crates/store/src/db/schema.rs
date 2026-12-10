@@ -16,7 +16,8 @@ const MIGRATIONS: &[M<'static>] = &[
     // or a private file) and the model lists their APIs last reported; trusted projects, by canonical path; "don't ask again" grants for a session,
     // project or workspace (keyed by the session id or the folder); and every attachment an
     // event refers to, so attachment files nothing refers to can be swept; and commands the
-    // supervisor runs for sessions, until their end is handled.
+    // supervisor runs for sessions, until their end is handled; and the device list's
+    // signed operations, in the order they were accepted, which puts parents first.
     M::up(
         r"
     CREATE TABLE sessions (
@@ -107,6 +108,12 @@ const MIGRATIONS: &[M<'static>] = &[
         session    BLOB    NOT NULL REFERENCES sessions(id),
         background INTEGER NOT NULL,
         by_user    INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE TABLE device_ops (
+        seq       INTEGER PRIMARY KEY,
+        id        BLOB    NOT NULL UNIQUE,
+        operation BLOB    NOT NULL
     ) STRICT;
     ",
     ),

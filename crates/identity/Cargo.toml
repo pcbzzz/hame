@@ -7,13 +7,21 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+argon2 = "0.5"
 blake3.workspace = true
+chacha20poly1305 = "0.10"
+hame-platform.workspace = true
+hame-proto.workspace = true
 iroh-base = { version = "1.6", default-features = false, features = ["key"] }
 p256 = { version = "0.13", features = ["ecdsa", "serde"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 serde.workspace = true
 thiserror.workspace = true
+zeroize.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

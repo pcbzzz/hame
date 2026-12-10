@@ -1,5 +1,5 @@
 //! The daemon's database: session event logs and the tables derived from them, plus
-//! providers, trusted projects and grants.
+//! providers, trusted projects, grants and the device list.
 //!
 //! - One SQLite database per daemon, in WAL mode.
 //! - [`Store::write`] runs a closure in a transaction on the single writing connection, so
@@ -16,6 +16,7 @@
 mod blobs;
 mod commands;
 mod db;
+mod devices;
 mod error;
 mod grants;
 mod models;
@@ -27,6 +28,7 @@ mod store;
 pub use blobs::Blobs;
 pub use commands::{Command, Commands};
 pub use db::SCHEMA_VERSION;
+pub use devices::DeviceOps;
 pub use error::StoreError;
 pub use grants::{Grant, Grants};
 pub use models::Models;

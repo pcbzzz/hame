@@ -145,8 +145,8 @@ No arguments opens the TUI; subcommands are the CLI.
 ### D43. Three layers of tests
 Recorded provider traffic for adapters, a scripted fake model for the agent loop, and end-to-end tests that drive a real daemon through `client`.
 
-### D44. The device key lives in the daemon crate until `identity` exists
-Generated on first start (phase 1); moves into `identity` in phase 2.
+### D44. The daemon makes and keeps the device key
+Generated on first start and kept in the daemon's secret store; `hame-identity` defines the key type and checks the device list.
 
 ### D45. Tool calls from one response run in parallel
 All results are recorded and sent back together in one message.
@@ -342,3 +342,7 @@ A client lists every session on your nodes from the gossip session directory, gr
 ### D98. Hardware admin keys, a signed operation log, and pairing by link or QR code
 Admin keys are hardware keys held by clients (Secure Enclave, Windows Hello's TPM, a passphrase file on Linux). The device list is a log of signed add and revoke operations from a genesis, where a revocation voids the revoked device's operations it doesn't build on; records and envelopes are postcard. Pairing uses a link or QR code with a node's key and a one-time token, a matching code on both screens, and approval on an admin device with you present. The device key, missing from phase 1, is made on first start in the keychain. See [identity.md](architecture/identity.md#adding-a-device-pairing).
 **Why:** a key that can't leave the device limits malware to using it while you approve; operations rather than versions let concurrent admins both count and make revocations final; the shared code catches a link someone else used first.
+
+### D99. Admin keys are passphrase files until hame ships signed
+Every platform keeps its admin key in a file encrypted with a passphrase (Argon2id, XChaCha20-Poly1305) held by the client. `/devices` starts a network from a machine in none: it makes the key, signs the genesis and hands it to the daemon. See [identity.md](architecture/identity.md#where-the-user-key-lives).
+**Why:** the Secure Enclave only makes keys for a signed build with a keychain entitlement, and Windows Hello's key algorithm is unconfirmed; one software key works everywhere now, and hardware backends implement the same `AdminSigner`.

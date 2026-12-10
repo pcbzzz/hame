@@ -116,6 +116,7 @@ A waiting item shows a clickable `[send now]`, the same as Ctrl+Enter, for termi
 | /approve | Run the call auto mode last blocked: sends "I approve the blocked … call" as the person's message, which the reviewer sees when the agent tries again | `input.send` |
 | /trust | Trust this folder as a project | — |
 | /login, /logout | Add or remove a provider: pick a type, paste the key at a hidden prompt | — (`provider.add`/`remove` exist) |
+| /devices | Your devices, or start a network from this machine: its name and the admin key's passphrase | — (`device.status`, `network.create`) |
 | /status | Daemon, session, model, mode and context | — |
 | /tasks, /export, /raw, /help, /exit | As named | — |
 | /cd \<dir\> | Move the session's current folder | `session.set_dir` |

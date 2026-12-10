@@ -11,6 +11,7 @@ use rusqlite::Connection;
 use crate::StoreError;
 use crate::commands::Commands;
 use crate::db::{Readers, Writer};
+use crate::devices::DeviceOps;
 use crate::grants::Grants;
 use crate::models::Models;
 use crate::projects::Projects;
@@ -191,6 +192,10 @@ impl<'c> Tx<'c> {
 
     pub fn projects(&self) -> Projects<'_> {
         Projects(self)
+    }
+
+    pub fn device_ops(&self) -> DeviceOps<'_> {
+        DeviceOps(self)
     }
 
     pub fn grants(&self) -> Grants<'_> {

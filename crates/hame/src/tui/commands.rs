@@ -79,6 +79,12 @@ pub const COMMANDS: &[Command] = &[
         action: |_| Action::Logout,
     },
     Command {
+        name: "devices",
+        description: "Your devices, or start a network from this machine",
+        args: None,
+        action: |_| Action::Devices,
+    },
+    Command {
         name: "status",
         description: "Daemon, session, model, mode and context",
         args: None,

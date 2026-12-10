@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use hame_proto::control::device::DeviceKind;
 use iroh_base::PublicKey;
 use serde::{Deserialize, Serialize};
 
@@ -19,14 +20,6 @@ pub struct OpId([u8; 32]);
 /// Your identity: the hash of the first admin key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UserId([u8; 32]);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DeviceKind {
-    /// Runs a daemon and hosts sessions.
-    Node,
-    /// Drives sessions on nodes, such as a phone.
-    Client,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Device {
@@ -76,6 +69,15 @@ impl Operation {
 }
 
 impl Signed {
+    /// The encoding it's stored and sent in.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        postcard::to_stdvec(self).expect("operations always encode")
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, LogError> {
+        postcard::from_bytes(bytes).map_err(|_| LogError::Unreadable)
+    }
+
     pub fn id(&self) -> OpId {
         let bytes = postcard::to_stdvec(self).expect("operations always encode");
 
@@ -91,6 +93,8 @@ impl Signed {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LogError {
+    #[error("it isn't an encoded operation")]
+    Unreadable,
     #[error("the signature doesn't match the signer")]
     BadSignature,
     #[error("it builds on operations this log doesn't have")]
@@ -108,6 +112,18 @@ pub struct Log {
     ops: BTreeMap<OpId, Signed>,
     /// Each operation's ancestors, itself excluded.
     ancestors: HashMap<OpId, BTreeSet<OpId>>,
+}
+
+impl OpId {
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for UserId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.iter().try_for_each(|b| write!(f, "{b:02x}"))
+    }
 }
 
 impl Log {

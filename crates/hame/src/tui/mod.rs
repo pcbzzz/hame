@@ -13,6 +13,7 @@ mod select;
 mod transcript;
 mod views;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -22,6 +23,7 @@ use futures_util::StreamExt;
 use hame_client::{ConnectOptions, Connection, FeedItem, SessionFeed};
 use hame_proto::control::Status;
 use hame_proto::control::config::{ConfigSubscribe, Resolution};
+use hame_proto::control::device::{DeviceKind, Devices};
 use hame_proto::control::files::{FileMatches, FilesSearch};
 use hame_proto::control::provider::{ProviderModelList, ProviderModels};
 use hame_proto::control::session::{
@@ -50,7 +52,7 @@ use render::{Column, Inset, Lines, Renderable, theme};
 use select::Selection;
 use transcript::Transcript;
 use views::composer::Composer;
-use views::menu::Menu;
+use views::menu::{Item, Menu};
 use views::pager::Pager;
 use views::popup::{Popup, PopupItem};
 use views::{Outcome, View};
@@ -105,6 +107,7 @@ enum Msg {
     },
     Archived(SessionId),
     Status(Status),
+    Devices(Devices),
     /// What a command did, when it worked.
     Info(String),
     /// A pasted image, stored.
@@ -136,6 +139,8 @@ struct App {
     config: Option<(String, JoinHandle<()>)>,
     /// The folder `hame` was started in.
     here: String,
+    /// This device's admin key file.
+    admin_key: PathBuf,
 
     model: Model,
     transcript: Transcript,
@@ -167,6 +172,7 @@ struct App {
 
 /// Runs the TUI until the user quits.
 pub async fn run(options: ConnectOptions, start: Start) -> anyhow::Result<ExitCode> {
+    let admin_key = options.paths.admin_key();
     let connection = Arc::new(Connection::open(options).await?);
     let here = std::env::current_dir()
         .context("reading the current folder")?
@@ -196,6 +202,7 @@ pub async fn run(options: ConnectOptions, start: Start) -> anyhow::Result<ExitCo
         feed: None,
         config: None,
         here,
+        admin_key,
         model: Model::default(),
         transcript: Transcript::default(),
         keymap: Keymap,
@@ -625,6 +632,23 @@ impl App {
                 let pager = Pager::new("Status", self.status_lines(&status), &self.keymap);
                 self.views.push(Box::new(pager));
             }
+            Msg::Devices(devices) if devices.user.is_none() => {
+                let item = Item::new(
+                    "Start a network from this machine",
+                    Action::NetworkForm {
+                        key: devices.key,
+                        name: devices.name,
+                    },
+                );
+                let menu = Menu::new(vec![item])
+                    .title("Devices")
+                    .body("This machine isn't in a network of your devices yet.");
+                self.views.push(Box::new(menu));
+            }
+            Msg::Devices(devices) => {
+                let pager = Pager::new("Devices", device_lines(&devices), &self.keymap);
+                self.views.push(Box::new(pager));
+            }
             Msg::Info(info) => self.model.info = Some(info),
             Msg::Image(image) => self.composer.add_image(image),
             Msg::Files { query, matches } => {
@@ -841,6 +865,35 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// The device list, this machine first.
+fn device_lines(devices: &Devices) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::from(vec![
+        Span::styled(format!("{:<12}", "Network"), theme::BOLD),
+        Span::raw(devices.user.clone().unwrap_or_default()),
+    ])];
+    let mut sorted: Vec<_> = devices.devices.iter().collect();
+    sorted.sort_by_key(|device| (device.key != devices.key, device.name.clone()));
+    for device in sorted {
+        let kind = match device.kind {
+            DeviceKind::Node => "node",
+            DeviceKind::Client => "client",
+        };
+        let mut notes = vec![kind];
+        if device.admin {
+            notes.push("admin");
+        }
+        if device.key == devices.key {
+            notes.push("this machine");
+        }
+        lines.push(Line::from(vec![
+            Span::styled(format!("{:<12}", device.name), theme::BOLD),
+            Span::raw(format!("{}  {}", notes.join(", "), &device.key[..12])),
+        ]));
+    }
+
+    lines
 }
 
 /// The `/` list for what's typed after the slash: prefix matches, then other substrings.

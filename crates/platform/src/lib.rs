@@ -4,6 +4,7 @@
 
 pub mod fs;
 pub mod lock;
+pub mod machine;
 pub mod paths;
 pub mod process;
 // Windows security calls are FFI throughout.

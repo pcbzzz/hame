@@ -11,6 +11,7 @@ use hame_proto::control::config::{
     ConfigResolve, ConfigSubscribe, ProjectAdd, ProjectList, ProjectRemove, Projects, Resolution,
     WorkspaceAdd, WorkspaceList, WorkspaceRemove, Workspaces,
 };
+use hame_proto::control::device::{DeviceStatus, NetworkCreate};
 use hame_proto::control::files::{FileMatches, FilesPicked, FilesSearch};
 use hame_proto::control::provider::{
     Models, ProviderAdd, ProviderList, ProviderModels, ProviderRemove, Providers,
@@ -109,6 +110,17 @@ impl Handler for ControlHandler {
             SessionCreate::NAME => call.run(async |p| self.create_session(p).await).await,
             BlobGet::NAME => call.run(async |p| self.blob(p).await).await,
             BlobPut::NAME => call.run(async |p| self.put_blob(p).await).await,
+            DeviceStatus::NAME => {
+                call.run(async |_: DeviceStatus| Ok(shared.devices.status().await))
+                    .await;
+            }
+            NetworkCreate::NAME => {
+                call.run(async |p: NetworkCreate| {
+                    self.local_only()?;
+                    shared.devices.create(&p.genesis).await
+                })
+                .await;
+            }
             FilesSearch::NAME => call.run(async |p| self.search_files(p).await).await,
             FilesPicked::NAME => {
                 call.run(async |p: FilesPicked| {

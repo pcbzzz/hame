@@ -2,15 +2,18 @@
 //! [`Action`]; the handler here runs it, calling the daemon where needed, and results come
 //! back as model updates.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use base64::Engine;
 use hame_client::Client;
+use hame_identity::{AdminSigner, Change, Device, DeviceKind, Operation, SoftwareKey};
 use hame_proto::control::DaemonStatus;
 use hame_proto::control::blob::BlobPut;
 use hame_proto::control::config::{PermissionMode, ProjectAdd};
+use hame_proto::control::device::{DeviceStatus, NetworkCreate};
 use hame_proto::control::files::FilesPicked;
 use hame_proto::control::provider::{
     ProviderAdd, ProviderModels, ProviderRemove, ProviderType, Secret,
@@ -129,6 +132,19 @@ pub enum Action {
         provider_type: ProviderType,
         url: Option<String>,
         secret: Secret,
+    },
+    /// Shows the device list, or offers to start a network.
+    Devices,
+    /// Asks for this machine's name and the admin key's passphrase.
+    NetworkForm {
+        key: String,
+        name: String,
+    },
+    CreateNetwork {
+        key: String,
+        name: String,
+        passphrase: Secret,
+        again: Secret,
     },
     /// Opens the picker of providers to remove.
     Logout,
@@ -370,6 +386,64 @@ impl App {
                     let project = client.call(ProjectAdd { path }).await?;
                     Ok(Some(Msg::Info(format!("Trusted {}", project.path))))
                 });
+            }
+            Action::Devices => self.spawn(|client| async move {
+                let devices = client.call(DeviceStatus {}).await?;
+                Ok(Some(Msg::Devices(devices)))
+            }),
+            Action::NetworkForm { key, name } => {
+                let form = Form::new("Start a network", move |values| {
+                    let mut values = values.into_iter();
+                    Action::CreateNetwork {
+                        key: key.clone(),
+                        name: values.next().unwrap_or_default(),
+                        passphrase: Secret::new(values.next().unwrap_or_default()),
+                        again: Secret::new(values.next().unwrap_or_default()),
+                    }
+                })
+                .body(
+                    "This device gets an admin key, which adds and removes your devices. It's \
+                     kept in a file encrypted with the passphrase.",
+                )
+                .field("Name", &name)
+                .secret("Passphrase")
+                .secret("Again");
+                self.views.push(Box::new(form));
+            }
+            Action::CreateNetwork {
+                key,
+                name,
+                passphrase,
+                again,
+            } => {
+                let path = self.admin_key.clone();
+                self.spawn(move |client| async move {
+                    anyhow::ensure!(!passphrase.expose().is_empty(), "Choose a passphrase");
+                    anyhow::ensure!(passphrase == again, "The passphrases don't match");
+                    let admin = tokio::task::spawn_blocking(move || admin_key(&path, &passphrase))
+                        .await??;
+
+                    let device = Device {
+                        key: key.parse().context("reading this machine's device key")?,
+                        name,
+                        kind: DeviceKind::Node,
+                        admin: Some(admin.key()),
+                    };
+                    let genesis = Operation {
+                        parents: BTreeSet::new(),
+                        change: Change::Genesis(device),
+                        signer: admin.key(),
+                    }
+                    .sign(&admin)
+                    .map_err(anyhow::Error::msg)?;
+                    let create = NetworkCreate {
+                        genesis: base64::engine::general_purpose::STANDARD
+                            .encode(genesis.to_bytes()),
+                    };
+                    let devices = client.call(create).await?;
+
+                    Ok(Some(Msg::Devices(devices)))
+                })
             }
             Action::Status => self.spawn(|client| async move {
                 let status = client.call(DaemonStatus {}).await?;
@@ -705,6 +779,20 @@ fn reasoning_menu(model: String, levels: Vec<String>) -> Menu {
         .collect();
 
     Menu::new(items).title(format!("Reasoning level for {model}"))
+}
+
+/// The admin key at `path`, made the first time. One already there is opened, never
+/// replaced: a network may already rely on it if an earlier attempt's answer was lost.
+fn admin_key(path: &Path, passphrase: &Secret) -> anyhow::Result<SoftwareKey> {
+    if path.exists() {
+        return SoftwareKey::open(path, passphrase.expose())
+            .with_context(|| format!("opening the admin key already at {}", path.display()));
+    }
+    let key = SoftwareKey::generate();
+    key.save(path, passphrase.expose())
+        .with_context(|| format!("writing {}", path.display()))?;
+
+    Ok(key)
 }
 
 /// Provider setup's first step: which kind of provider.

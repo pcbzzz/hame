@@ -7,6 +7,7 @@ mod commands;
 mod config;
 mod connection;
 mod device;
+mod devices;
 mod files;
 mod images;
 mod providers;
@@ -139,6 +140,8 @@ pub enum RunError {
     Http(LlmError),
     #[error("reading or making this machine's device key: {0}")]
     DeviceKey(secrets::SecretError),
+    #[error("loading the device list: {0}")]
+    Devices(#[from] devices::LoadError),
     #[error("{context}: {source}")]
     Io {
         context: String,
@@ -187,6 +190,7 @@ pub(crate) struct Shared {
     pub commands: Arc<commands::CommandService>,
     pub blobs: Blobs,
     pub files: Arc<files::FileIndex>,
+    pub devices: Arc<devices::DeviceService>,
 }
 
 /// A started daemon: the only one for its folders, recovered from the last run and
@@ -237,7 +241,7 @@ impl Daemon {
         }
 
         let (shutdown_tx, shutdown) = watch::channel(false);
-        let shared = Arc::new(Shared::new(options, store, blobs, shutdown_tx)?);
+        let shared = Arc::new(Shared::new(options, store, blobs, shutdown_tx).await?);
         // Turns the last daemon was in the middle of end as interrupted, and their commands
         // are stopped; paused ones continue (D73).
         let interrupted = shared.agents.recover().await?;
@@ -282,7 +286,7 @@ impl Daemon {
 
 impl Shared {
     /// Wires up the services every connection uses.
-    fn new(
+    async fn new(
         options: Options,
         store: Arc<Store>,
         blobs: Blobs,
@@ -331,6 +335,7 @@ impl Shared {
         let secrets = secret_store.open(&paths);
         let device = device::device_key(&*secrets).map_err(RunError::DeviceKey)?;
         info!(device = %device.public(), "this machine's device key");
+        let devices = Arc::new(devices::DeviceService::open(store.clone(), device).await?);
         let providers = Arc::new(providers::ProviderService::new(
             store.clone(),
             secrets,
@@ -395,6 +400,7 @@ impl Shared {
 
         Ok(Self {
             started: Instant::now(),
+            devices,
             shutdown,
             store,
             providers,
