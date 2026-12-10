@@ -51,10 +51,20 @@ What it carries, built or planned:
 
 - device list changes, including **revocations** (built)
 - grant revocations
-- presence: which nodes are online
-- session directory: which session lives on which node
-- node capabilities: OS, arch, GPU, Docker, and so on (used to pick a node by requirement, see [messaging.md](messaging.md))
+- presence: which nodes are online (in the snapshot)
+- session directory: which session lives on which node (in the snapshot)
+- node capabilities: OS and architecture in the snapshot; GPU, Docker and so on later (used to pick a node by requirement, see [messaging.md](messaging.md))
 - project registry: which project lives where on which node ([projects.md](projects.md))
+
+### The session directory and presence
+
+**Decided (D101):** each node publishes a **snapshot** of itself: its name, OS and architecture, its trusted projects, and its unarchived sessions (id, title, folder, state, model, when made), the newest 200. Only the node itself writes its snapshot, so there's nothing to merge: the others keep the newest one from each node.
+
+- **Signed by the node's device key,** with a number that only goes up (the time it was made, in milliseconds, or one more than the last). A node keeps a snapshot only if it verifies, its node is in the device list and its number beats the one held; a revoked node's snapshot is dropped.
+- **Sent on gossip** when the node's sessions or projects change (checked every two seconds), and at least once a minute as its **heartbeat.** A node is **online** while its newest snapshot is under three minutes old by its own clock; an offline node's sessions stay listed with its last known state.
+- **Caught up with the device list:** the sync exchange also swaps each node's snapshot number, and each side sends the snapshots the other lacks or has older.
+- **Kept in the store,** so the list is there straight after a restart.
+- **Clients read it from their own daemon** (`directory.list`), which adds its own snapshot fresh; `/resume` lists every node's sessions, and opening one on another node goes through the tunnel.
 
 **Catching up (built):** gossip only reaches nodes online at the time, so each node also catches up on the device list with every other node in it: on start and every five minutes. Over the `hame/sync/1` ALPN (listed devices only), the connecting node sends the ids of every operation it has and its addresses; the other answers with the operations it lacks, parents first, the ids it wants back, and its own addresses; the first sends those. Each remembers the other's addresses in the store, so nodes find each other on a network with no lookup service, even after a restart.
 

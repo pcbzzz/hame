@@ -61,3 +61,28 @@ impl NodeAddresses<'_> {
         Ok(())
     }
 }
+
+/// Each other node's newest snapshot for the session directory, as `hame-identity` encodes
+/// it.
+#[derive(Debug)]
+pub struct NodeSnapshots<'t>(pub(crate) &'t Tx<'t>);
+
+impl NodeSnapshots<'_> {
+    pub fn all(&self) -> Result<Vec<Vec<u8>>, StoreError> {
+        let mut stmt = self.0.conn.prepare("SELECT snapshot FROM node_snapshots")?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+
+        rows.collect::<Result<_, _>>().map_err(Into::into)
+    }
+
+    /// Replaces a node's snapshot.
+    pub fn set(&self, key: &[u8], snapshot: &[u8]) -> Result<(), StoreError> {
+        self.0.conn.execute(
+            "INSERT INTO node_snapshots (key, snapshot) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET snapshot = excluded.snapshot",
+            params![key, snapshot],
+        )?;
+
+        Ok(())
+    }
+}

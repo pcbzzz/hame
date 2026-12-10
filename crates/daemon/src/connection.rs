@@ -15,6 +15,7 @@ use hame_proto::control::config::{
 use hame_proto::control::device::{
     DeviceRevoke, DeviceStatus, NetworkCreate, NetworkJoin, PairApprove, PairInvite,
 };
+use hame_proto::control::directory::DirectoryList;
 use hame_proto::control::files::{FileMatches, FilesPicked, FilesSearch};
 use hame_proto::control::provider::{
     Models, ProviderAdd, ProviderList, ProviderModels, ProviderRemove, Providers,
@@ -147,6 +148,10 @@ impl Handler for ControlHandler {
                     shared.pairing.invite(&mut items).await
                 })
                 .await;
+            }
+            DirectoryList::NAME => {
+                call.run(async |_: DirectoryList| shared.directory.list().await)
+                    .await;
             }
             DeviceRevoke::NAME => {
                 call.run(async |p: DeviceRevoke| {

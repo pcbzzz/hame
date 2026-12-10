@@ -1,19 +1,31 @@
 //! Spreading device list changes at once (docs/architecture/networking.md#the-gossip-mesh-shared-state):
 //! your nodes share an iroh-gossip topic named after your user id, open only to listed
-//! devices, and every change signed here is broadcast on it.
+//! devices, which carries every device list change signed here and this node's snapshot
+//! for the session directory.
 
 use std::sync::Arc;
 
 use futures_util::StreamExt;
-use hame_identity::Signed;
+use hame_identity::{Signed, Snapshot};
 use iroh::Endpoint;
 use iroh_gossip::{Event, Gossip, GossipSender, TopicId};
+use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
 
 use crate::Shared;
 
 pub use iroh_gossip::ALPN as GOSSIP_ALPN;
+
+/// The largest gossip message: a snapshot of [`crate::directory`]'s most sessions.
+const MAX_MESSAGE: usize = 256 << 10;
+
+/// What travels on the topic, as postcard.
+#[derive(Debug, Serialize, Deserialize)]
+enum Message {
+    Change(Signed),
+    Snapshot(Snapshot),
+}
 
 #[derive(Debug)]
 pub(crate) struct Mesh {
@@ -25,7 +37,9 @@ pub(crate) struct Mesh {
 impl Mesh {
     pub(crate) fn new(endpoint: Endpoint) -> Self {
         Self {
-            gossip: Gossip::builder().spawn(endpoint),
+            gossip: Gossip::builder()
+                .max_message_size(MAX_MESSAGE)
+                .spawn(endpoint),
             topic: Mutex::default(),
         }
     }
@@ -61,14 +75,17 @@ impl Mesh {
                 match event {
                     Ok(Event::Received(message)) => {
                         let from = message.delivered_from;
-                        let Ok(op) = Signed::from_bytes(&message.content) else {
-                            continue;
-                        };
-                        match shared.devices.merge(vec![op]).await {
-                            Ok(0) => {}
-                            Ok(_) => info!(%from, "learned a device list change"),
-                            // Most likely its parents haven't reached here yet.
-                            Err(_) => crate::sync::spawn_with(Arc::clone(&shared), from),
+                        match postcard::from_bytes(&message.content) {
+                            Ok(Message::Change(op)) => match shared.devices.merge(vec![op]).await {
+                                Ok(0) => {}
+                                Ok(_) => info!(%from, "learned a device list change"),
+                                // Most likely its parents haven't reached here yet.
+                                Err(_) => crate::sync::spawn_with(Arc::clone(&shared), from),
+                            },
+                            Ok(Message::Snapshot(snapshot)) => {
+                                shared.directory.accept(snapshot).await;
+                            }
+                            Err(_) => debug!(%from, "an unreadable gossip message"),
                         }
                     }
                     Ok(event) => debug!("gossip: {event:?}"),
@@ -80,12 +97,22 @@ impl Mesh {
 
     /// Sends a change signed here to every node in the topic.
     pub(crate) async fn broadcast(&self, op: &Signed) {
+        self.send(Message::Change(op.clone())).await;
+    }
+
+    /// Sends this node's snapshot to every node in the topic.
+    pub(crate) async fn broadcast_snapshot(&self, snapshot: &Snapshot) {
+        self.send(Message::Snapshot(snapshot.clone())).await;
+    }
+
+    async fn send(&self, message: Message) {
         let topic = self.topic.lock().await;
         let Some(sender) = topic.as_ref() else {
             return;
         };
-        if let Err(e) = sender.broadcast(op.to_bytes().into()).await {
-            warn!("broadcasting a device list change: {e}");
+        let bytes = postcard::to_stdvec(&message).expect("gossip messages serialize");
+        if let Err(e) = sender.broadcast(bytes.into()).await {
+            warn!("broadcasting on your nodes' gossip: {e}");
         }
     }
 }

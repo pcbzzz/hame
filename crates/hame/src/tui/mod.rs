@@ -25,6 +25,7 @@ use hame_client::{ConnectOptions, Connection, FeedItem, SessionFeed};
 use hame_proto::control::Status;
 use hame_proto::control::config::{ConfigSubscribe, Resolution};
 use hame_proto::control::device::{DeviceKind, Devices};
+use hame_proto::control::directory::Directory;
 use hame_proto::control::files::{FileMatches, FilesSearch};
 use hame_proto::control::provider::{ProviderModelList, ProviderModels};
 use hame_proto::control::session::{
@@ -91,7 +92,8 @@ enum Msg {
     Tasks(SessionId, Vec<Task>),
     History(SessionId, Vec<EventRecord>),
     HistoryFailed(SessionId, String),
-    Sessions(Vec<SessionInfo>),
+    /// Every node's sessions, from the session directory.
+    Sessions(Directory),
     /// A draft became this session, its first message sent.
     Created(Box<SessionInfo>),
     /// The draft's folder isn't a project; the message waits on trusting it.
@@ -114,9 +116,12 @@ enum Msg {
     /// Connected to a node (`None`: this machine): its sessions and projects.
     Opened {
         connection: Arc<Connection>,
-        node: Option<String>,
+        /// The node's key and name.
+        node: Option<(String, String)>,
         sessions: Vec<SessionInfo>,
         projects: Vec<String>,
+        /// A session to open there in place of the node's menu.
+        then: Option<Box<SessionInfo>>,
     },
     /// Text to show in a pager, such as a pairing link.
     Show {
@@ -156,6 +161,8 @@ struct App {
     connection: Arc<Connection>,
     /// This machine's daemon, which manages your devices.
     local: Arc<Connection>,
+    /// The key of the node on screen when it isn't this machine.
+    on: Option<String>,
     options: ConnectOptions,
     tx: mpsc::UnboundedSender<Msg>,
     frames: Frames,
@@ -223,6 +230,7 @@ pub async fn run(options: ConnectOptions, start: Start) -> anyhow::Result<ExitCo
     let (frames, mut draws) = Frames::new();
     let mut app = App {
         local: Arc::clone(&connection),
+        on: None,
         connection,
         options,
         tx,
@@ -624,8 +632,8 @@ impl App {
                 self.model.history_failed();
                 self.model.error = Some(error);
             }
-            Msg::Sessions(sessions) => {
-                let menu = self.sessions_menu(sessions);
+            Msg::Sessions(directory) => {
+                let menu = self.sessions_menu(directory);
                 self.views.push(Box::new(menu));
             }
             Msg::Created(session) => self.show(Model::open(*session)),
@@ -682,7 +690,13 @@ impl App {
             Msg::Devices(devices) => {
                 let mut items = vec![Item::new("Add a device", Action::Invite)];
                 if self.model.node.is_some() {
-                    items.push(Item::new("Back to this machine", Action::OpenNode(None)));
+                    items.push(Item::new(
+                        "Back to this machine",
+                        Action::OpenNode {
+                            target: None,
+                            session: None,
+                        },
+                    ));
                 }
                 for device in &devices.devices {
                     let other = device.key != devices.key && device.kind == DeviceKind::Node;
@@ -690,7 +704,10 @@ impl App {
                         let target = Some((device.key.clone(), device.name.clone()));
                         items.push(Item::new(
                             format!("Open {}", device.name),
-                            Action::OpenNode(target),
+                            Action::OpenNode {
+                                target,
+                                session: None,
+                            },
                         ));
                     }
                 }
@@ -714,8 +731,11 @@ impl App {
                 node,
                 mut sessions,
                 projects,
+                then,
             } => {
                 self.connection = connection;
+                let (key, node) = node.unzip();
+                self.on = key;
                 if let Some((_, task)) = self.config.take() {
                     task.abort();
                 }
@@ -728,6 +748,9 @@ impl App {
                     self.here = project.clone();
                 }
                 self.model.node = node.clone();
+                if let Some(session) = then {
+                    return self.show(Model::open(*session));
+                }
                 self.show(Model::draft(self.here.clone()));
 
                 sessions.sort_by_key(|s| std::cmp::Reverse(s.created_at));

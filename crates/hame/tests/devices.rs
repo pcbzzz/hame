@@ -12,11 +12,14 @@ use hame_identity::{
     AdminSigner, Change, Device, DeviceKind, OpId, Operation, SoftwareKey, from_text, to_text,
 };
 use hame_proto::control::DaemonStatus;
+use hame_proto::control::config::ProjectAdd;
 use hame_proto::control::device::{
     DeviceRevoke, DeviceStatus, Devices, Invitation, NetworkCreate, NetworkJoin, PairApprove,
     PairInvite,
 };
+use hame_proto::control::directory::{Directory, DirectoryList};
 use hame_proto::control::provider::{ProviderAdd, ProviderType, Secret};
+use hame_proto::control::session::SessionCreate;
 use hame_proto::rpc::client::Error;
 use hame_proto::rpc::message::ErrorCode;
 
@@ -121,6 +124,46 @@ async fn a_device_added_on_one_node_reaches_the_others_while_they_run() {
         keys(&devices(&on_second).await),
         keys(&devices(&on_first).await)
     );
+}
+
+#[tokio::test]
+async fn a_session_started_on_one_node_is_listed_on_another() {
+    let (first, second) = (Home::new(), Home::new());
+    let admin = SoftwareKey::generate();
+    let (on_first, on_second) = (first.client().await, second.client().await);
+    start_network(&on_first, &admin).await;
+    pair(&on_first, &on_second, &admin).await;
+    let project = second.folder("app");
+    on_second
+        .call(ProjectAdd {
+            path: project.display().to_string(),
+        })
+        .await
+        .unwrap();
+
+    let session = on_second
+        .call(SessionCreate {
+            title: Some("on the second node".into()),
+            working_dir: project.display().to_string(),
+        })
+        .await
+        .unwrap();
+    let second_key = devices(&on_second).await.key;
+    let listed = |directory: &Directory| {
+        directory
+            .nodes
+            .iter()
+            .find(|n| n.key == second_key)
+            .is_some_and(|n| n.online && n.info.sessions.iter().any(|s| s.id == session.id))
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut directory = on_first.call(DirectoryList {}).await.unwrap();
+    while !listed(&directory) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        directory = on_first.call(DirectoryList {}).await.unwrap();
+    }
+
+    assert!(listed(&directory), "{directory:#?}");
 }
 
 #[tokio::test]

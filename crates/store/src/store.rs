@@ -11,7 +11,7 @@ use rusqlite::Connection;
 use crate::StoreError;
 use crate::commands::Commands;
 use crate::db::{Readers, Writer};
-use crate::devices::{DeviceOps, NodeAddresses};
+use crate::devices::{DeviceOps, NodeAddresses, NodeSnapshots};
 use crate::grants::Grants;
 use crate::models::Models;
 use crate::projects::Projects;
@@ -200,6 +200,10 @@ impl<'c> Tx<'c> {
 
     pub fn node_addresses(&self) -> NodeAddresses<'_> {
         NodeAddresses(self)
+    }
+
+    pub fn node_snapshots(&self) -> NodeSnapshots<'_> {
+        NodeSnapshots(self)
     }
 
     pub fn grants(&self) -> Grants<'_> {

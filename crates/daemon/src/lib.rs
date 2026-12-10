@@ -9,6 +9,7 @@ mod config;
 mod connection;
 mod device;
 mod devices;
+mod directory;
 mod files;
 mod gossip;
 mod images;
@@ -212,6 +213,7 @@ pub(crate) struct Shared {
     pub files: Arc<files::FileIndex>,
     pub devices: Arc<devices::DeviceService>,
     pub pairing: Arc<pairing::Pairing>,
+    pub directory: directory::Directory,
     pub addresses: addresses::Addresses,
     /// Where the user's other devices connect.
     pub endpoint: iroh::Endpoint,
@@ -291,6 +293,7 @@ impl Daemon {
         tokio::pin!(stop);
         tokio::spawn(remote::serve(Arc::clone(&self.shared)));
         tokio::spawn(sync::run(Arc::clone(&self.shared)));
+        tokio::spawn(directory::Directory::run(Arc::clone(&self.shared)));
         loop {
             tokio::select! {
                 accepted = self.listener.accept() => match accepted {
@@ -379,7 +382,7 @@ impl Shared {
             .bind(device.clone(), addresses.lookup())
             .await
             .map_err(RunError::Iroh)?;
-        let devices = Arc::new(devices::DeviceService::open(store.clone(), device).await?);
+        let devices = Arc::new(devices::DeviceService::open(store.clone(), device.clone()).await?);
         let pairing = Arc::new(pairing::Pairing::new(
             endpoint.clone(),
             Arc::clone(&devices),
@@ -391,6 +394,13 @@ impl Shared {
             connector,
         ));
         let config = config::ConfigService::start(&paths, home.clone(), store.clone());
+        let directory = directory::Directory::load(
+            store.clone(),
+            device,
+            Arc::clone(&devices),
+            Arc::clone(&config),
+        )
+        .await?;
         let frecency = paths.frecency();
         frecency
             .create_private_dir()
@@ -450,6 +460,7 @@ impl Shared {
         Ok(Self {
             started: Instant::now(),
             devices,
+            directory,
             mesh: gossip::Mesh::new(endpoint.clone()),
             pairing,
             addresses,

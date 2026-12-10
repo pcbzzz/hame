@@ -19,6 +19,7 @@ use hame_proto::control::config::{PermissionMode, ProjectAdd, ProjectList};
 use hame_proto::control::device::{
     DeviceRevoke, DeviceStatus, Invitation, NetworkCreate, NetworkJoin, PairApprove, PairInvite,
 };
+use hame_proto::control::directory::{Directory, DirectoryList, DirectoryNode};
 use hame_proto::control::files::FilesPicked;
 use hame_proto::control::provider::{
     ProviderAdd, ProviderModels, ProviderRemove, ProviderType, Secret,
@@ -176,7 +177,12 @@ pub enum Action {
         passphrase: Secret,
     },
     /// Puts another of your nodes on screen (`None`: this machine) with its sessions.
-    OpenNode(Option<(String, String)>),
+    OpenNode {
+        /// Its key and name; `None` is this machine.
+        target: Option<(String, String)>,
+        /// A session to open there in place of the node's menu.
+        session: Option<Box<SessionInfo>>,
+    },
     /// A draft in one of the node on screen's projects.
     NewDraftIn(String),
     /// Signs the add of a device that used the link.
@@ -269,13 +275,9 @@ impl App {
             Action::TrustAndSend(input) => self.create(input, true),
             Action::Restore(text) => self.composer.set(&text),
             Action::NewDraft => self.show(Model::draft(self.here.clone())),
-            Action::ListSessions => self.spawn(|client| async move {
-                let list = client
-                    .call(SessionList {
-                        include_archived: false,
-                    })
-                    .await?;
-                Ok(Some(Msg::Sessions(list.sessions)))
+            Action::ListSessions => self.spawn_local(|client| async move {
+                let directory = client.call(DirectoryList {}).await?;
+                Ok(Some(Msg::Sessions(directory)))
             }),
             Action::Open(session) => self.show(Model::open(*session)),
             Action::Help => self.views.push(Box::new(Pager::help(&self.keymap))),
@@ -652,12 +654,13 @@ impl App {
                     Ok(Some(Msg::Info(format!("Removed {name}"))))
                 })
             }
-            Action::OpenNode(target) => {
+            Action::OpenNode { target, session } => {
                 let (tx, options) = (self.tx.clone(), self.options.clone());
-                let (options, node) = match target {
-                    Some((key, name)) => (options.node(key), Some(name)),
-                    None => (options, None),
+                let options = match &target {
+                    Some((key, _)) => options.node(key),
+                    None => options,
                 };
+                let node = target;
                 tokio::spawn(async move {
                     let opened = async {
                         let connection = Arc::new(Connection::open(options).await?);
@@ -672,6 +675,7 @@ impl App {
                             node,
                             sessions,
                             projects: projects.into_iter().map(|p| p.path).collect(),
+                            then: session,
                         })
                     };
                     let msg = opened
@@ -989,16 +993,40 @@ impl App {
     }
 
     /// The `/resume` picker: this folder's sessions first, then the rest, newest first.
-    pub(super) fn sessions_menu(&self, mut sessions: Vec<SessionInfo>) -> Menu {
-        let here = &self.here;
-        sessions.sort_by_key(|s| (s.working_dir != *here, std::cmp::Reverse(s.created_at)));
-        let items = sessions
-            .into_iter()
-            .map(|s| {
+    /// This machine's sessions, the folder on screen's first, then each other node's.
+    pub(super) fn sessions_menu(&self, directory: Directory) -> Menu {
+        let mut items = Vec::new();
+        for node in directory.nodes {
+            let DirectoryNode {
+                key,
+                this,
+                online,
+                info,
+                ..
+            } = node;
+            let mut sessions = info.sessions;
+            let here = &self.here;
+            sessions.sort_by_key(|s| (s.working_dir != *here, std::cmp::Reverse(s.created_at)));
+            let target = (!this).then(|| (key.clone(), info.name.clone()));
+            let on_screen = self.on.as_ref() == target.as_ref().map(|(key, _)| key);
+            for s in sessions {
                 let title = s.title.clone().unwrap_or_else(|| "untitled".into());
-                Item::new(title, Action::Open(Box::new(s.clone()))).detail(s.working_dir)
-            })
-            .collect();
+                let detail = match (this, online) {
+                    (true, _) => s.working_dir.clone(),
+                    (false, true) => format!("{}: {}", info.name, s.working_dir),
+                    (false, false) => format!("{} (offline): {}", info.name, s.working_dir),
+                };
+                let session = Box::new(s);
+                let action = match on_screen {
+                    true => Action::Open(session),
+                    false => Action::OpenNode {
+                        target: target.clone(),
+                        session: Some(session),
+                    },
+                };
+                items.push(Item::new(title, action).detail(detail));
+            }
+        }
 
         Menu::new(items).title("Resume a session").filterable()
     }

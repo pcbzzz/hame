@@ -1,12 +1,12 @@
-//! Catching up on the device list with your other nodes
-//! (docs/architecture/networking.md#the-gossip-mesh-shared-state), for changes gossip didn't
+//! Catching up on the device list and the session directory with your other nodes
+//! (docs/architecture/networking.md#the-gossip-mesh-shared-state), for what gossip didn't
 //! bring: on start, every few minutes, and when a gossiped change arrives before its
 //! parents, each node swaps operation ids with another and sends what the other lacks.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use hame_identity::{DeviceKey, Have, Missing, Signed};
+use hame_identity::{Back, DeviceKey, Have, Missing};
 use iroh::endpoint::{RecvStream, SendStream};
 use tracing::{debug, info};
 
@@ -27,6 +27,7 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) async fn run(shared: Arc<Shared>) {
     loop {
         shared.mesh.join(&shared).await;
+        crate::directory::Directory::tick(&shared).await;
         all(&shared).await;
         tokio::time::sleep(INTERVAL).await;
     }
@@ -61,6 +62,7 @@ async fn with(shared: &Shared, node: DeviceKey) -> anyhow::Result<usize> {
 
     let have = Have {
         ids: shared.devices.ids().await,
+        snapshots: shared.directory.numbers().await,
         addrs: own_addrs(shared),
     };
     write(&mut send, &have).await?;
@@ -71,8 +73,14 @@ async fn with(shared: &Shared, node: DeviceKey) -> anyhow::Result<usize> {
         .merge(missing.ops)
         .await
         .map_err(|e| anyhow::anyhow!(e.message))?;
-    let wanted = shared.devices.ops(|id| missing.want.contains(id)).await?;
-    write(&mut send, &wanted).await?;
+    for snapshot in missing.snapshots {
+        shared.directory.accept(snapshot).await;
+    }
+    let back = Back {
+        ops: shared.devices.ops(|id| missing.want.contains(id)).await?,
+        snapshots: shared.directory.newer(&missing.numbers).await,
+    };
+    write(&mut send, &back).await?;
     send.finish()?;
     let _ = send.stopped().await;
     // Closed here, or it idles open and the endpoint waits on it when the daemon stops.
@@ -95,16 +103,21 @@ pub(crate) async fn answer(
         let missing = Missing {
             ops: shared.devices.ops(|id| !have.ids.contains(id)).await?,
             want: have.ids.difference(&ours).copied().collect(),
+            snapshots: shared.directory.newer(&have.snapshots).await,
+            numbers: shared.directory.numbers().await,
             addrs: own_addrs(shared),
         };
         write(&mut send, &missing).await?;
 
-        let wanted: Vec<Signed> = read(&mut recv).await?;
+        let back: Back = read(&mut recv).await?;
         let new = shared
             .devices
-            .merge(wanted)
+            .merge(back.ops)
             .await
             .map_err(|e| anyhow::anyhow!(e.message))?;
+        for snapshot in back.snapshots {
+            shared.directory.accept(snapshot).await;
+        }
         anyhow::Ok(new)
     };
 

@@ -5,6 +5,7 @@ mod admin;
 mod fixed;
 mod log;
 mod pair;
+mod snapshot;
 mod sync;
 mod text;
 
@@ -13,5 +14,6 @@ pub use hame_proto::control::device::DeviceKind;
 pub use iroh_base::{PublicKey as DeviceKey, SecretKey as DeviceSecret};
 pub use log::{Change, Device, Log, LogError, OpId, Operation, Signed, UserId};
 pub use pair::{BadLink, JoinReply, JoinRequest, Link, Token};
-pub use sync::{Have, Missing};
+pub use snapshot::Snapshot;
+pub use sync::{Back, Have, Missing};
 pub use text::{TextError, from_text, to_text};

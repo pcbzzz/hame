@@ -4,6 +4,7 @@
 pub mod blob;
 pub mod config;
 pub mod device;
+pub mod directory;
 pub mod files;
 pub mod provider;
 pub mod session;
