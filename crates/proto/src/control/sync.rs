@@ -33,6 +33,8 @@ pub struct ProjectReceive {
     pub branch: Option<String>,
     /// The source's HEAD commit.
     pub head: String,
+    /// The tree of the source's working tree.
+    pub tree: String,
     /// The commit of the source's working tree, under `refs/hame/worktree`.
     pub worktree: String,
 }

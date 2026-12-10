@@ -48,14 +48,16 @@ impl ProjectSync {
             .map_or_else(|| find_project(&projects, project), Ok)
             .map_err(invalid)?;
         let node = self.directory.node(to).await.map_err(invalid)?;
-        let repo = Repo::open(&project.path, &self.helpers).await?;
+        let (repo, head) = Repo::open(&project.path, &self.helpers).await?;
 
+        let (tree, worktree) = repo.write_worktree(&head.commit).await?;
         let offer = ProjectReceive {
             project: project.id,
             name: file_name(&project.path),
-            branch: repo.branch().await,
-            head: repo.head().await?,
-            worktree: repo.write_worktree().await?,
+            branch: head.branch,
+            head: head.commit,
+            tree,
+            worktree,
         };
         let connection = self
             .endpoint
@@ -93,17 +95,20 @@ impl ProjectSync {
         let copy = projects.iter().find(|p| p.id == offer.project).cloned();
 
         let (repo, first_copy) = match &copy {
-            Some(project) => (self.check_unchanged(project).await?, false),
+            Some(project) => {
+                let repo = self.check_unchanged(project).await?;
+                repo.fetch(&remote, &url).await?;
+                (repo, false)
+            }
             None => (
                 self.clone_into_workspace(&offer, &url, &remote).await?,
                 true,
             ),
         };
-        repo.fetch(&remote, &url).await?;
         repo.apply(&offer).await?;
 
-        let tree = repo.tree_of(&offer.worktree).await?;
-        let (id, head, path) = (offer.project, offer.head.clone(), repo.dir.clone());
+        let (id, path) = (offer.project, repo.dir.clone());
+        let (head, tree) = (offer.head, offer.tree);
         self.store
             .write(move |w| {
                 if first_copy {
@@ -119,9 +124,10 @@ impl ProjectSync {
         })
     }
 
-    /// The copy, if it's as hame last wrote it.
+    /// The copy, if it's as hame last wrote it. Leaves its scratch index matching the disk,
+    /// for [`Repo::apply`].
     async fn check_unchanged(&self, project: &ProjectInfo) -> Result<Repo, ErrorBody> {
-        let repo = Repo::open(&project.path, &self.helpers).await?;
+        let (repo, current) = Repo::open(&project.path, &self.helpers).await?;
         let id = project.id;
         let Some((head, tree)) = self
             .store
@@ -134,7 +140,7 @@ impl ProjectSync {
             )));
         };
 
-        if repo.head().await? != head || repo.worktree_tree().await? != tree {
+        if current.commit != head || repo.worktree_tree().await? != tree {
             return Err(conflict(format!(
                 "{} changed since the last sync (new commits or edits); commit there and \
                  fetch instead, so nothing is lost",
@@ -145,7 +151,8 @@ impl ProjectSync {
         Ok(repo)
     }
 
-    /// Clones the source into this node's default workspace, under the project's name.
+    /// Clones the source into this node's default workspace, under the project's name,
+    /// fetching its working tree commit too and checking nothing out.
     async fn clone_into_workspace(
         &self,
         offer: &ProjectReceive,
@@ -164,15 +171,29 @@ impl ProjectSync {
             )));
         }
 
+        let git_dir = dest.join(".git");
+        let worktree = format!("remote.{remote}.fetch=+{WORKTREE_REF}:{INCOMING_REF}");
         let dest = dest.display().to_string();
         git(Path::new(&workspace.path), &self.helpers)
-            .args(&["clone", "-q", "--origin", remote, url, &dest])
+            .args(&[
+                "clone",
+                "-q",
+                "--no-checkout",
+                "--origin",
+                remote,
+                "--config",
+                &worktree,
+                url,
+                &dest,
+            ])
             .run()
             .await?;
 
         Ok(Repo {
             dir: dest,
             helpers: self.helpers.clone(),
+            index: git_dir.join("index"),
+            scratch: git_dir.join("hame-index"),
         })
     }
 }
@@ -181,115 +202,123 @@ impl ProjectSync {
 struct Repo {
     dir: String,
     helpers: PathBuf,
+
+    /// The repo's index, which hame only changes by resetting it to HEAD.
+    index: PathBuf,
+    /// An index of hame's own for reading and writing the working tree.
+    scratch: PathBuf,
+}
+
+/// What a repo has checked out.
+struct Head {
+    commit: String,
+    /// `None` when HEAD is detached.
+    branch: Option<String>,
 }
 
 impl Repo {
-    /// The repo at `dir`, which must be its top folder.
-    async fn open(dir: &str, helpers: &Path) -> Result<Self, ErrorBody> {
-        let repo = Self {
-            dir: dir.to_string(),
-            helpers: helpers.to_path_buf(),
-        };
-        let top = repo
-            .git(&["rev-parse", "--show-toplevel"])
+    /// The repo at `dir`, which must be its top folder and have a commit, and its HEAD.
+    async fn open(dir: &str, helpers: &Path) -> Result<(Self, Head), ErrorBody> {
+        let output = git(Path::new(dir), helpers)
+            .args(&[
+                "rev-parse",
+                "--show-toplevel",
+                "--git-path",
+                "index",
+                "--git-path",
+                "hame-index",
+                "HEAD",
+                "--symbolic-full-name",
+                "HEAD",
+            ])
+            .run()
             .await
             .map_err(|_| {
                 invalid(format!(
-                    "{dir} isn't a git repo; only git repos sync so far"
+                    "{dir} isn't a git repo with a commit; only those sync so far"
                 ))
             })?;
-        if dunce::canonicalize(&top).ok() != dunce::canonicalize(dir).ok() {
+        let [top, index, scratch, commit, symbolic] = output.lines().collect::<Vec<_>>()[..] else {
+            return Err(ErrorBody::new(
+                ErrorCode::Internal,
+                format!("git rev-parse gave {output:?}"),
+            ));
+        };
+        if dunce::canonicalize(top).ok() != dunce::canonicalize(dir).ok() {
             return Err(invalid(format!(
                 "{dir} is inside the git repo at {top}, not its top"
             )));
         }
 
-        Ok(repo)
-    }
+        let repo = Self {
+            dir: dir.to_string(),
+            helpers: helpers.to_path_buf(),
+            index: Path::new(dir).join(index),
+            scratch: Path::new(dir).join(scratch),
+        };
+        let head = Head {
+            commit: commit.to_string(),
+            branch: symbolic.strip_prefix("refs/heads/").map(str::to_string),
+        };
 
-    async fn head(&self) -> Result<String, ErrorBody> {
-        self.git(&["rev-parse", "HEAD"])
-            .await
-            .map_err(|_| invalid(format!("{} has no commits yet", self.dir)))
-    }
-
-    async fn branch(&self) -> Option<String> {
-        self.git(&["symbolic-ref", "-q", "--short", "HEAD"])
-            .await
-            .ok()
+        Ok((repo, head))
     }
 
     /// The tree of the working tree as it is: tracked changes and new files, ignores
-    /// respected. Written through a temporary index, so yours is untouched.
+    /// respected. Built in the scratch index, from a copy of the repo's so unchanged files
+    /// aren't read again; the scratch index is left matching the disk.
     async fn worktree_tree(&self) -> Result<String, ErrorBody> {
-        let index = self.git(&["rev-parse", "--git-path", "hame-index"]).await?;
-        let index = Path::new(&self.dir).join(index);
-        let _ = std::fs::remove_file(&index);
-
-        let tree = async {
-            let with_index = |args: &[&str]| {
-                let mut command = git(Path::new(&self.dir), &self.helpers);
-                command.0.env("GIT_INDEX_FILE", &index).args(args);
-                command
-            };
-            if self.head().await.is_ok() {
-                with_index(&["read-tree", "HEAD"]).run().await?;
-            }
-            with_index(&["add", "-A"]).run().await?;
-            with_index(&["write-tree"]).run().await
+        let _ = std::fs::remove_file(&self.scratch);
+        match std::fs::copy(&self.index, &self.scratch) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(unavailable(format!("copying the git index: {e}"))),
         }
-        .await;
-        let _ = std::fs::remove_file(&index);
 
-        tree
+        self.scratch_git(&["add", "-A"]).await?;
+        self.scratch_git(&["write-tree"]).await
     }
 
-    /// Commits the working tree on top of HEAD under [`WORKTREE_REF`].
-    async fn write_worktree(&self) -> Result<String, ErrorBody> {
-        let (tree, head) = (self.worktree_tree().await?, self.head().await?);
-        let commit = git(Path::new(&self.dir), &self.helpers)
-            .args(&[
-                "commit-tree",
-                &tree,
-                "-p",
-                &head,
-                "-m",
-                "hame: working tree",
-            ])
-            .run()
+    /// Commits the working tree on top of `head` under [`WORKTREE_REF`]; the tree and
+    /// the commit.
+    async fn write_worktree(&self, head: &str) -> Result<(String, String), ErrorBody> {
+        let tree = self.worktree_tree().await;
+        let _ = std::fs::remove_file(&self.scratch);
+        let tree = tree?;
+
+        let message = "hame: working tree";
+        let commit = self
+            .git(&["commit-tree", &tree, "-p", head, "-m", message])
             .await?;
         self.git(&["update-ref", WORKTREE_REF, &commit]).await?;
 
-        Ok(commit)
+        Ok((tree, commit))
     }
 
     /// Fetches the source's branches and working tree commit.
     async fn fetch(&self, remote: &str, url: &str) -> Result<(), ErrorBody> {
-        if self.git(&["remote", "get-url", remote]).await.is_err() {
-            self.git(&["remote", "add", remote, url]).await?;
-        }
         let branches = format!("+refs/heads/*:refs/remotes/{remote}/*");
         let worktree = format!("+{WORKTREE_REF}:{INCOMING_REF}");
 
-        self.git(&["fetch", "-q", remote, &branches, &worktree])
+        self.git(&["fetch", "-q", url, &branches, &worktree])
             .await
             .map(|_| ())
     }
 
     /// Puts the source's working tree on disk, then its branch and commit as HEAD, leaving
-    /// the working tree's changes uncommitted as they were on the source.
+    /// the working tree's changes uncommitted as they were on the source. The scratch
+    /// index must match the disk, or be absent for a copy with nothing checked out, so
+    /// files the source has since deleted are removed too.
     async fn apply(&self, offer: &ProjectReceive) -> Result<(), ErrorBody> {
-        // From an index matching the disk, so files the last sync wrote and the source has
-        // since deleted are removed too.
-        let current = self.worktree_tree().await?;
-        self.git(&["read-tree", "--reset", &current]).await?;
-        self.git(&["read-tree", "--reset", "-u", &offer.worktree])
-            .await?;
+        let written = self
+            .scratch_git(&["read-tree", "--reset", "-u", &offer.worktree])
+            .await;
+        let _ = std::fs::remove_file(&self.scratch);
+        written?;
 
         match &offer.branch {
             Some(branch) => {
                 let branch = format!("refs/heads/{branch}");
-                self.git(&["update-ref", &branch, &offer.head]).await?;
                 self.git(&["symbolic-ref", "HEAD", &branch]).await?;
             }
             None => {
@@ -297,12 +326,15 @@ impl Repo {
                     .await?;
             }
         }
-        self.git(&["reset", "-q"]).await.map(|_| ())
+        // Moves the branch HEAD names and resets the index to it.
+        self.git(&["reset", "-q", &offer.head]).await.map(|_| ())
     }
 
-    async fn tree_of(&self, commit: &str) -> Result<String, ErrorBody> {
-        self.git(&["rev-parse", &format!("{commit}^{{tree}}")])
-            .await
+    async fn scratch_git(&self, args: &[&str]) -> Result<String, ErrorBody> {
+        let mut command = git(Path::new(&self.dir), &self.helpers);
+        command.0.env("GIT_INDEX_FILE", &self.scratch);
+
+        command.args(args).run().await
     }
 
     async fn git(&self, args: &[&str]) -> Result<String, ErrorBody> {
@@ -317,6 +349,9 @@ impl Repo {
 /// its commits never leave hame's own refs, and its reflog entries are hame's doing.
 /// Without an identity, git guesses an email from the host name, and that lookup can take
 /// 5 s (measured, mDNS timing out).
+/// Each command starts as few processes as it can, since on Windows each costs about
+/// 0.2 s (measured): no automatic maintenance after a fetch, which the user's own git
+/// commands still run.
 fn git(dir: &Path, helpers: &Path) -> Git {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let path = std::env::join_paths(
@@ -325,6 +360,7 @@ fn git(dir: &Path, helpers: &Path) -> Git {
     .expect("PATH entries join");
     let mut command = Command::new("git");
     command
+        .args(["-c", "maintenance.auto=false"])
         .current_dir(dir)
         .env("PATH", path)
         .env("GIT_TERMINAL_PROMPT", "0")
