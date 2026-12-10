@@ -223,6 +223,9 @@ fn git(home: &Home, dir: &std::path::Path) -> std::process::Command {
         "user.name=test",
         "-c",
         "user.email=test@example.com",
+        // Git for Windows turns line endings to CRLF on checkout by default.
+        "-c",
+        "core.autocrlf=false",
     ]);
 
     git
