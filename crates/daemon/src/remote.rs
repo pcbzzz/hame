@@ -88,7 +88,23 @@ pub(crate) async fn serve(shared: Arc<Shared>) {
             if connection.alpn() == SYNC_ALPN {
                 return sync::answer(&shared, peer, send, recv).await;
             }
-            connection::serve_remote(tokio::io::join(recv, send), shared).await;
+            // A device revoked while connected is cut off too.
+            let mut changes = shared.devices.changes();
+            let revoked = async {
+                while changes.changed().await.is_ok() {
+                    if !shared.devices.contains(peer).await {
+                        return;
+                    }
+                }
+                std::future::pending().await
+            };
+            tokio::select! {
+                () = connection::serve_remote(tokio::io::join(recv, send), Arc::clone(&shared)) => {}
+                () = revoked => {
+                    info!(%peer, "closed a revoked device's connection");
+                    connection.close(2u32.into(), b"this device was removed");
+                }
+            }
         });
     }
 }

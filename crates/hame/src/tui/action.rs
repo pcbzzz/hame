@@ -17,7 +17,7 @@ use hame_proto::control::DaemonStatus;
 use hame_proto::control::blob::BlobPut;
 use hame_proto::control::config::{PermissionMode, ProjectAdd, ProjectList};
 use hame_proto::control::device::{
-    DeviceStatus, Invitation, NetworkCreate, NetworkJoin, PairApprove, PairInvite,
+    DeviceRevoke, DeviceStatus, Invitation, NetworkCreate, NetworkJoin, PairApprove, PairInvite,
 };
 use hame_proto::control::files::FilesPicked;
 use hame_proto::control::provider::{
@@ -163,6 +163,18 @@ pub enum Action {
     },
     /// Makes a pairing link and waits for a device to use it.
     Invite,
+    /// Asks for the passphrase to remove a device for good.
+    RemoveForm {
+        key: String,
+        name: String,
+        heads: String,
+    },
+    Revoke {
+        key: String,
+        name: String,
+        heads: String,
+        passphrase: Secret,
+    },
     /// Puts another of your nodes on screen (`None`: this machine) with its sessions.
     OpenNode(Option<(String, String)>),
     /// A draft in one of the node on screen's projects.
@@ -596,6 +608,48 @@ impl App {
                     client.call(approve).await?;
 
                     Ok(Some(Msg::Info(format!("Added {name}"))))
+                })
+            }
+            Action::RemoveForm { key, name, heads } => {
+                let title = format!("Remove {name}?");
+                let form = Form::new(title, move |values| Action::Revoke {
+                    key: key.clone(),
+                    name: name.clone(),
+                    heads: heads.clone(),
+                    passphrase: Secret::new(values.into_iter().next().unwrap_or_default()),
+                })
+                .body(
+                    "It loses access to your other devices for good: a removed device can't be \
+                     added back, only set up again as a new one.",
+                )
+                .secret("Passphrase");
+                self.views.push(Box::new(form));
+            }
+            Action::Revoke {
+                key,
+                name,
+                heads,
+                passphrase,
+            } => {
+                let path = self.admin_key.clone();
+                self.spawn_local(move |client| async move {
+                    anyhow::ensure!(path.exists(), "This device isn't an admin");
+                    let admin = tokio::task::spawn_blocking(move || {
+                        SoftwareKey::open(&path, passphrase.expose())
+                    })
+                    .await??;
+
+                    let revoke = Operation {
+                        parents: from_text(&heads, "operation ids")?,
+                        change: Change::Revoke(key.parse().context("reading the device key")?),
+                        signer: admin.key(),
+                    }
+                    .sign(&admin)
+                    .map_err(anyhow::Error::msg)?;
+                    let operation = to_text(&revoke);
+                    client.call(DeviceRevoke { operation }).await?;
+
+                    Ok(Some(Msg::Info(format!("Removed {name}"))))
                 })
             }
             Action::OpenNode(target) => {

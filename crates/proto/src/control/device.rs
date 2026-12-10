@@ -49,6 +49,9 @@ pub struct Devices {
     /// The network's user id, once one exists.
     pub user: Option<String>,
     pub devices: Vec<Device>,
+    /// The operations a change signed now builds on, as `hame-identity` encodes them
+    /// (postcard, then base64).
+    pub heads: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,4 +131,17 @@ impl crate::rpc::Streaming for NetworkJoin {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinCode {
     pub code: String,
+}
+
+/// Removes a device for good with the revocation a client signed (postcard, then base64).
+/// Local clients only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceRevoke {
+    pub operation: String,
+}
+
+impl Method for DeviceRevoke {
+    type Service = Control;
+    const NAME: &'static str = "device.revoke";
+    type Output = crate::rpc::Done;
 }

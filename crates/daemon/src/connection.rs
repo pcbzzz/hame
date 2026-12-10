@@ -13,7 +13,7 @@ use hame_proto::control::config::{
     WorkspaceAdd, WorkspaceList, WorkspaceRemove, Workspaces,
 };
 use hame_proto::control::device::{
-    DeviceStatus, NetworkCreate, NetworkJoin, PairApprove, PairInvite,
+    DeviceRevoke, DeviceStatus, NetworkCreate, NetworkJoin, PairApprove, PairInvite,
 };
 use hame_proto::control::files::{FileMatches, FilesPicked, FilesSearch};
 use hame_proto::control::provider::{
@@ -143,6 +143,16 @@ impl Handler for ControlHandler {
                 call.run_stream(async |_: PairInvite, mut items| {
                     self.local_only()?;
                     shared.pairing.invite(&mut items).await
+                })
+                .await;
+            }
+            DeviceRevoke::NAME => {
+                call.run(async |p: DeviceRevoke| {
+                    self.local_only()?;
+                    let op = decode(&p.operation, "operation")?;
+                    shared.devices.revoke(op).await?;
+                    tokio::spawn(crate::sync::all_owned(Arc::clone(shared)));
+                    Ok(Done {})
                 })
                 .await;
             }

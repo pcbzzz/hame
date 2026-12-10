@@ -61,8 +61,8 @@ A server that decides who is who can be compromised into adding an attacker's de
 
 ## Revocation
 
-- Sign a new device list with the device moved to the revoked set. It gossips to every node.
-- **Revocation must spread fast.** Nodes should check for newer device lists often, and reject revoked keys on existing connections as well as new ones.
+- **Removing a device (built):** "Remove <device>" in `/devices` signs a revoke operation with this device's admin key (`device.revoke`, local clients only; this machine is removed from another device). It spreads like every change, and a node closes a revoked device's open connections as well as refusing new ones.
+- **Revocation must spread fast.** Every change is pushed to each node at once, and nodes catch up on start and every five minutes ([networking.md](networking.md#the-gossip-mesh-shared-state)).
 - **Revocations are final.** A revoked device can't sign itself back in. Two admin devices that revoke each other are both out; you go on from another admin or start over.
 - A stolen device of your own can reach your nodes until revoked, within what each node lets it do (above).
 

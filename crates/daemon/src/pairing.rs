@@ -255,6 +255,7 @@ impl Pairing {
             reply = read::<JoinReply>(&mut recv) => reply.map_err(|e| unavailable(e.to_string()))?,
             error = items.cancelled() => return Err(error),
         };
+        connection.close(0u32.into(), b"done");
 
         match reply {
             JoinReply::Joined(ops) => self.devices.join(ops).await.map(|_| Done {}),

@@ -118,7 +118,7 @@ A waiting item shows a clickable `[send now]`, the same as Ctrl+Enter, for termi
 | /approve | Run the call auto mode last blocked: sends "I approve the blocked … call" as the person's message, which the reviewer sees when the agent tries again | `input.send` |
 | /trust | Trust this folder as a project | — |
 | /login, /logout | Add or remove a provider: pick a type, paste the key at a hidden prompt | — (`provider.add`/`remove` exist) |
-| /devices | Your devices, "Add a device" (shows a link, then the request with its code to approve with your passphrase) and "Open <node>", which puts that node on screen with its projects to start in and sessions to resume, its name before the folder in the footer; on a machine in no network, start one or join with a link | — (`device.status`, `network.create`, `pair.invite`, `pair.approve`, `network.join`) |
+| /devices | Your devices, "Add a device" (shows a link, then the request with its code to approve with your passphrase) "Remove <device>" (for good, with your passphrase) and "Open <node>", which puts that node on screen with its projects to start in and sessions to resume, its name before the folder in the footer; on a machine in no network, start one or join with a link | — (`device.status`, `network.create`, `pair.invite`, `pair.approve`, `network.join`) |
 | /status | Daemon, session, model, mode and context | — |
 | /tasks, /export, /raw, /help, /exit | As named | — |
 | /cd \<dir\> | Move the session's current folder | `session.set_dir` |

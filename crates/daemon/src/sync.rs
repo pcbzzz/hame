@@ -74,6 +74,8 @@ async fn with(shared: &Shared, node: DeviceKey) -> anyhow::Result<usize> {
     write(&mut send, &wanted).await?;
     send.finish()?;
     let _ = send.stopped().await;
+    // Closed here, or it idles open and the endpoint waits on it when the daemon stops.
+    connection.close(0u32.into(), b"done");
 
     Ok(new)
 }

@@ -13,7 +13,8 @@ use hame_identity::{
 };
 use hame_proto::control::DaemonStatus;
 use hame_proto::control::device::{
-    DeviceStatus, Devices, Invitation, NetworkCreate, NetworkJoin, PairApprove, PairInvite,
+    DeviceRevoke, DeviceStatus, Devices, Invitation, NetworkCreate, NetworkJoin, PairApprove,
+    PairInvite,
 };
 use hame_proto::control::provider::{ProviderAdd, ProviderType, Secret};
 use hame_proto::rpc::client::Error;
@@ -100,6 +101,43 @@ async fn a_node_that_was_down_learns_of_a_device_added_meanwhile() {
         keys(&devices(&on_second).await),
         keys(&devices(&on_first).await)
     );
+}
+
+#[tokio::test]
+async fn a_removed_device_is_cut_off_including_a_connection_it_has_open() {
+    let (inviter, joiner) = (Home::new(), Home::new());
+    let (inviting, joining) = (inviter.client().await, joiner.client().await);
+    let admin = SoftwareKey::generate();
+    start_network(&inviting, &admin).await;
+    pair(&inviting, &joining, &admin).await;
+    let on_inviter = devices(&inviting).await;
+    let through = ConnectOptions::new(joiner.paths(), "test").node(&on_inviter.key);
+    let open = Client::connect(through.clone()).await.unwrap();
+    open.call(DaemonStatus {}).await.unwrap();
+
+    let joiner_key = devices(&joining).await.key;
+    let revoke = Operation {
+        parents: from_text(&on_inviter.heads, "heads").unwrap(),
+        change: Change::Revoke(joiner_key.parse().unwrap()),
+        signer: admin.key(),
+    }
+    .sign(&admin)
+    .unwrap();
+    inviting
+        .call(DeviceRevoke {
+            operation: to_text(&revoke),
+        })
+        .await
+        .unwrap();
+    let after = tokio::time::timeout(Duration::from_secs(10), open.call(DaemonStatus {})).await;
+    let again = Client::connect(through).await;
+
+    assert!(
+        matches!(after, Ok(Err(_))),
+        "the open connection still works: {after:?}"
+    );
+    assert!(again.is_err(), "a removed device connected again");
+    assert_eq!(devices(&inviting).await.devices.len(), 1);
 }
 
 /// Pairs `joining`'s daemon into the network `inviting`'s daemon is in, approved with

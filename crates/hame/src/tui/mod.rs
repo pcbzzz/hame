@@ -694,6 +694,16 @@ impl App {
                         ));
                     }
                 }
+                for device in devices.devices.iter().filter(|d| d.key != devices.key) {
+                    items.push(Item::new(
+                        format!("Remove {}", device.name),
+                        Action::RemoveForm {
+                            key: device.key.clone(),
+                            name: device.name.clone(),
+                            heads: devices.heads.clone(),
+                        },
+                    ));
+                }
                 let menu = Menu::new(items)
                     .title("Devices")
                     .body(&device_text(&devices));

@@ -5,11 +5,11 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use hame_identity::{Change, DeviceKey, DeviceKind, DeviceSecret, Log, OpId, Signed};
+use hame_identity::{Change, DeviceKey, DeviceKind, DeviceSecret, Log, OpId, Signed, to_text};
 use hame_proto::control::device::{Device, Devices};
 use hame_proto::rpc::message::{ErrorBody, ErrorCode};
 use hame_store::{Store, StoreError};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 
 #[derive(Debug)]
 pub(crate) struct DeviceService {
@@ -18,6 +18,8 @@ pub(crate) struct DeviceService {
     /// `None` until a network is started or joined. Held across a change's write, so two
     /// changes can't both build on the same state.
     log: Mutex<Option<Log>>,
+    /// Ticks after every change, so connections from revoked devices can be closed.
+    changes: watch::Sender<()>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -48,6 +50,7 @@ impl DeviceService {
             store,
             key,
             log: Mutex::new(log),
+            changes: watch::Sender::new(()),
         })
     }
 
@@ -72,6 +75,7 @@ impl DeviceService {
             name: hame_platform::machine::name(),
             user: log.as_ref().map(|log| log.user().to_string()),
             devices: devices.collect(),
+            heads: to_text(&log.as_ref().map(Log::heads).unwrap_or_default()),
         }
     }
 
@@ -87,6 +91,26 @@ impl DeviceService {
     /// The operations a change made now would build on; `None` outside a network.
     pub(crate) async fn heads(&self) -> Option<BTreeSet<OpId>> {
         self.log.lock().await.as_ref().map(Log::heads)
+    }
+
+    /// Ticks after every change to the device list.
+    pub(crate) fn changes(&self) -> watch::Receiver<()> {
+        self.changes.subscribe()
+    }
+
+    /// Removes another device with a revocation a client signed.
+    pub(crate) async fn revoke(&self, op: Signed) -> Result<(), ErrorBody> {
+        let Change::Revoke(key) = op.operation.change else {
+            return Err(invalid("not a revocation"));
+        };
+        if key == self.key.public() {
+            return Err(invalid("remove this machine from another of your devices"));
+        }
+        if !self.contains(key).await {
+            return Err(invalid("that device isn't in your network"));
+        }
+
+        self.change(op).await.map(|_| ())
     }
 
     /// Checks and stores a change, returning every operation in accepted order.
@@ -109,6 +133,7 @@ impl DeviceService {
             })
             .await?;
         *log = next;
+        self.changes.send_replace(());
 
         Ok(stored
             .iter()
@@ -177,6 +202,9 @@ impl DeviceService {
             })
             .await?;
         *log = next;
+        if count > 0 {
+            self.changes.send_replace(());
+        }
 
         Ok(count)
     }
