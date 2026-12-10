@@ -51,6 +51,7 @@ deny  = ["Anything touching the production cluster"]
 
 [[workspace]]                 # global config only
 path = "~/Projects"
+default = true                # where projects synced from other nodes land; else the first
 ```
 
 ### How levels combine

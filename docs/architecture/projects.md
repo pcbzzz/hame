@@ -24,6 +24,17 @@ Workspace  ~/Projects              settings: default model, fallback,
 - **Adding a project is trusting it** ([config.md](config.md)). Nothing in a folder is read until it's added, and sessions only run in added projects. Inside a workspace, a project is a direct subfolder by default (whether deeper folders can be projects is Open).
 - **Every session belongs to a project.** Its working directory is the project folder or a subfolder of it.
 - **Workspaces group projects and supply defaults;** they don't trust what's in them. A folder outside any workspace can be added as a standalone project, and a single-repo workspace can add its own root as its only project.
+- **Running hame in a folder that is neither a project nor inside one** asks once whether to trust it; yes adds it as a standalone project. From there it can be moved into a workspace, or its parent folder made a workspace. The question stays because trusting a folder sends its instructions files and config to the model, and a freshly cloned repo is where that matters.
+- **Each node has a default workspace,** where projects synced from other nodes land (`~/Projects` on one machine, `~/Developer` on another). With one workspace it's that one.
+
+## Workspace sessions
+
+**Decided:** a session started at a workspace's root coordinates the projects in it: it reads their files and talks to their sessions, and never changes anything itself.
+
+- **Always in read-only mode,** and it can't be switched: it reads anywhere in the workspace and runs read-only commands (`ls`, `git log`, `grep`), and anything else is refused without asking ([tools.md](tools.md#modes)). A command that writes can't get through, since every part of it is checked.
+- **Work happens by message.** It asks a project's session (on this node or another) to do something; that session runs it under its own permission mode, so whatever the workspace session read can't reach a tool without the receiving session's checks.
+- **Its ledger** lists the workspace's projects, the nodes that have each, and their sessions with what each is doing ([messaging.md](messaging.md#the-ledger)).
+- **Untrusted subfolders are only read,** never trusted: their instructions files and config aren't loaded.
 
 ## Settings cascade
 
@@ -44,12 +55,21 @@ Settings files, trust and live reload are covered in [config.md](config.md).
 
 A project can exist on several of your nodes. The daemon tracks where, so agents refer to projects by name instead of remembering paths. Agents are bad at remembering where things are; they re-download files, copy a project to a new location instead of the existing one, or look in the wrong place.
 
+### Project identity
+
+**Decided:** a project gets an id when it's added, and copies hame makes keep it.
+
+- **The id is the identity.** Locally the daemon still keys a project by its path (D78); across nodes, copies with the same id are the same project, whatever their folders are called.
+- **The name is what you call it:** the folder's name when added. Agents and people say "hame"; the daemon resolves the id. A name that two projects share is asked about rather than guessed.
+- **Copies made by hame keep the id,** so "copy it to the Windows PC" makes a copy both nodes know as the same project from the start.
+- **Copies made outside hame** (the same repo cloned from GitHub on two nodes): when their first commits match, hame offers to link them under one id; otherwise they stay separate projects.
+
 ### Project registry
 
 Replicated across your nodes through gossip ([networking.md](networking.md)):
 
 ```
-project: hame
+project: hame  (id 01J…)
   macbook:  ~/Projects/hame   (source of truth)
   x86-box:  ~/work/hame       last synced from macbook at commit abc123, 2 min ago
 ```
@@ -71,6 +91,8 @@ project: hame
 - **Ongoing sync is ordinary git.** Each copy is a normal working tree; a session on another node commits to a branch, and the source fetches that branch back over iroh. git handles direction and conflicts, as it does between people.
 
 **Ignored files** (`node_modules`, `target/`, `.env`, …) **are never copied by default.** A project can list ignored files it wants copied, `.env`-style secrets included, approved once when you trust the copy. They travel over iroh's encrypted connection and are written readable only by you on the other node.
+
+**Where a copy lands:** in the target node's default workspace, under the project's name (`~/Developer/hame`), unless asked for elsewhere. Syncing to a node that already has the project updates that copy. If the folder exists and is a different project, the sync refuses and says so; it never overwrites.
 
 **Folders that aren't repos** sync with content-addressed file transfer over iroh-blobs (only what changed is sent, interrupted transfers resume), respecting an ignore file.
 

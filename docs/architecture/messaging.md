@@ -43,6 +43,8 @@ The first sketch: a **worker** is an ordinary session the daemon finds by **(nod
 - **Long-lived.** A worker keeps its history, so it remembers what it did on that node last time.
 - **Creating workers is a permission.** Your own sessions can create workers on your own nodes by default. Another user can only reach workers you've published, and can only cause new ones to be created if a grant says so.
 
+A workspace session ([projects.md](projects.md#workspace-sessions)) is one answer to the goal: one read-only session that knows the projects and their sessions and coordinates them by message.
+
 Open: worker lifecycle (when idle workers are archived), which model and tools a worker gets by default, and whether a worker's context starts empty or with a briefing from its creator.
 
 ## Threads
