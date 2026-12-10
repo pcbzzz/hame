@@ -96,8 +96,15 @@ impl ProjectSync {
 
         let (repo, first_copy) = match &copy {
             Some(project) => {
-                let repo = self.check_unchanged(project).await?;
+                let (repo, current) = self.check_unchanged(project).await?;
                 repo.fetch(&remote, &url).await?;
+                // The checked-out branch is covered by the check; another of that name
+                // could hold commits made here.
+                if let Some(branch) = &offer.branch
+                    && current.branch.as_ref() != Some(branch)
+                {
+                    repo.check_fast_forward(branch, &offer.head).await?;
+                }
                 (repo, false)
             }
             None => (
@@ -124,9 +131,9 @@ impl ProjectSync {
         })
     }
 
-    /// The copy, if it's as hame last wrote it. Leaves its scratch index matching the disk,
-    /// for [`Repo::apply`].
-    async fn check_unchanged(&self, project: &ProjectInfo) -> Result<Repo, ErrorBody> {
+    /// The copy and its HEAD, if it's as hame last wrote it. Leaves its scratch index
+    /// matching the disk, for [`Repo::apply`].
+    async fn check_unchanged(&self, project: &ProjectInfo) -> Result<(Repo, Head), ErrorBody> {
         let (repo, current) = Repo::open(&project.path, &self.helpers).await?;
         let id = project.id;
         let Some((head, tree)) = self
@@ -148,7 +155,7 @@ impl ProjectSync {
             )));
         }
 
-        Ok(repo)
+        Ok((repo, current))
     }
 
     /// Clones the source into this node's default workspace, under the project's name,
@@ -303,6 +310,25 @@ impl Repo {
         self.git(&["fetch", "-q", url, &branches, &worktree])
             .await
             .map(|_| ())
+    }
+
+    /// Refuses unless moving `branch` to `head` loses no commits: it doesn't exist here, or
+    /// all it holds is in `head`'s history. `head` must have been fetched.
+    async fn check_fast_forward(&self, branch: &str, head: &str) -> Result<(), ErrorBody> {
+        let name = format!("refs/heads/{branch}");
+        let no_merged = format!("--no-merged={head}");
+        let unmerged = self
+            .git(&["for-each-ref", "--format=%(refname)", &no_merged, &name])
+            .await?;
+
+        // The pattern also matches branches under `name/`.
+        match unmerged.lines().any(|r| r == name) {
+            true => Err(conflict(format!(
+                "{branch} in {} has commits the source's {branch} doesn't; merge them on                  the source, or rename the branch here, so nothing is lost",
+                self.dir
+            ))),
+            false => Ok(()),
+        }
     }
 
     /// Puts the source's working tree on disk, then its branch and commit as HEAD, leaving

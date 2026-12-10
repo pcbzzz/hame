@@ -286,6 +286,32 @@ async fn a_sync_refuses_a_copy_changed_since_the_last_and_leaves_it_as_it_was() 
     assert_eq!(read(copy, "notes.txt"), "edited on the target\n");
 }
 
+#[tokio::test]
+async fn a_sync_refuses_to_move_a_branch_with_commits_made_on_the_target() {
+    let (source, target) = synced_pair().await;
+    let synced = source.send(&target).await.unwrap();
+    let copy = std::path::Path::new(&synced.path);
+    git_out(&target.home, copy, &["checkout", "-qb", "feature"]);
+    std::fs::write(copy.join("notes.txt"), "committed on the target\n").unwrap();
+    git_out(&target.home, copy, &["commit", "-qam", "target's"]);
+    let theirs = git_out(&target.home, copy, &["rev-parse", "feature"]);
+    git_out(&target.home, copy, &["checkout", "-q", "-"]);
+    git_out(&source.home, &source.dir, &["checkout", "-qb", "feature"]);
+    std::fs::write(source.dir.join("notes.txt"), "committed on the source\n").unwrap();
+    git_out(&source.home, &source.dir, &["commit", "-qam", "source's"]);
+
+    let refused = source.send(&target).await;
+
+    match refused {
+        Err(Error::Remote(e)) => assert_eq!(e.code, ErrorCode::Conflict, "{}", e.message),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert_eq!(
+        git_out(&target.home, copy, &["rev-parse", "feature"]),
+        theirs
+    );
+}
+
 /// A node with a committed git project, paired with a node that has a workspace.
 struct Source {
     home: Home,
