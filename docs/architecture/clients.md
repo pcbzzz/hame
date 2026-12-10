@@ -4,6 +4,18 @@
 
 **Decided:** clients display sessions and send user input and approvals. They don't run agents or tools. All protocol, crypto, transport and reconnect logic lives in one Rust library shared by every client.
 
+## Across machines
+
+**Decided:** a client sees every session on every one of your nodes, and talks to each session's host directly.
+
+- **Direct connections.** Opening a session connects the client to the node hosting it, over iroh through the `client` crate, never through another node. The phone has no local daemon, so it must work this way anyway, and the host then knows which device is asking, so its policy for your other devices applies to the right one ([identity.md](identity.md#what-your-devices-may-do-on-each-node)).
+- **The list comes from the session directory** that gossip keeps on every node ([networking.md](networking.md)), so any connected node can supply it.
+- **Grouped by project across nodes:** a workspace's session first, then each project once, with each node that has it and that node's manager and sessions under it ([messaging.md](messaging.md#managers-and-subagents)). An offline node stays in the list, greyed, with its last known state.
+- **A new session asks which node,** defaulting to this one; if the project isn't there, it offers to sync it first ([projects.md](projects.md#getting-a-project-onto-another-node)).
+- **Prompts from any node reach every client** (the first answer wins, within each node's policy), and a session not on screen that's waiting shows as an indicator, e.g. "windows: 1 waiting for approval".
+- **Offline nodes** can be browsed as last known but not sent to until they're back; holding messages for them is store-and-forward (phase 6).
+- Running `hame` in a folder still opens this node's latest session there (D90); the rest is `/resume` and the app.
+
 ## `client` crate (Rust)
 
 The shared client library:
