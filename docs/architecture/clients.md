@@ -8,7 +8,9 @@
 
 **Decided:** a client sees every session on every one of your nodes, and talks to each session's host directly.
 
-- **Direct connections.** Opening a session connects the client to the node hosting it, over iroh through the `client` crate, never through another node. The phone has no local daemon, so it must work this way anyway, and the host then knows which device is asking, so its policy for your other devices applies to the right one ([identity.md](identity.md#what-your-devices-may-do-on-each-node)).
+- **A client on a node goes through its own daemon.** The TUI asks its local daemon to open a stream to the host and pipes the control service through it; the host sees that node's key, which is the device asking, so its policy for your other devices applies to the right one ([identity.md](identity.md#what-your-devices-may-do-on-each-node)). One key per machine: a second iroh endpoint with the same key would fight the daemon's over relays and address lookup.
+- **A client with no daemon connects directly** with its own device key, over iroh through the `client` crate: the phone, which has none.
+- **Forwarding is the fallback** when a client can't reach the host, e.g. a node reachable only over Tailscale and a phone not on the tailnet. One of your nodes that can reach it pipes a stream encrypted end to end between the client's key and the host's, so the host still sees the client and applies its policy, and the forwarder reads nothing ([networking.md](networking.md#forwarding)).
 - **The list comes from the session directory** that gossip keeps on every node ([networking.md](networking.md)), so any connected node can supply it.
 - **Grouped by project across nodes:** a workspace's session first, then each project once, with each node that has it and that node's manager and sessions under it ([messaging.md](messaging.md#managers-and-subagents)). An offline node stays in the list, greyed, with its last known state.
 - **A new session asks which node,** defaulting to this one; if the project isn't there, it offers to sync it first ([projects.md](projects.md#getting-a-project-onto-another-node)).

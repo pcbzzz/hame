@@ -346,3 +346,7 @@ Admin keys are hardware keys held by clients (Secure Enclave, Windows Hello's TP
 ### D99. Admin keys are passphrase files until hame ships signed
 Every platform keeps its admin key in a file encrypted with a passphrase (Argon2id, XChaCha20-Poly1305) held by the client. `/devices` starts a network from a machine in none: it makes the key, signs the genesis and hands it to the daemon. See [identity.md](architecture/identity.md#where-the-user-key-lives).
 **Why:** the Secure Enclave only makes keys for a signed build with a keychain entitlement, and Windows Hello's key algorithm is unconfirmed; one software key works everywhere now, and hardware backends implement the same `AdminSigner`.
+
+### D100. Clients on a node reach other nodes through their own daemon
+The TUI pipes its control connection through its local daemon, which dials the host as that node. A client with no daemon (the phone) dials directly with its own key, and when it can't reach a node, another node forwards a stream encrypted end to end between the client and the host. See [clients.md](architecture/clients.md#across-machines).
+**Why:** the node's key is the device asking, so the host's policy applies to it; a second endpoint with the same key would fight the daemon's over relays and address lookup, and a separate client key per machine would mean pairing every machine twice. Forwarding end to end keeps the host's view of who's asking and leaves the forwarder blind.

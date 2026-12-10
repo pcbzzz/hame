@@ -65,6 +65,7 @@ iroh doesn't route across multiple hops, so we add forwarding at our protocol le
 - **Unreachable nodes:** a box on a private LAN with no internet, an air-gapped machine, a cluster behind a strict firewall. A node that can reach it forwards for it.
 - **Offline recipients:** store-and-forward (below).
 - **Topology hiding:** entry points forwarding to internal nodes.
+- **Clients that can't reach a node,** e.g. a phone not on the tailnet a node is only reachable through ([clients.md](clients.md#across-machines)).
 
 All three use the same mechanism: one of the user's nodes forwards an envelope addressed to another node.
 
