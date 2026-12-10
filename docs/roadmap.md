@@ -62,6 +62,7 @@ A phone reaching your machines is most of why the network matters, and it needs 
 - MCP servers
 - Self-update, restarting the daemon onto the new version
 - Plugin system (Luau): provider and login plugins, hooks, commands ([plugins.md](architecture/plugins.md))
+- Scripted workflows in Luau: a manager's subagents scheduled by the daemon ([messaging.md](architecture/messaging.md#managers-and-subagents))
 
 ## Phase 5: other users
 
