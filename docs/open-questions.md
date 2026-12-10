@@ -33,10 +33,8 @@ Grouped by area. When one is settled, record it in [decisions.md](decisions.md) 
 - **Default inbox policy** per source (own sessions vs other users).
 - **Budget units** for loop protection: hops, tokens, cost, time?
 
-## Workers and projects
+## Sessions across nodes
 
-- **Worker model:** one worker session per node and project probably won't work well (parallel tasks, unrelated tasks sharing one context). Revisit before phase 2, keeping the goal that the daemon tracks which sessions exist and what they're doing. See [messaging.md](architecture/messaging.md).
-- **Worker lifecycle:** when are idle workers archived? Default model and tools for a worker? Does it start empty or with a briefing from its creator?
 - **Capability advertisement:** what exactly does a node announce, and how is "any x86_64 Linux node" chosen?
 - **Projects:** single files outside any project, nested projects, and git-host access on other nodes when a session there needs it. See [projects.md](architecture/projects.md).
 - The full list of settings at each level. See [config.md](architecture/config.md).

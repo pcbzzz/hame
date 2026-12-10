@@ -29,6 +29,10 @@ The shared client library:
 - **Push notifications** for "agent needs approval" and "task done," through the push gateway on the service node ([networking.md](networking.md)).
 - When the app opens, reconnect and catch up from the event log with the saved cursor.
 
+### Projects and their sessions
+
+Picking a project shows its manager on that node, with its subagents under it ([messaging.md](messaging.md#managers-and-subagents)); you can open any of them, and start a subagent yourself.
+
 ## TUI and CLI (Rust)
 
 **Decided:** ratatui for the terminal UI, in the single `hame` binary that also runs the daemon (D42, D52).

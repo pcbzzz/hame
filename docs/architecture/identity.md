@@ -83,7 +83,7 @@ When Alice lets Bob's sessions reach hers, Alice's user key signs a **grant**:
 - **Grants can be narrowed, not widened.** Bob can derive a narrower grant to hand on only if the grant allows delegation at all. (biscuit-auth is a mature Rust crate built for this.)
 - **Grants are revocable.** Revocations gossip like device-list updates, and nodes also check expiry.
 - **The same mechanism covers a user's own sessions** with a broad default grant, so there's one code path.
-- **Grants never let another user create workers on your nodes by default.** That must be added explicitly. See [messaging.md](messaging.md).
+- **Grants never let another user create sessions on your nodes by default.** That must be added explicitly. See [messaging.md](messaging.md).
 
 ## Every node authorizes for itself
 

@@ -19,7 +19,7 @@
 
 **Decided (D75):** names, input schemas, limits and result shapes follow Claude Code's current tools (checked against its 2.1.331 binary), since models are trained on them. Descriptions and messages are our own wording. The details below are what we match.
 
-Later: web fetch and search (phase 4), subagents (messaging and workers, phase 2), skills, LSP, notebook editing, plan mode.
+Later: web fetch and search (phase 4), subagents (child sessions of a manager, phase 2), skills, LSP, notebook editing, plan mode.
 
 Commands (Bash and PowerShell) run under the process supervisor, which outlives the daemon; built-in file tools run inside the daemon ([daemon.md](daemon.md), D29).
 

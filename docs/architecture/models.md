@@ -167,7 +167,7 @@ The session event log ([event-log.md](event-log.md)) and provider requirements l
 
 - Each model's levels come from its provider's model list ([below](#model-catalog)). For example, a current Claude model offers `low`, `medium`, `high`, `xhigh` and `max` (with different defaults per model), while other providers have their own sets, and some models have none.
 - Clients show the levels of the selected model. A request carries the chosen level; with none chosen it carries none, and the model's own default applies. A level the model doesn't have is refused by the provider's API, like any other bad request.
-- **When the model changes** (a fallback switch, or a worker configured before its model was picked), the level maps to the nearest one the new model has, by its position in each model's ordered list. The session log records the mapping.
+- **When the model changes** (a fallback switch, or a subagent configured before its model was picked), the level maps to the nearest one the new model has, by its position in each model's ordered list. The session log records the mapping.
 
 ## Compaction
 

@@ -18,7 +18,7 @@ There is no remote `exec`. A session only ever runs tools on the node it lives o
 
 This isn't a perfect security boundary: a message saying "run X" to an agent with a shell is still influence over execution. But authority now sits with the node doing the work, not with whoever sent the request.
 
-Costs we accept: two agents means more tokens and latency (a worker can run a cheaper model), and the handoff is lossy (the sender has to describe the task well; structured message bodies help).
+Costs we accept: two agents means more tokens and latency (a subagent can run a cheaper model), and the handoff is lossy (the sender has to describe the task well; structured message bodies help).
 
 ## Addresses
 
@@ -27,25 +27,31 @@ Costs we accept: two agents means more tokens and latency (a worker can run a ch
 | Address | Example | Resolves to |
 |---|---|---|
 | **Session** | `alice/sess_42` (+ location hint) | That exact session. See [networking.md](networking.md) for how its host is found. |
-| **Worker** | `x86-box/proj` | The worker for that node and project. Created if none exists. |
-| **Published** | `bob/research` | A name a user publishes for other users, mapped to one of their sessions or workers. Grants refer to these. |
+| **Manager** | `x86-box/proj` | The manager for that node and project ([below](#managers-and-subagents)). Created if none exists. |
+| **Published** | `bob/research` | A name a user publishes for other users, mapped to one of their sessions or managers. Grants refer to these. |
 
-A worker address can also name a node by requirement instead of name, e.g. "any x86_64 Linux node" + `proj`. The daemon picks from the capabilities nodes announce over gossip ([networking.md](networking.md)), preferring online and nearby nodes, and the choice is recorded so later messages go to the same worker.
+A manager address can also name a node by requirement instead of name, e.g. "any x86_64 Linux node" + `proj`. The daemon picks from the capabilities nodes announce over gossip ([networking.md](networking.md)), preferring online and nearby nodes, and the choice is recorded so later messages go to the same manager.
 
-## Workers
+## Managers and subagents
 
-**Open (the whole section):** the design below is a first sketch and needs revisiting before phase 2. One worker session per node and project probably won't work well in practice, e.g. for parallel tasks, or unrelated tasks piling into one context. What should stay is the goal: the daemon, not the agent, keeps track of which sessions exist and what they're doing.
+**Decided:** each project on each node has one **manager** session, the project's standing line of communication there; it does small things itself and hands real work to **subagents**, its child sessions.
 
-The first sketch: a **worker** is an ordinary session the daemon finds by **(node, project)**.
+```
+workspace session (read-only, coordinates)
+├─ hame manager on macbook
+│  └─ subagent "fix socket lock"
+└─ hame manager on windows
+   ├─ subagent "run the test suite"
+   └─ subagent "check the installer"
+```
 
-- **Get-or-create, never spawn.** Sending to `x86-box/proj` reaches the existing worker if there is one, and creates it otherwise. Because the daemon removes duplicates, an agent can't create a second worker by forgetting the first.
-- **Parallel workers are explicit.** Sending with `new: true` creates an additional worker. A duplicate is never an accident.
-- **Long-lived.** A worker keeps its history, so it remembers what it did on that node last time.
-- **Creating workers is a permission.** Your own sessions can create workers on your own nodes by default. Another user can only reach workers you've published, and can only cause new ones to be created if a grant says so.
-
-A workspace session ([projects.md](projects.md#workspace-sessions)) is one answer to the goal: one read-only session that knows the projects and their sessions and coordinates them by message.
-
-Open: worker lifecycle (when idle workers are archived), which model and tools a worker gets by default, and whether a worker's context starts empty or with a briefing from its creator.
+- **One manager per project per node.** `windows/hame` always reaches the hame manager on windows; it's created on the first message, and the daemon keeps it to one, so no agent creates a second by forgetting the first.
+- **Long-lived.** The manager keeps track of what's been asked of that project on that node, what's running and where things are, so local knowledge stays local. It needs compaction to last ([models.md](models.md)).
+- **The manager decides how work is done:** answering or running one command itself, or starting a subagent for anything substantial, several at once for parallel tasks. Its own context stays small because the work happens elsewhere.
+- **Subagents are child sessions,** not a context inside one turn as in Claude Code: they're visible and steerable in clients under their manager, survive daemon restarts like any session, take their task as a message and report back in that thread, and don't block the manager meanwhile. A subagent is archived when its thread closes.
+- **The same pattern at every level.** The workspace session ([projects.md](projects.md#workspace-sessions)) talks to project managers on any node; a manager talks to its subagents.
+- **Ordinary sessions otherwise.** You can open and talk to a manager or a subagent, and start a subagent under a manager yourself. Their model and permission mode come from that node's config for the project, so the node doing the work decides; prompts reach you like any session's.
+- **Creating sessions is a permission.** Your own sessions can reach managers and start subagents on your own nodes by default. Another user reaches only what you've published, and causes new sessions only if a grant says so.
 
 ## Threads
 
@@ -60,7 +66,7 @@ Every message belongs to a **thread**, and a thread has a state: **open** (waiti
 **Proposed:** don't rely on the agent remembering. Each turn, the daemon puts a short **ledger** in the session's context:
 
 - open threads (with whom, about what, how long ago)
-- workers this session has used
+- managers and subagents this session talks to, with what each is doing
 - known projects and where they live ([projects.md](projects.md))
 
 The answer to "is someone already doing this?" or "where is that project on x86-box?" is in front of the agent every time.
@@ -90,7 +96,7 @@ Each session decides what happens when a message arrives:
 - **Queue for a human** to read and decide
 - **Wake the agent,** which then sees the message as input
 
-Defaults differ by source: messages from your own sessions wake the agent (workers depend on this); messages from other users queue for a human unless the user has explicitly trusted that contact.
+Defaults differ by source: messages from your own sessions wake the agent (managers and subagents depend on this); messages from other users queue for a human unless the user has explicitly trusted that contact.
 
 ## Untrusted input
 

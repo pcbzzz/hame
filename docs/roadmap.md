@@ -40,7 +40,8 @@ The reason for hame: sessions on your Mac and your Windows machine reaching each
 - iroh endpoint on the daemon; control protocol over iroh
 - The TUI connects to a daemon on another machine
 - Gossip: device list, revocation, presence, session directory, node capabilities
-- Messaging between your own sessions; workers, threads and the ledger
+- Messaging between your own sessions; managers, subagents, threads and the ledger
+- Compaction, which long-lived managers need
 - Project registry and sync
 - Provider sync to nodes allowed at pairing, OAuth refresh leases
 - **Remote terminal** into any of your nodes from any client

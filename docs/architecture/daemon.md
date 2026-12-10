@@ -93,6 +93,6 @@ One crash shouldn't take down every session. Options:
 
 ## Sessions only act on their own node
 
-A session runs on one node (its **host**): the agent loop, model calls, event log and all of its tool calls. To get work done on another node, it sends a message to a session there, usually a worker ([messaging.md](messaging.md)).
+A session runs on one node (its **host**): the agent loop, model calls, event log and all of its tool calls. To get work done on another node, it sends a message to a session there, usually that project's manager ([messaging.md](messaging.md#managers-and-subagents)).
 
 Open: should sessions be able to **migrate** between nodes (e.g. move a long-running session from a laptop to a server before closing the lid)? The address design in [networking.md](networking.md) allows it via redirects, so we don't need to decide now.

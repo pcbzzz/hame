@@ -19,7 +19,7 @@ Start with [vision.md](vision.md), then [architecture/overview.md](architecture/
 | [architecture/protocol.md](architecture/protocol.md) | The one RPC layer for clients and daemons: messages, JSON/CBOR, streams, handshake, versioning |
 | [architecture/identity.md](architecture/identity.md) | Keys instead of accounts, device lists, revocation, recovery, grants |
 | [architecture/networking.md](architecture/networking.md) | iroh, address resolution, the gossip mesh, forwarding, store-and-forward |
-| [architecture/messaging.md](architecture/messaging.md) | The one way sessions interact: messages to addresses, workers, threads, the ledger |
+| [architecture/messaging.md](architecture/messaging.md) | The one way sessions interact: messages to addresses, managers and subagents, threads, the ledger |
 | [architecture/projects.md](architecture/projects.md) | Workspaces, projects and sessions; settings cascade; projects across nodes and syncing |
 | [architecture/config.md](architecture/config.md) | Config files at each level, registering workspaces, trusting repo config |
 | [architecture/tools.md](architecture/tools.md) | The tool set, Edit and Bash behavior, permission rules, modes and auto mode |
@@ -51,9 +51,10 @@ Start with [vision.md](vision.md), then [architecture/overview.md](architecture/
 | **Envelope** | The wire format for a message between nodes: a routing header plus an end-to-end signed and encrypted payload. |
 | **Service node** | Optional, self-hostable infrastructure: iroh relay, push gateway, store-and-forward. Keyed by public key, no accounts. |
 | **Session host** | The node a session lives on (runs the agent loop and model calls). |
-| **Worker** | A session on another node that does work for a sender, e.g. reached at `node/project`. The exact model is still open ([messaging.md](architecture/messaging.md)). |
+| **Manager** | A project's standing session on one node, reached at `node/project`, which hands work to subagents ([messaging.md](architecture/messaging.md#managers-and-subagents)). |
+| **Subagent** | A child session of a manager that does one task and reports back in its thread. |
 | **Thread** | A conversation between sessions. Open (waiting for a reply), answered, or closed. A task is an open thread. |
-| **Ledger** | The short summary of open threads, workers and projects the daemon puts in a session's context every turn. |
+| **Ledger** | The short summary of open threads, managers, subagents and projects the daemon puts in a session's context every turn. |
 | **Process supervisor** | A small process (`hame supervisor`) that runs every command for the daemon and outlives it, so updates and crashes don't kill running commands. |
 | **Handover** | How an update works: the new daemon takes over the socket and each session at its next safe point, while the old one finishes what's in flight. |
 | **Inbox** | A session's saved list of messages sent while the agent works. Each is **queued** (delivered after the agent stops) or **steering** (delivered at the next safe point, after the current batch of tool calls). |

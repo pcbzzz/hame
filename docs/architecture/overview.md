@@ -81,7 +81,7 @@ Dependency direction: `proto` ← `identity` ← `net` ← `daemon` / `client` �
 |---|---|
 | Agent loop, model provider calls | daemon (session host), through the `llm` crate ([models.md](models.md)) |
 | Tool execution | daemon, only on the node the session lives on |
-| Workers, threads, project registry | daemon (registry replicated across a user's nodes) |
+| Managers, subagents, threads, project registry | daemon (registry replicated across a user's nodes) |
 | Session history | daemon, as an append-only event log |
 | Permission decisions | daemon asks; any connected client of the owner can answer |
 | Network protocol, crypto, reconnect | Rust, shared by daemon and all clients |

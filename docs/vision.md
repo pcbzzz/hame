@@ -35,5 +35,5 @@ An AI agent harness built around a **daemon you can run on any machine you own**
 - **Every node authorizes for itself.** Reaching a node, or knowing its key, grants nothing.
 - **Design in now what is hard to retrofit, build later what is not.** Example: the envelope supports forwarding from day one, even though v1 only connects directly.
 - **Shared logic lives in Rust.** Protocol, crypto, transport and reconnect logic are written once and shared with Swift through FFI.
-- **Agents shouldn't do plumbing or bookkeeping.** The daemon tracks where projects, workers and open tasks are and puts that in front of the agent, instead of relying on it to remember.
+- **Agents shouldn't do plumbing or bookkeeping.** The daemon tracks where projects, sessions and open tasks are and puts that in front of the agent, instead of relying on it to remember.
 - **Match the big harnesses where the model can see it.** Tools and prompts follow Claude Code and Codex unless there's a clear reason to differ; models are trained on them.

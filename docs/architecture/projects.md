@@ -11,7 +11,7 @@ Workspace  ~/Projects              settings: default model, fallback,
    │                               settings override the workspace's
    ├─ Session  "event log design"
    ├─ Session  "fix socket lock"
-   └─ Session  (a worker on x86-box)
+   └─ Session  (the manager on x86-box)
 ```
 
 | | Workspace | Project | Session |

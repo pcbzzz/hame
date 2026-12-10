@@ -43,7 +43,7 @@ Marked as untrusted to the model, can't trigger tool use without approval, limit
 **Why:** fastest way to exercise the daemon and protocol.
 
 ### D14. Sessions interact only by sending messages; no remote exec
-A session runs tools only on its own node. Work on another node happens by messaging a session there. The daemon, not the agent, keeps track of which sessions exist and what they're doing; the exact shape (workers, threads, the ledger) is in [messaging.md](architecture/messaging.md), and the worker model is still open.
+A session runs tools only on its own node. Work on another node happens by messaging a session there. The daemon, not the agent, keeps track of which sessions exist and what they're doing; the exact shape (managers, subagents, threads, the ledger) is in [messaging.md](architecture/messaging.md) (D95).
 **Why:** remote exec is remote code execution, while a message leaves the decision with the node doing the work, under its own policy. Agents are bad at remembering where things are, so the daemon tracks it instead. Delegation, chat and cross-user collaboration become one mechanism.
 
 ### D15. Design thoroughly before building
@@ -326,3 +326,7 @@ A project gets an id when added; copies hame makes on other nodes keep it and la
 ### D94. Sync makes the target match the source, when asked
 Syncing a project from one node to another makes the target's copy match the source's (branch, commit and uncommitted changes) and refuses if the target changed since hame last wrote it. It runs only when the agent, a person or a message asks; your other nodes appear as git remotes named after them; sending to your own node doesn't ask, and the receiving node may require approval. See [projects.md](architecture/projects.md#getting-a-project-onto-another-node).
 **Why:** one rule both ways covers the loop of editing on one machine and testing on another, and brings fixes back, without hame ever merging or overwriting someone's changes; conflicts go to git, which already settles them. Continuous sync would test half-made edits and let both copies change at once.
+
+### D95. A manager per project per node, with subagents as child sessions
+Messages to `node/project` reach that project's one long-lived manager on that node, which does small things itself and starts subagents for real work. Subagents are child sessions that take their task as a message and report back in its thread; clients show them under their manager, and you can start one yourself. Compaction comes into phase 2 for long-lived managers. See [messaging.md](architecture/messaging.md#managers-and-subagents).
+**Why:** one session per node and project mixed parallel and unrelated tasks into one context; a session per task lost the standing contact that knows the node. A manager that delegates keeps both, matches how the workspace session talks to projects, and child sessions survive restarts and can be watched and steered, which a subagent inside one turn can't.
