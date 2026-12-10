@@ -45,12 +45,13 @@ workspace session (read-only, coordinates)
    └─ subagent "check the installer"
 ```
 
-- **One manager per project per node.** `windows/hame` always reaches the hame manager on windows; it's created on the first message, and the daemon keeps it to one, so no agent creates a second by forgetting the first.
+- **Every session in a project sits under its manager on that node.** Starting a session in the project yourself, the usual way to work, creates one of them; you don't have to use the manager at all.
+- **One manager per project per node, created when first used.** `windows/hame` always reaches the hame manager on windows; it's created when first messaged or opened, and the daemon keeps it to one, so no agent creates a second by forgetting the first. A project you only work in directly never gets one.
 - **Long-lived.** The manager keeps track of what's been asked of that project on that node, what's running and where things are, so local knowledge stays local. It needs compaction to last ([models.md](models.md)).
 - **Read-only, like the workspace session:** it reads the project and runs read-only commands, and can't be switched to another mode. Anything that changes files or runs other commands, even one test run, goes to a subagent, several at once for parallel tasks. Every change then has its own transcript, the manager's context holds only coordination, and the session that receives messages from other nodes can't change anything itself.
-- **Subagents are child sessions,** not a context inside one turn as in Claude Code: they're visible and steerable in clients under their manager, survive daemon restarts like any session, take their task as a message and report back in that thread, and don't block the manager meanwhile. A subagent is archived when its thread closes.
+- **Subagents are the sessions a manager starts,** not a context inside one turn as in Claude Code: they take their task as a message and report back in that thread, don't block the manager meanwhile, and are archived when their thread closes. Like every session they're visible and steerable in clients and survive daemon restarts. Sessions you start have no thread to the manager; it still lists every session in the project on its node, with what each is doing.
 - **The same pattern at every level.** The workspace session ([projects.md](projects.md#workspace-sessions)) talks to project managers on any node; a manager talks to its subagents.
-- **Ordinary sessions otherwise.** You can open and talk to a manager or a subagent, and start a subagent under a manager yourself. Their model, and a subagent's permission mode, come from that node's config for the project, so the node doing the work decides; prompts reach you like any session's.
+- **Subagents have the project's permissions,** exactly what any session started in that project on that node gets: its config, mode and project grants. Neither the manager nor the session that asked can change them, so the node doing the work decides; prompts reach you like any session's. You can open and talk to a manager or any session under it.
 - **Creating sessions is a permission.** Your own sessions can reach managers and start subagents on your own nodes by default. Another user reaches only what you've published, and causes new sessions only if a grant says so.
 
 ## Threads

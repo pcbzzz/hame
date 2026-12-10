@@ -52,7 +52,7 @@ Start with [vision.md](vision.md), then [architecture/overview.md](architecture/
 | **Service node** | Optional, self-hostable infrastructure: iroh relay, push gateway, store-and-forward. Keyed by public key, no accounts. |
 | **Session host** | The node a session lives on (runs the agent loop and model calls). |
 | **Manager** | A project's standing session on one node, reached at `node/project`, which hands work to subagents ([messaging.md](architecture/messaging.md#managers-and-subagents)). |
-| **Subagent** | A child session of a manager that does one task and reports back in its thread. |
+| **Subagent** | A session a manager starts for one task, which reports back in its thread. Every session in a project sits under its manager; those you start don't report to it. |
 | **Thread** | A conversation between sessions. Open (waiting for a reply), answered, or closed. A task is an open thread. |
 | **Ledger** | The short summary of open threads, managers, subagents and projects the daemon puts in a session's context every turn. |
 | **Process supervisor** | A small process (`hame supervisor`) that runs every command for the daemon and outlives it, so updates and crashes don't kill running commands. |

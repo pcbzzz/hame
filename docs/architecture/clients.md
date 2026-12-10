@@ -31,7 +31,7 @@ The shared client library:
 
 ### Projects and their sessions
 
-Picking a project shows its manager on that node, with its subagents under it ([messaging.md](messaging.md#managers-and-subagents)); you can open any of them, and start a subagent yourself.
+Picking a project shows its manager on that node with every session under it, those it started and those you did ([messaging.md](messaging.md#managers-and-subagents)); you can open any of them, or start a new one.
 
 ## TUI and CLI (Rust)
 
