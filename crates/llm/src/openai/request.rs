@@ -9,7 +9,7 @@ use super::api::{
     ReasoningSummary, ResponsesRequest, Role as ApiRole,
 };
 use crate::provider::{ErrorKind, LlmError};
-use crate::types::Request;
+use crate::types::{Request, compaction_text};
 
 impl<'a> ResponsesRequest<'a> {
     /// The request body for a streaming, stateless call to `provider`, which decides which
@@ -156,6 +156,9 @@ impl ContentPart {
     fn new(block: &Block, request: &Request) -> Result<Option<Self>, LlmError> {
         let part = match block {
             Block::Text { text, .. } => Self::InputText { text: text.clone() },
+            Block::Compaction { summary, .. } => Self::InputText {
+                text: compaction_text(summary),
+            },
             Block::Image { attachment } => Self::InputImage {
                 image_url: data_url(attachment, request)?,
                 detail: Detail::Auto,
@@ -206,6 +209,7 @@ mod tests {
             reasoning: None,
             max_tokens: 1000,
             attachments: Default::default(),
+            compact: None,
         }
     }
 

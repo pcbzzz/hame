@@ -39,6 +39,7 @@ fn request() -> Request {
         reasoning: Some("high".into()),
         max_tokens: 8000,
         attachments: Default::default(),
+        compact: None,
     }
 }
 

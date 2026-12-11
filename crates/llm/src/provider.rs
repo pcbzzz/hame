@@ -19,6 +19,11 @@ pub trait Provider: Send + Sync + std::fmt::Debug {
     fn stream<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<EventStream, LlmError>>;
 
     /// Checks the provider accepts its secret, with a call that costs nothing.
+    /// Whether the provider can compact a conversation itself (`Request::compact`).
+    fn compacts(&self) -> bool {
+        false
+    }
+
     fn verify(&self) -> BoxFuture<'_, Result<(), LlmError>>;
 
     /// The models the provider offers, as its API reports them.

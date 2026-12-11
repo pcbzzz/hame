@@ -5,11 +5,12 @@ use base64::engine::general_purpose::STANDARD;
 use hame_proto::conversation::{ApiFormat, Attachment, Block, Message, Role};
 
 use super::api::{
-    Base64Source, BlockParam, CacheControl, ContentParam, MessageParam, MessagesRequest,
-    OutputConfig, Role as ApiRole, Thinking, ThinkingDisplay, Tool,
+    Base64Source, BlockParam, CacheControl, Compaction, ContentParam, MessageParam,
+    MessagesRequest, OutputConfig, Role as ApiRole, Thinking, ThinkingDisplay, Tool,
 };
 use crate::provider::{ErrorKind, LlmError};
 use crate::types::Request;
+use crate::types::compaction_text;
 
 impl<'a> MessagesRequest<'a> {
     /// The request body for a streaming Messages call to `provider`, which decides which
@@ -48,8 +49,23 @@ impl<'a> MessagesRequest<'a> {
                 .reasoning
                 .clone()
                 .map(|effort| OutputConfig { effort }),
+            compaction: request
+                .compact
+                .as_deref()
+                .map(|instructions| Compaction::Summarize { instructions }),
             messages,
         })
+    }
+
+    /// Whether the request needs the compaction beta: it asks for a compaction or sends
+    /// one back.
+    pub fn uses_compaction(&self) -> bool {
+        self.compaction.is_some()
+            || self
+                .messages
+                .iter()
+                .flat_map(|m| &m.content)
+                .any(|c| matches!(c, ContentParam::Replayed(json) if json["type"] == "compaction"))
     }
 }
 
@@ -82,12 +98,13 @@ impl ContentParam {
         if let Some(raw) = block.raw()
             && raw.api == ApiFormat::AnthropicMessages
         {
-            // Thinking blocks only work in the account that produced them; elsewhere drop
-            // them.
-            if matches!(block, Block::Reasoning { .. }) && raw.provider != provider {
-                return Ok(None);
+            // Thinking and compaction blocks are signed for the account that produced them;
+            // elsewhere thinking is dropped and a compaction's summary sent as text.
+            match block {
+                Block::Reasoning { .. } if raw.provider != provider => return Ok(None),
+                Block::Compaction { .. } if raw.provider != provider => {}
+                _ => return Ok(Some(Self::Replayed(raw.json.clone()))),
             }
-            return Ok(Some(Self::Replayed(raw.json.clone())));
         }
 
         let param = match block {
@@ -116,6 +133,9 @@ impl ContentParam {
             },
             Block::ToolReference { name } => BlockParam::ToolReference {
                 tool_name: name.clone(),
+            },
+            Block::Compaction { summary, .. } => BlockParam::Text {
+                text: compaction_text(summary),
             },
             // Another provider's reasoning or unknown blocks mean nothing to Anthropic.
             Block::Reasoning { .. } | Block::Other { .. } => return Ok(None),
@@ -183,6 +203,7 @@ mod tests {
             reasoning: None,
             max_tokens: 1000,
             attachments: [("ab12".to_string(), "%PDF-".into())].into(),
+            compact: None,
         };
 
         let body = serde_json::to_value(MessagesRequest::new(&request, "cred").unwrap()).unwrap();
@@ -219,6 +240,7 @@ mod tests {
             reasoning: None,
             max_tokens: 1000,
             attachments: Default::default(),
+            compact: None,
         };
 
         let error = MessagesRequest::new(&request, "cred").unwrap_err();
@@ -263,6 +285,7 @@ mod tests {
             reasoning: None,
             max_tokens: 1000,
             attachments: Default::default(),
+            compact: None,
         };
 
         let body =

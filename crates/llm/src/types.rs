@@ -19,6 +19,18 @@ pub struct Request {
     pub max_tokens: u32,
     /// The bytes of every attachment the messages refer to, by hash.
     pub attachments: HashMap<String, Bytes>,
+    /// Asks the provider to compact the conversation instead of answering, with these
+    /// instructions for the summary. Only for a provider whose `compacts` is true.
+    pub compact: Option<String>,
+}
+
+/// How a compaction's summary is put to a model that can't take the provider's own block.
+pub(crate) fn compaction_text(summary: &str) -> String {
+    format!(
+        "This session continues from an earlier part of the conversation, which was \
+         summarized to save space. The summary:\n<summary>\n{summary}\n</summary>\n\nCarry on \
+         from where it leaves off, without recapping it."
+    )
 }
 
 /// The kind of a block that has started streaming.

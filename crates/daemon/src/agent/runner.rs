@@ -471,6 +471,7 @@ impl Runner {
                         reasoning: choice.reasoning.clone(),
                         max_tokens: choice.max_tokens,
                         attachments: attachments.clone(),
+                        compact: None,
                     };
                     match self.respond(choice, &request, since).await? {
                         Responded::Completed { stop, blocks } => (stop, blocks, Prior::default()),

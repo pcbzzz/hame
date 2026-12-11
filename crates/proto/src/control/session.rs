@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::conversation::{Attachment, Block, StopReason, Usage};
+use crate::conversation::{Attachment, Block, Raw, StopReason, Usage};
 
 use crate::control::Control;
 use crate::control::config::PermissionMode;
@@ -391,8 +391,14 @@ pub enum SessionEvent {
     TaskDeleted { id: TaskId },
     /// The conversation so far was summarized: the next request starts from `summary`
     /// instead of everything before this event (docs/architecture/models.md#compaction).
+    /// `raw` is the provider's own compaction block, when the provider wrote it.
     #[serde(rename = "session.compacted")]
-    Compacted { summary: String, usage: Usage },
+    Compacted {
+        summary: String,
+        #[serde(default)]
+        raw: Option<Raw>,
+        usage: Usage,
+    },
     /// An event type from a newer daemon that this build doesn't know.
     #[serde(other)]
     Unknown,
@@ -983,6 +989,7 @@ mod tests {
             SessionEvent::TaskDeleted { id: "2".into() },
             SessionEvent::Compacted {
                 summary: "Asked for a parser; it's written and tested.".into(),
+                raw: None,
                 usage: Usage::default(),
             },
             SessionEvent::ContextUpdated {

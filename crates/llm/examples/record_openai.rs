@@ -63,6 +63,7 @@ fn request(prompt: Vec<Block>, tools: Vec<ToolDef>, reasoning: &str, max_tokens:
         reasoning: Some(reasoning.into()),
         max_tokens,
         attachments: Default::default(),
+        compact: None,
     }
 }
 

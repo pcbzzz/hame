@@ -92,6 +92,13 @@ pub enum Block {
     ToolReference {
         name: String,
     },
+    /// What a compaction left of the conversation before it: always first in the first
+    /// message. `raw` is the provider's own block, when the provider wrote the summary; it
+    /// replays only to the account that wrote it, and everywhere else `summary` is sent.
+    Compaction {
+        summary: String,
+        raw: Option<Raw>,
+    },
     /// A block type this crate doesn't model, kept so it can be replayed.
     Other {
         raw: Raw,
@@ -117,13 +124,16 @@ impl Block {
             | Block::ToolUse { .. }
             | Block::Reasoning { .. }
             | Block::ToolReference { .. }
+            | Block::Compaction { .. }
             | Block::Other { .. } => Vec::new(),
         }
     }
 
     pub fn raw(&self) -> Option<&Raw> {
         match self {
-            Block::Text { raw, .. } | Block::ToolUse { raw, .. } => raw.as_ref(),
+            Block::Text { raw, .. }
+            | Block::ToolUse { raw, .. }
+            | Block::Compaction { raw, .. } => raw.as_ref(),
             Block::Reasoning { raw, .. } | Block::Other { raw } => Some(raw),
             Block::Image { .. }
             | Block::Document { .. }

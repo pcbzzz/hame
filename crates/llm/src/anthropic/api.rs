@@ -22,7 +22,17 @@ pub struct MessagesRequest<'a> {
     pub thinking: Thinking,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_config: Option<OutputConfig>,
+    /// Asks for a compaction block instead of a reply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<Compaction<'a>>,
     pub messages: Vec<MessageParam>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Compaction<'a> {
+    /// Summarizes every message; `instructions` replace the default prompt.
+    Summarize { instructions: &'a str },
 }
 
 #[derive(Debug, Serialize)]
@@ -198,6 +208,8 @@ pub struct UsageBody {
     pub output_tokens: Option<u64>,
     pub cache_read_input_tokens: Option<u64>,
     pub cache_creation_input_tokens: Option<u64>,
+    /// Each step's own counts when a compaction ran.
+    pub iterations: Option<Vec<UsageBody>>,
 }
 
 /// One page of `GET /v1/models`.

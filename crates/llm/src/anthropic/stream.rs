@@ -265,10 +265,15 @@ impl Assembler {
                     }
                 }
                 let raw = self.raw(start);
-                if raw.json.get("type").and_then(Value::as_str) == Some("redacted_thinking") {
-                    Block::Reasoning { summary: None, raw }
-                } else {
-                    Block::Other { raw }
+                match raw.json.get("type").and_then(Value::as_str) {
+                    Some("redacted_thinking") => Block::Reasoning { summary: None, raw },
+                    // Arrives whole in its start event; `content` is null when no summary
+                    // was written.
+                    Some("compaction") => Block::Compaction {
+                        summary: raw.json["content"].as_str().unwrap_or("").to_string(),
+                        raw: Some(raw),
+                    },
+                    _ => Block::Other { raw },
                 }
             }
         }
@@ -393,8 +398,22 @@ impl MessageDelta {
 
 impl UsageBody {
     /// Usage arrives in pieces: input and cache counts in `message_start`, the cumulative
-    /// output count in `message_delta`. Values present here replace earlier ones.
+    /// output count in `message_delta`. Values present here replace earlier ones. With
+    /// `iterations` (a compaction ran), the top-level counts leave the compaction out, so
+    /// the usage is their sum.
     fn apply(&self, usage: &mut Usage) {
+        if let Some(iterations) = &self.iterations {
+            *usage = Usage::default();
+            for iteration in iterations {
+                let mut part = Usage::default();
+                iteration.apply(&mut part);
+                usage.input_tokens += part.input_tokens;
+                usage.output_tokens += part.output_tokens;
+                usage.cache_read_tokens += part.cache_read_tokens;
+                usage.cache_write_tokens += part.cache_write_tokens;
+            }
+            return;
+        }
         let pairs = [
             (&mut usage.input_tokens, self.input_tokens),
             (&mut usage.output_tokens, self.output_tokens),

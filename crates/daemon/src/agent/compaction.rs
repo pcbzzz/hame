@@ -1,15 +1,17 @@
-//! Compacting a session's conversation by summarizing it (docs/architecture/models.md#compaction):
-//! the summary strategy, which works with any provider. The summary is recorded as a
-//! `session.compacted` event, and the next request starts from it.
+//! Compacting a session's conversation by summarizing it (docs/architecture/models.md#compaction).
+//! The provider writes the summary when it can (Anthropic's on-demand compaction), else the
+//! session's model does. Either is recorded as a `session.compacted` event, and the next
+//! request starts from it.
 
 use std::collections::HashMap;
 
 use futures_util::StreamExt;
-use hame_llm::{Event, Request};
+use hame_llm::{Completion, Event, LlmError, Request};
 use hame_proto::control::session::SessionEvent;
-use hame_proto::conversation::{Block, Message, Role, Usage};
+use hame_proto::conversation::{Block, Message, Role};
 use hame_store::StoreError;
 use tokio::sync::watch;
+use tracing::warn;
 
 use super::history;
 use super::models::ModelChoice;
@@ -60,24 +62,24 @@ impl Runner {
 
         let compacted = self.compact(choice, since).await?;
         if let Compacted::Failed(message) = &compacted {
-            tracing::warn!(session = %self.session, %message, "couldn't compact the conversation");
+            warn!(session = %self.session, %message, "couldn't compact the conversation");
         }
 
         Ok(compacted)
     }
 
-    /// Summarizes the conversation so far and records the summary.
+    /// Summarizes the conversation so far and records the summary. A provider that can
+    /// compact writes it; if it can't or fails, the session's model writes it.
     pub(super) async fn compact(
         &self,
         choice: &ModelChoice,
         since: u64,
     ) -> Result<Compacted, StoreError> {
         let events = self.events().await?;
-        let mut messages = history::messages(events.iter().map(|r| &r.event));
+        let messages = history::messages(events.iter().map(|r| &r.event));
         if messages.is_empty() {
             return Ok(Compacted::Empty);
         }
-        ask_for_summary(&mut messages);
         let mut attachments = HashMap::new();
         if let Err(message) = self.load_attachments(&messages, &mut attachments).await {
             return Ok(Compacted::Failed(message));
@@ -85,7 +87,7 @@ impl Runner {
 
         // The same system prompt and tools as the conversation's requests, so this one
         // reads them from the prompt cache.
-        let request = Request {
+        let mut request = Request {
             model: choice.model.clone(),
             system: self.context.instructions(),
             messages,
@@ -93,35 +95,69 @@ impl Runner {
             reasoning: choice.reasoning.clone(),
             max_tokens: choice.max_tokens,
             attachments,
+            compact: None,
         };
-        let (text, usage) = match self.summarize(choice, &request, since).await {
-            Waited::Done(Ok(done)) => done,
+        if choice.provider.compacts() {
+            request.compact = Some(SUMMARY_PROMPT.into());
+            match self.summarize(choice, &request, since).await {
+                Waited::Done(Ok(completion)) => match provider_summary(completion) {
+                    Some(event) => {
+                        self.append(event).await?;
+                        return Ok(Compacted::Done);
+                    }
+                    None => warn!(session = %self.session, "the provider wrote no summary"),
+                },
+                Waited::Done(Err(message)) => {
+                    warn!(session = %self.session, %message, "the provider couldn't compact");
+                }
+                Waited::Interrupted => return Ok(Compacted::Interrupted),
+                Waited::Paused => return Ok(Compacted::Paused),
+            }
+            request.compact = None;
+        }
+
+        ask_for_summary(&mut request.messages);
+        let completion = match self.summarize(choice, &request, since).await {
+            Waited::Done(Ok(completion)) => completion,
             Waited::Done(Err(message)) => return Ok(Compacted::Failed(message)),
             Waited::Interrupted => return Ok(Compacted::Interrupted),
             Waited::Paused => return Ok(Compacted::Paused),
         };
+        let text: String = completion
+            .message
+            .content
+            .iter()
+            .filter_map(|b| match b {
+                Block::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
         let Some(summary) = summary_in(&text) else {
             return Ok(Compacted::Failed("the model wrote no summary".into()));
         };
-        self.append(SessionEvent::Compacted { summary, usage })
-            .await?;
+        self.append(SessionEvent::Compacted {
+            summary,
+            raw: None,
+            usage: completion.usage,
+        })
+        .await?;
 
         Ok(Compacted::Done)
     }
 
-    /// Streams the summary request to its end, retrying temporary failures. The response
+    /// Streams a summary request to its end, retrying temporary failures. The response
     /// isn't part of the conversation, so nothing of it is recorded but the summary.
     async fn summarize(
         &self,
         choice: &ModelChoice,
         request: &Request,
         since: u64,
-    ) -> Waited<Result<(String, Usage), String>> {
+    ) -> Waited<Result<Completion, String>> {
         let mut interrupt = self.control.interrupts();
         let mut attempt = 0;
         loop {
             let error = match read(choice, request, &mut interrupt, since).await {
-                Waited::Done(Ok(done)) => return Waited::Done(Ok(done)),
+                Waited::Done(Ok(completion)) => return Waited::Done(Ok(completion)),
                 Waited::Done(Err(error)) => error,
                 Waited::Interrupted => return Waited::Interrupted,
                 Waited::Paused => return Waited::Paused,
@@ -139,13 +175,29 @@ impl Runner {
     }
 }
 
-/// One attempt at the summary request: the response's text and usage.
+/// The event recording a provider's compaction block, if it wrote a summary.
+fn provider_summary(completion: Completion) -> Option<SessionEvent> {
+    completion
+        .message
+        .content
+        .into_iter()
+        .find_map(|block| match block {
+            Block::Compaction { summary, raw } => Some(SessionEvent::Compacted {
+                summary: summary_in(&summary)?,
+                raw,
+                usage: completion.usage,
+            }),
+            _ => None,
+        })
+}
+
+/// One attempt at a summary request.
 async fn read(
     choice: &ModelChoice,
     request: &Request,
     interrupt: &mut watch::Receiver<u64>,
     since: u64,
-) -> Waited<Result<(String, Usage), hame_llm::LlmError>> {
+) -> Waited<Result<Completion, LlmError>> {
     let started = tokio::select! {
         started = choice.provider.stream(request) => started,
         () = interrupted(interrupt, since) => return Waited::Interrupted,
@@ -161,25 +213,10 @@ async fn read(
             () = interrupted(interrupt, since) => return Waited::Interrupted,
         };
         match event {
-            Some(Ok(Event::Done(completion))) => {
-                let text = completion
-                    .message
-                    .content
-                    .iter()
-                    .filter_map(|b| match b {
-                        Block::Text { text, .. } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect();
-                return Waited::Done(Ok((text, completion.usage)));
-            }
+            Some(Ok(Event::Done(completion))) => return Waited::Done(Ok(completion)),
             Some(Ok(_)) => {}
             Some(Err(e)) => return Waited::Done(Err(e)),
-            None => {
-                return Waited::Done(Err(hame_llm::LlmError::network(
-                    "the response stream ended early",
-                )));
-            }
+            None => return Waited::Done(Err(LlmError::network("the response stream ended early"))),
         }
     }
 }

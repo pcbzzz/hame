@@ -21,6 +21,9 @@ pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 /// The API version sent with every request. On this version, sampling parameters
 /// (`temperature`, `top_p`, `top_k`) are rejected, so the adapter never sends them.
 pub const API_VERSION: &str = "2026-10-21";
+/// On-demand compaction: needed on a compaction request and on every request that sends
+/// back a compaction block.
+const COMPACTION_BETA: &str = "compact-2026-09-04";
 
 /// Assembles a complete stream body (e.g. a recording) into its finished response, the
 /// same way the live adapter does. Blocks are tagged with `model` and `provider`.
@@ -98,13 +101,18 @@ impl Anthropic {
     }
 
     async fn start(&self, request: &Request) -> Result<EventStream, LlmError> {
-        let body = serde_json::to_vec(&MessagesRequest::new(request, &self.provider)?)
-            .map_err(|e| LlmError::new(ErrorKind::InvalidRequest, e.to_string()))?;
-        let response = self
+        let body = MessagesRequest::new(request, &self.provider)?;
+        let mut post = self
             .http
             .post(format!("{}/v1/messages", self.base_url))
             .headers(self.auth())
-            .header("anthropic-version", API_VERSION)
+            .header("anthropic-version", API_VERSION);
+        if body.uses_compaction() {
+            post = post.header("anthropic-beta", COMPACTION_BETA);
+        }
+        let body = serde_json::to_vec(&body)
+            .map_err(|e| LlmError::new(ErrorKind::InvalidRequest, e.to_string()))?;
+        let response = post
             .header("content-type", "application/json")
             .header("accept", "text/event-stream")
             .body(body)
@@ -187,6 +195,12 @@ impl Anthropic {
 impl Provider for Anthropic {
     fn stream<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<EventStream, LlmError>> {
         self.start(request).boxed()
+    }
+
+    /// On-demand compaction. An endpoint or model without it fails the request, and the
+    /// daemon writes the summary itself.
+    fn compacts(&self) -> bool {
+        true
     }
 
     fn verify(&self) -> BoxFuture<'_, Result<(), LlmError>> {

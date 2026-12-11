@@ -77,6 +77,7 @@ fn request(messages: Vec<Message>) -> Request {
         reasoning: None,
         max_tokens: 64_000,
         attachments: Default::default(),
+        compact: None,
     }
 }
 
@@ -683,6 +684,7 @@ async fn live_anthropic_round_trip() {
         reasoning: Some("low".into()),
         max_tokens: 1_000,
         attachments: Default::default(),
+        compact: None,
     };
     let mut stream = adapter.stream(&req).await.unwrap();
     let mut done = None;
@@ -742,6 +744,7 @@ async fn live_a_tool_reference_loads_a_deferred_tool() {
         reasoning: Some("low".into()),
         max_tokens: 2_000,
         attachments: Default::default(),
+        compact: None,
     };
 
     let mut stream = adapter.stream(&req).await.unwrap();
@@ -757,4 +760,176 @@ async fn live_a_tool_reference_loads_a_deferred_tool() {
     }
 
     assert_eq!(calls, ["get_weather"]);
+}
+
+/// An on-demand compaction's response, shaped as the compaction docs describe it: the
+/// block arrives whole in its start event, and the usage is in `iterations`.
+fn compaction_stream() -> Vec<u8> {
+    let events = [
+        json!({"type": "message_start", "message": {"id": "msg_1", "model": "claude-opus-5-5", "usage": {"input_tokens": 0, "output_tokens": 0}}}),
+        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "compaction", "content": "<summary>Asked for the weather in Oslo.</summary>", "signature": "EuYB"}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "compaction"}, "usage": {"input_tokens": 0, "output_tokens": 0, "iterations": [{"type": "compaction", "input_tokens": 144, "output_tokens": 276}]}}),
+        json!({"type": "message_stop"}),
+    ];
+
+    events
+        .iter()
+        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+        .collect::<String>()
+        .into_bytes()
+}
+
+/// A conversation compacted into `block`, then asked something new.
+fn after_compaction(block: Block) -> Request {
+    request(vec![Message {
+        role: Role::User,
+        content: vec![block, Block::text("And tomorrow?")],
+    }])
+}
+
+#[tokio::test]
+async fn a_compaction_block_keeps_its_signature_and_its_usage_counts_the_compaction() {
+    let (events, error) = run_bytes(compaction_stream(), 7).await;
+
+    assert!(error.is_none(), "{error:?}");
+    let done = completion(&events);
+    let Block::Compaction { summary, raw } = &done.message.content[0] else {
+        panic!("expected a compaction, got {:?}", done.message.content);
+    };
+    assert_eq!(summary, "<summary>Asked for the weather in Oslo.</summary>");
+    assert_eq!(raw.as_ref().unwrap().json["signature"], "EuYB");
+    assert_eq!(
+        (done.usage.input_tokens, done.usage.output_tokens),
+        (144, 276)
+    );
+}
+
+#[tokio::test]
+async fn compaction_requests_and_requests_sending_a_block_back_carry_the_beta() {
+    let (events, _) = run_bytes(compaction_stream(), 4096).await;
+    let block = completion(&events).message.content[0].clone();
+    let server = FakeServer::start(Reply::Sse {
+        body: fixture("text"),
+        chunk: 4096,
+    })
+    .await;
+    let adapter = adapter(&server);
+    let compact = Request {
+        compact: Some("Keep the cities.".into()),
+        ..request(vec![Message::user_text("hi")])
+    };
+
+    for request in [
+        compact,
+        after_compaction(block),
+        request(vec![Message::user_text("hi")]),
+    ] {
+        let mut stream = adapter.stream(&request).await.unwrap();
+        while stream.next().await.is_some() {}
+    }
+
+    let captured = server.requests();
+    let beta = |i: usize| captured[i].headers.get("anthropic-beta").cloned();
+    assert_eq!(beta(0).as_deref(), Some("compact-2026-09-04"));
+    assert_eq!(beta(1).as_deref(), Some("compact-2026-09-04"));
+    assert_eq!(beta(2), None);
+    let body: Value = serde_json::from_str(&captured[0].body).unwrap();
+    assert_eq!(
+        body["compaction"],
+        json!({"type": "summarize", "instructions": "Keep the cities."})
+    );
+    let body: Value = serde_json::from_str(&captured[1].body).unwrap();
+    assert_eq!(body["messages"][0]["content"][0]["signature"], "EuYB");
+}
+
+#[tokio::test]
+async fn a_compaction_from_another_account_is_sent_as_its_summary() {
+    let (events, _) = run_bytes(compaction_stream(), 4096).await;
+    let block = completion(&events).message.content[0].clone();
+
+    let body = body(&after_compaction(block), "other-account");
+
+    let first = &body["messages"][0]["content"][0];
+    assert_eq!(first["type"], "text");
+    assert!(
+        first["text"]
+            .as_str()
+            .unwrap()
+            .contains("Asked for the weather in Oslo.")
+    );
+}
+
+/// The API takes back a compaction block as the first block of the first message, and the
+/// summary carries what came before it. Skipped unless requested with a key, like
+/// `live_anthropic_round_trip`.
+#[tokio::test]
+#[ignore = "calls the real Anthropic API"]
+async fn live_a_compaction_block_is_accepted_back_and_carries_the_conversation() {
+    let key = std::env::var("ANTHROPIC_API_KEY").expect("ANTHROPIC_API_KEY");
+    let adapter = connect("live", None, &key);
+    let conversation = vec![
+        Message::user_text("My project is called Bramblewick. Just say ok."),
+        Message {
+            role: Role::Assistant,
+            content: vec![Block::text("ok")],
+        },
+    ];
+    let compact = Request {
+        model: "claude-haiku-5-5".into(),
+        system: None,
+        messages: conversation,
+        tools: vec![],
+        reasoning: Some("low".into()),
+        max_tokens: 4_000,
+        attachments: Default::default(),
+        compact: Some("Summarize the conversation, keeping every name.".into()),
+    };
+
+    let done = collect(&*adapter, &compact).await;
+    assert_eq!(
+        done.stop,
+        StopReason::Other {
+            reason: "compaction".into()
+        }
+    );
+    let block = done.message.content[0].clone();
+    assert!(
+        matches!(&block, Block::Compaction { raw: Some(_), .. }),
+        "{block:?}"
+    );
+    let next = Request {
+        messages: vec![Message {
+            role: Role::User,
+            content: vec![block, Block::text("What's my project called? One word.")],
+        }],
+        compact: None,
+        ..compact
+    };
+    let done = collect(&*adapter, &next).await;
+
+    assert_eq!(done.stop, StopReason::EndTurn);
+    let text: String = done
+        .message
+        .content
+        .iter()
+        .filter_map(|b| match b {
+            Block::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(text.contains("Bramblewick"), "{text}");
+}
+
+/// Streams a request to its completion.
+async fn collect(adapter: &dyn Provider, request: &Request) -> Completion {
+    let mut stream = adapter.stream(request).await.unwrap();
+    let mut done = None;
+    while let Some(item) = stream.next().await {
+        if let Event::Done(c) = item.unwrap() {
+            done = Some(c);
+        }
+    }
+
+    done.expect("a completion")
 }

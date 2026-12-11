@@ -79,6 +79,7 @@ fn req(
         reasoning: Some(reasoning.into()),
         max_tokens,
         attachments: Default::default(),
+        compact: None,
     }
 }
 

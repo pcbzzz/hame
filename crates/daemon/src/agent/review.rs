@@ -116,6 +116,7 @@ impl Reviewer for ConfiguredReviewer {
                 reasoning: provider_type.reviewer_reasoning().map(str::to_string),
                 max_tokens: MAX_TOKENS,
                 attachments: Default::default(),
+                compact: None,
             };
             let verdict = match tokio::time::timeout(DEADLINE, ask(&*provider, &request)).await {
                 Ok(Ok(text)) => parse(&text),

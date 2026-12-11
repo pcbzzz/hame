@@ -67,15 +67,6 @@ const INTERRUPTED_TURN: &str = "[The user interrupted the request]";
 const CUT_OFF: &str = "Output token limit reached. Resume directly where you stopped, without \
      apologizing or recapping what you were doing.";
 
-/// What the model is told in place of the conversation a compaction summarized.
-fn summary_text(summary: &str) -> String {
-    format!(
-        "This session continues from an earlier part of the conversation, which was \
-         summarized to save space. The summary:\n<summary>\n{summary}\n</summary>\n\nCarry on \
-         from where it leaves off, without recapping it."
-    )
-}
-
 /// The note after a response was cut off while still reasoning.
 const CUT_OFF_REASONING: &str = "Output token limit reached while you were still reasoning, \
      before any text or tool call. That reasoning wasn't kept, so there's nothing to resume: \
@@ -212,9 +203,15 @@ impl Builder {
             }
             // Ended `!` commands not yet carried by a message stay pending: the summary
             // didn't see them.
-            SessionEvent::Compacted { summary, .. } => {
+            SessionEvent::Compacted { summary, raw, .. } => {
                 self.messages.clear();
-                self.push(Role::User, vec![Block::text(summary_text(summary))]);
+                self.push(
+                    Role::User,
+                    vec![Block::Compaction {
+                        summary: summary.clone(),
+                        raw: raw.clone(),
+                    }],
+                );
             }
             SessionEvent::TurnStarted { .. } => self.in_turn = true,
             SessionEvent::TurnEnded { outcome } => {

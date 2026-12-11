@@ -1,6 +1,7 @@
 //! The agent loop driven by a scripted model and fake tools: every flow is deterministic.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use hame_proto::control::session::{
     AbortReason, EventRecord, InputMode, SessionEvent, SessionId, SessionInfo, SessionState,
     SubscriptionItem, TurnOutcome,
 };
-use hame_proto::conversation::{Block, Message, Role, StopReason, ToolDef, Usage};
+use hame_proto::conversation::{ApiFormat, Block, Message, Raw, Role, StopReason, ToolDef, Usage};
 use hame_store::{Blobs, Store};
 use serde_json::{Value, json};
 use tokio::sync::{Barrier, Notify};
@@ -56,6 +57,8 @@ impl std::fmt::Debug for Scripted {
 struct Scripted {
     steps: Mutex<VecDeque<Step>>,
     requests: Mutex<Vec<Request>>,
+    /// Whether it claims to compact conversations itself.
+    compacts: AtomicBool,
 }
 
 impl Scripted {
@@ -96,6 +99,10 @@ impl Provider for Scripted {
             Ok(events.boxed())
         }
         .boxed()
+    }
+
+    fn compacts(&self) -> bool {
+        self.compacts.load(Ordering::SeqCst)
     }
 
     fn verify(&self) -> BoxFuture<'_, Result<(), LlmError>> {
@@ -213,17 +220,42 @@ fn summary(text: &str) -> Step {
     }))])
 }
 
-/// Every text in a request, in order.
+/// Every text in a request, compaction summaries included, in order.
 fn request_texts(request: &Request) -> Vec<String> {
     request
         .messages
         .iter()
         .flat_map(|m| &m.content)
         .filter_map(|b| match b {
-            Block::Text { text, .. } => Some(text.clone()),
+            Block::Text { text, .. } | Block::Compaction { summary: text, .. } => {
+                Some(text.clone())
+            }
             _ => None,
         })
         .collect()
+}
+
+/// A provider's own compaction of the conversation.
+fn provider_compaction(text: &str) -> Step {
+    let raw = Raw {
+        api: ApiFormat::AnthropicMessages,
+        provider: "test".into(),
+        model: "test-model".into(),
+        json: json!({"type": "compaction", "content": text, "signature": "sig"}),
+    };
+    Step::Stream(vec![ev(Event::Done(Completion {
+        message: Message {
+            role: Role::Assistant,
+            content: vec![Block::Compaction {
+                summary: text.into(),
+                raw: Some(raw),
+            }],
+        },
+        stop: StopReason::Other {
+            reason: "compaction".into(),
+        },
+        usage: Usage::default(),
+    }))])
 }
 
 fn answer(text: &str) -> Step {
@@ -1933,4 +1965,58 @@ async fn a_turn_over_the_threshold_compacts_before_its_next_request_and_carries_
     let texts = request_texts(&requests[2]);
     assert_eq!(texts.len(), 1, "{texts:#?}");
     assert!(texts[0].contains("Echoed c1."));
+}
+
+#[tokio::test]
+async fn a_provider_compaction_is_sent_back_as_the_providers_own_block() {
+    let f = fixture().await;
+    f.model.compacts.store(true, Ordering::SeqCst);
+    f.model.push(answer("Parsed."));
+    f.model
+        .push(provider_compaction("Asked to parse the log; done."));
+    f.model.push(answer("Sure."));
+
+    f.send("parse the log", SendMode::Queue).await;
+    f.turns_ended(1).await;
+    f.agents.compact(f.session).await.unwrap();
+    f.turns_ended(2).await;
+    f.send("now the config", SendMode::Queue).await;
+    f.turns_ended(3).await;
+
+    let requests = f.model.requests();
+    assert!(requests[1].compact.is_some());
+    let first = &requests[2].messages[0].content[0];
+    assert!(
+        matches!(first, Block::Compaction { raw: Some(raw), .. } if raw.json["signature"] == "sig"),
+        "{first:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_provider_compaction_falls_back_to_the_models_own_summary() {
+    let f = fixture().await;
+    f.model.compacts.store(true, Ordering::SeqCst);
+    f.model.push(answer("Parsed."));
+    f.model.push(Step::Fail(LlmError::new(
+        ErrorKind::InvalidRequest,
+        "compaction isn't supported for this model",
+    )));
+    f.model.push(summary("Asked to parse the log; done."));
+    f.model.push(answer("Sure."));
+
+    f.send("parse the log", SendMode::Queue).await;
+    f.turns_ended(1).await;
+    f.agents.compact(f.session).await.unwrap();
+    let events = f.turns_ended(2).await;
+    f.send("now the config", SendMode::Queue).await;
+    f.turns_ended(3).await;
+
+    assert_eq!(outcomes(&events), [TurnOutcome::Done, TurnOutcome::Done]);
+    let requests = f.model.requests();
+    assert!(requests[2].compact.is_none());
+    let first = &requests[3].messages[0].content[0];
+    assert!(
+        matches!(first, Block::Compaction { raw: None, summary } if summary == "Asked to parse the log; done."),
+        "{first:?}"
+    );
 }
