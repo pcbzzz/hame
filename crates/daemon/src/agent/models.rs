@@ -7,6 +7,7 @@ use futures_util::future::BoxFuture;
 use hame_llm::Provider;
 use hame_proto::control::session::SessionInfo;
 
+use super::compaction::DEFAULT_THRESHOLD;
 use crate::config::ConfigService;
 use crate::providers::ProviderService;
 
@@ -22,6 +23,8 @@ pub(crate) struct ModelChoice {
     pub reasoning: Option<String>,
     pub max_tokens: u32,
     pub provider: Arc<dyn Provider>,
+    /// The conversation's size in tokens past which it's compacted.
+    pub compact_at: u64,
 }
 
 /// Picks the model for a turn. An interface so tests can supply a scripted model.
@@ -73,6 +76,9 @@ impl ModelSource for ConfiguredModels {
                     .clone()
                     .or(settings.reasoning.map(|r| r.value)),
                 provider: adapter,
+                compact_at: settings
+                    .compaction_threshold
+                    .map_or(DEFAULT_THRESHOLD, |t| t.value),
                 name,
             })
         })

@@ -1,6 +1,7 @@
 //! The agent loop: one runner per active session, started when a message arrives and
 //! stopped once there's nothing left to do (docs/architecture/agent-loop.md).
 
+mod compaction;
 pub(crate) mod context;
 pub(crate) mod gate;
 mod history;
@@ -141,6 +142,46 @@ impl Agents {
         attachments: Vec<Attachment>,
         mode: SendMode,
     ) -> Result<InputId, ErrorBody> {
+        let item = InboxItem {
+            id: Uuid::now_v7(),
+            text,
+            attachments,
+            mode: match mode {
+                SendMode::Steer => InputMode::Steer,
+                SendMode::Queue | SendMode::Now => InputMode::Queue,
+            },
+            kind: InputKind::Message,
+        };
+        let id = self.add(session, item).await?;
+        if mode == SendMode::Now {
+            self.control(session).send_now(id);
+        }
+        self.wake(session);
+
+        Ok(id)
+    }
+
+    /// Queues a compaction of the session's conversation, which runs once the turn
+    /// running ends.
+    pub(crate) async fn compact(
+        self: &Arc<Self>,
+        session: SessionId,
+    ) -> Result<InputId, ErrorBody> {
+        let item = InboxItem {
+            id: Uuid::now_v7(),
+            text: String::new(),
+            attachments: Vec::new(),
+            mode: InputMode::Queue,
+            kind: InputKind::Compact,
+        };
+        let id = self.add(session, item).await?;
+        self.wake(session);
+
+        Ok(id)
+    }
+
+    /// Adds an item to an unarchived session's inbox.
+    async fn add(&self, session: SessionId, item: InboxItem) -> Result<InputId, ErrorBody> {
         let info = self
             .store
             .read(move |r| r.sessions().get(session))
@@ -153,17 +194,7 @@ impl Agents {
                 "the session is archived; unarchive it first",
             ));
         }
-        let id = Uuid::now_v7();
-        let item = InboxItem {
-            id,
-            text,
-            attachments,
-            mode: match mode {
-                SendMode::Steer => InputMode::Steer,
-                SendMode::Queue | SendMode::Now => InputMode::Queue,
-            },
-            kind: InputKind::Message,
-        };
+        let id = item.id;
         self.store
             .write(move |w| {
                 w.sessions()
@@ -171,11 +202,7 @@ impl Agents {
             })
             .await
             .map_err(ErrorBody::from)?;
-        let control = self.control(session);
-        if mode == SendMode::Now {
-            control.send_now(id);
-        }
-        self.wake(session);
+
         Ok(id)
     }
 

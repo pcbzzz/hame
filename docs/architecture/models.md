@@ -186,6 +186,15 @@ Three built in:
 - **Summary (any provider, and the fallback):** our own model call writes one summary of the conversation, stored as an event marking what it replaces. The next request starts from that summary and the new turn, and replays nothing else. Keeping the last turns verbatim beside the summary, or swapping in a summary written in the background, is ruled out: the turns kept would carry reasoning produced with the full history, which newer Claude models refuse once that history has changed.
 - **Tree:** the summary tree ([open-questions.md](../open-questions.md#model-providers)): the raw log stays, a tree of short summaries is built over it in batches, requests carry a view that's detailed near now and coarse in the past, and a `zoom` tool opens a line back down to raw messages. Built after the other two; its cache savings are to be measured on real sessions.
 
+**Built:** the summary strategy, for every provider:
+
+- **When:** before a request, once the last response's size (its input, cached input and output tokens) reaches the threshold: `[compaction] threshold` in config, 150K by default. A new message is held back until the compaction is done, so it reaches the model in its own words. `/compact` (`session.compact`) queues a compaction in the inbox like a message; it runs once the turn running ends and can be cancelled.
+- **The summary request** is the conversation so far plus our summarization prompt, with the same system prompt and tools, so it reads them from the prompt cache. The prompt asks for what Anthropic's guidance says a summary must keep: problems and how they were handled, approaches tried or set aside, every decision and constraint exactly as stated, where things stand, what's still open, and exact names, numbers and paths.
+- **The result** is a `session.compacted` event with the text from the response's `<summary>` tags and the request's usage. Its place in the log marks what it replaces: compaction runs in the session's runner, between requests, so nothing else of the conversation is written meanwhile. Ended `!` commands not yet given to the model stay pending across it.
+- **A failed automatic compaction** is logged and the turn carries on uncompacted; a failed `/compact` ends its turn with the error.
+
+The trait comes with the provider strategy, the second one.
+
 For every strategy:
 
 - **The context state is rebuilt in full** after a compaction ([context.md](context.md)), including the ledger, so open threads, subagents and project locations never depend on what a summary kept.

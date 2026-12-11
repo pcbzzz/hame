@@ -55,6 +55,12 @@ pub const COMMANDS: &[Command] = &[
         action: |args| Action::Rename(args.into()),
     },
     Command {
+        name: "compact",
+        description: "Summarize the conversation so far to free up context",
+        args: None,
+        action: |_| Action::Compact,
+    },
+    Command {
         name: "archive",
         description: "Archive the session and start a new one",
         args: None,

@@ -96,12 +96,12 @@ impl Inbox<'_> {
         Ok(())
     }
 
-    /// Fails unless the item is a message still waiting in this session: notices can't be
-    /// changed.
+    /// Fails unless the item is a message still waiting in this session: notices and
+    /// compaction requests can't be changed.
     fn changeable(&self, session: SessionId, id: InputId) -> Result<(), StoreError> {
         match self.still_waiting(session, id)?.kind {
             InputKind::Message => Ok(()),
-            InputKind::Notice => Err(StoreError::NotChangeable(id)),
+            InputKind::Notice | InputKind::Compact => Err(StoreError::NotChangeable(id)),
         }
     }
 

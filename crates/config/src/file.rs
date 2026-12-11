@@ -15,6 +15,8 @@ pub struct ConfigFile {
     #[serde(default)]
     pub permissions: PermissionsSection,
     #[serde(default)]
+    pub compaction: CompactionSection,
+    #[serde(default)]
     pub instructions: InstructionsSection,
     /// Global config only: a repo file mustn't choose what runs commands.
     #[serde(default)]
@@ -37,6 +39,13 @@ pub struct ModelSection {
     pub reasoning: Option<String>,
     /// `provider/model` entries to move to, in order, when the current one hits a limit.
     pub fallback: Option<Vec<String>>,
+}
+
+/// When a session's conversation is summarized (docs/architecture/models.md#compaction).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct CompactionSection {
+    /// The conversation's size in tokens past which it's compacted before the next request.
+    pub threshold: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]

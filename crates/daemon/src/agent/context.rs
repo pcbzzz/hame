@@ -175,17 +175,22 @@ pub(crate) fn update(told: &Sections, now: &Sections) -> Option<SessionEvent> {
     })
 }
 
-/// What the model was last told, from the session's context updates.
+/// What the model was last told, from the session's context updates. A compaction drops
+/// what was told before it, so the full state is told again after one.
 pub(crate) fn told<'a>(events: impl IntoIterator<Item = &'a SessionEvent>) -> Sections {
     let mut told = Sections::new();
     for event in events {
-        if let SessionEvent::ContextUpdated { sections, .. } = event {
-            for (name, text) in sections {
-                match text.is_empty() {
-                    true => told.remove(name),
-                    false => told.insert(name.clone(), text.clone()),
-                };
+        match event {
+            SessionEvent::ContextUpdated { sections, .. } => {
+                for (name, text) in sections {
+                    match text.is_empty() {
+                        true => told.remove(name),
+                        false => told.insert(name.clone(), text.clone()),
+                    };
+                }
             }
+            SessionEvent::Compacted { .. } => told.clear(),
+            _ => {}
         }
     }
 

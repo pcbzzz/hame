@@ -26,8 +26,9 @@ use hame_proto::control::provider::{
 };
 use hame_proto::control::session::{
     Answer, InputCancel, InputSend, PermissionAnswer, PromptId, QuestionAnswer, QuestionReply,
-    SendMode, SessionArchive, SessionCreate, SessionId, SessionInfo, SessionInterrupt, SessionList,
-    SessionRename, SessionSetDir, SessionSetMode, SessionSetModel, ShellRun,
+    SendMode, SessionArchive, SessionCompact, SessionCreate, SessionId, SessionInfo,
+    SessionInterrupt, SessionList, SessionRename, SessionSetDir, SessionSetMode, SessionSetModel,
+    ShellRun,
 };
 use hame_proto::conversation::Attachment;
 use hame_proto::rpc::client;
@@ -199,6 +200,8 @@ pub enum Action {
     Approve,
     /// Sets the session's title, or opens a form for it.
     Rename(String),
+    /// Summarizes the session's conversation once the turn running ends.
+    Compact,
     Archive,
     /// Trusts the folder on screen as a project.
     Trust,
@@ -411,6 +414,15 @@ impl App {
                 self.call(SessionRename {
                     session,
                     title: Some(title),
+                });
+            }
+            Action::Compact => {
+                let Some(session) = self.session_id() else {
+                    return;
+                };
+                self.spawn(move |client| async move {
+                    client.call(SessionCompact { session }).await?;
+                    Ok(None)
                 });
             }
             Action::Archive => {

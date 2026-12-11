@@ -17,8 +17,8 @@ use futures_util::StreamExt;
 use hame_llm::{BlockKind, Event, EventStream, LlmError, Request};
 use hame_permissions::Decision;
 use hame_proto::control::session::{
-    AbortReason, Answer, EventRecord, InputId, InputMode, LiveKind, LiveTool, PromptId, Question,
-    QuestionReply, SessionEvent, SessionId, SessionInfo, TurnOutcome, Verdict,
+    AbortReason, Answer, EventRecord, InputId, InputKind, InputMode, LiveKind, LiveTool, PromptId,
+    Question, QuestionReply, SessionEvent, SessionId, SessionInfo, TurnOutcome, Verdict,
 };
 use hame_proto::conversation::{Block, Message, StopReason};
 use hame_store::{Blobs, Store, StoreError};
@@ -28,6 +28,7 @@ use tokio::task::JoinSet;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
+use super::compaction::Compacted;
 use super::context::{self, ContextSource};
 use super::gate::Gate;
 use super::history::{self, Paused, Prior};
@@ -100,6 +101,11 @@ impl Control {
 
     pub(crate) fn interrupt(&self) {
         self.interrupt.send_modify(|n| *n += 1);
+    }
+
+    /// Watches the interrupt counter.
+    pub(super) fn interrupts(&self) -> watch::Receiver<u64> {
+        self.interrupt.subscribe()
     }
 
     pub(crate) fn wake(&self) {
@@ -209,7 +215,7 @@ enum Responded {
 }
 
 /// How waiting on a person, or before a retry, ended.
-enum Waited<T> {
+pub(super) enum Waited<T> {
     Done(T),
     Interrupted,
     Paused,
@@ -309,15 +315,22 @@ impl Runner {
     }
 
     async fn resume_turn(&mut self) -> Result<Option<End>, StoreError> {
-        let Some(paused) = Paused::of(self.events().await?.iter().map(|r| &r.event)) else {
+        let events = self.events().await?;
+        let Some(paused) = Paused::of(events.iter().map(|r| &r.event)) else {
             return Ok(None);
         };
+        let compaction = history::open_compaction(events.iter().map(|r| &r.event));
         let since = *self.control.interrupt.borrow();
         let info = self.info().await?;
         let choice = match self.models.choose(&info).await {
             Ok(choice) => choice,
             Err(message) => return self.end(TurnOutcome::Failed { message }).await.map(Some),
         };
+        match compaction {
+            Some(true) => return self.end(TurnOutcome::Done).await.map(Some),
+            Some(false) => return self.compact_turn(&choice, since).await.map(Some),
+            None => {}
+        }
 
         self.work(&choice, since, Some(paused)).await.map(Some)
     }
@@ -357,13 +370,30 @@ impl Runner {
             Ok(c) => (c.name.clone(), c.reasoning.clone()),
             Err(_) => (String::new(), None),
         };
+        let waiting = self.store.read(move |r| r.inbox().waiting(session)).await?;
+        let Some(item) = waiting.into_iter().find(|item| item.id == first) else {
+            // Cancelled meanwhile: nothing to do for it.
+            return Ok(End::Done);
+        };
+        let asked_to_compact = item.kind == InputKind::Compact;
+
+        // A conversation grown too large is compacted before the new message, which then
+        // reaches the model in its own words.
+        if let Ok(choice) = &choice
+            && !asked_to_compact
+        {
+            match self.compact_if_large(choice, since).await? {
+                Compacted::Interrupted => return Ok(End::Interrupted),
+                Compacted::Paused => return Ok(End::Paused),
+                Compacted::Done | Compacted::Empty | Compacted::Failed(_) => {}
+            }
+        }
         match self
             .store
             .write(move |w| w.inbox().deliver(session, first))
             .await
         {
             Ok(_) => {}
-            // Cancelled meanwhile: nothing to do for it.
             Err(StoreError::InputNotWaiting(_)) => return Ok(End::Done),
             Err(e) => return Err(e),
         }
@@ -376,8 +406,28 @@ impl Runner {
             Ok(choice) => choice,
             Err(message) => return self.end(TurnOutcome::Failed { message }).await,
         };
+        if asked_to_compact {
+            return self.compact_turn(&choice, since).await;
+        }
 
         self.work(&choice, since, None).await
+    }
+
+    /// A turn asked for with `session.compact`: the summary and nothing else.
+    async fn compact_turn(&self, choice: &ModelChoice, since: u64) -> Result<End, StoreError> {
+        let outcome = match self.compact(choice, since).await? {
+            Compacted::Done => TurnOutcome::Done,
+            Compacted::Empty => TurnOutcome::Failed {
+                message: "there's nothing to compact yet".into(),
+            },
+            Compacted::Interrupted => TurnOutcome::Interrupted,
+            Compacted::Paused => return Ok(End::Paused),
+            Compacted::Failed(message) => TurnOutcome::Failed {
+                message: format!("couldn't compact the conversation: {message}"),
+            },
+        };
+
+        self.end(outcome).await
     }
 
     /// The turn's loop: request, run the tools asked for, deliver steers, until the model
@@ -402,6 +452,11 @@ impl Runner {
                 _ => {
                     if self.paused() {
                         return Ok(End::Paused);
+                    }
+                    match self.compact_if_large(choice, since).await? {
+                        Compacted::Interrupted => return self.end(TurnOutcome::Interrupted).await,
+                        Compacted::Paused => return Ok(End::Paused),
+                        Compacted::Done | Compacted::Empty | Compacted::Failed(_) => {}
                     }
                     self.update_context().await?;
                     let messages = history::messages(self.events().await?.iter().map(|r| &r.event));
@@ -638,7 +693,7 @@ impl Runner {
     }
 
     /// Waits before a retry.
-    async fn back_off(&self, attempt: u32, error: &LlmError, since: u64) -> Waited<()> {
+    pub(super) async fn back_off(&self, attempt: u32, error: &LlmError, since: u64) -> Waited<()> {
         let delay = error
             .retry_after
             .unwrap_or_else(|| self.options.retry_base * 2u32.saturating_pow(attempt - 1));
@@ -1188,7 +1243,7 @@ impl Runner {
 
     /// Reads the attachments `messages` refer to that `loaded` doesn't hold yet. A turn keeps
     /// what it loaded, so each round of tool calls reads only new attachments.
-    async fn load_attachments(
+    pub(super) async fn load_attachments(
         &self,
         messages: &[Message],
         loaded: &mut HashMap<String, Bytes>,
@@ -1220,7 +1275,7 @@ impl Runner {
     }
 
     /// Appends an event and returns its `seq`.
-    async fn append(&self, event: SessionEvent) -> Result<u64, StoreError> {
+    pub(super) async fn append(&self, event: SessionEvent) -> Result<u64, StoreError> {
         let session = self.session;
         let written = self
             .store
@@ -1251,7 +1306,7 @@ impl Runner {
         Ok(())
     }
 
-    async fn events(&self) -> Result<Vec<EventRecord>, StoreError> {
+    pub(super) async fn events(&self) -> Result<Vec<EventRecord>, StoreError> {
         let session = self.session;
 
         self.store.read(move |r| r.sessions().log(session)).await
@@ -1259,7 +1314,7 @@ impl Runner {
 }
 
 /// Resolves once the interrupt counter differs from `since`.
-async fn interrupted(rx: &mut watch::Receiver<u64>, since: u64) {
+pub(super) async fn interrupted(rx: &mut watch::Receiver<u64>, since: u64) {
     loop {
         if *rx.borrow_and_update() != since {
             return;

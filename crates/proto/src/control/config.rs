@@ -71,6 +71,9 @@ pub struct Settings {
     pub reasoning: Option<Sourced<String>>,
     /// Models to move to, in order, when the current one hits a limit.
     pub fallback: Option<Sourced<Vec<String>>>,
+    /// The conversation's size in tokens past which it's compacted. Unset means the
+    /// daemon's default.
+    pub compaction_threshold: Option<Sourced<u64>>,
     pub mode: Sourced<PermissionMode>,
     pub allow: Vec<Sourced<String>>,
     pub ask: Vec<Sourced<String>>,

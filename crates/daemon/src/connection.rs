@@ -23,10 +23,10 @@ use hame_proto::control::provider::{
 };
 use hame_proto::control::session::{
     History, InputCancel, InputEdit, InputSend, InputSent, InputSetMode, PermissionAnswer,
-    QuestionAnswer, SessionArchive, SessionCreate, SessionEvent, SessionHistory, SessionId,
-    SessionInfo, SessionInterrupt, SessionList, SessionRename, SessionSetDir, SessionSetMode,
-    SessionSetModel, SessionSubscribe, SessionTasks, SessionUnarchive, Sessions, ShellRun,
-    ShellRunning, SubscriptionItem, Tasks,
+    QuestionAnswer, SessionArchive, SessionCompact, SessionCreate, SessionEvent, SessionHistory,
+    SessionId, SessionInfo, SessionInterrupt, SessionList, SessionRename, SessionSetDir,
+    SessionSetMode, SessionSetModel, SessionSubscribe, SessionTasks, SessionUnarchive, Sessions,
+    ShellRun, ShellRunning, SubscriptionItem, Tasks,
 };
 use hame_proto::control::sync::{ProjectReceive, ProjectSend};
 use hame_proto::control::{Control, DaemonRestart, DaemonShutdown, DaemonStatus, Status};
@@ -315,6 +315,13 @@ impl Handler for ControlHandler {
                 call.run(async |p: ShellRun| {
                     let id = shared.commands.run_for_user(p.session, p.command).await?;
                     Ok(ShellRunning { id })
+                })
+                .await;
+            }
+            SessionCompact::NAME => {
+                call.run(async |p: SessionCompact| {
+                    let id = shared.agents.compact(p.session).await?;
+                    Ok(InputSent { id })
                 })
                 .await;
             }

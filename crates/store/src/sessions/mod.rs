@@ -304,6 +304,7 @@ impl Sessions<'_> {
             | SessionEvent::TaskChanged { .. }
             | SessionEvent::TaskDeleted { .. }
             | SessionEvent::ContextUpdated { .. }
+            | SessionEvent::Compacted { .. }
             | SessionEvent::ShellStarted { .. }
             | SessionEvent::ShellEnded { .. }
             | SessionEvent::Unknown => {}

@@ -29,6 +29,9 @@ default = "anthropic/claude-opus-5-5"   # provider/model; else your provider's d
 reasoning = "high"            # optional; else the model's own default
 fallback = ["anthropic/claude-opus-5-5", "deepseek/deepseek-v4"]   # optional; see providers.md
 
+[compaction]
+threshold = 150000            # tokens; past this a conversation is compacted; see models.md#compaction
+
 [permissions]
 mode = "ask"                  # only global or machine config may loosen; see below
 allow = ["Bash(cargo test *)"]   # global or machine config only
@@ -60,7 +63,7 @@ config = true                 # take the global config.toml synced from your oth
 
 ### How levels combine
 
-- **Single values** (model, reasoning, fallback list, mode): the most specific level wins, in the order global, machine, workspace, project, personal project file, session.
+- **Single values** (model, reasoning, fallback list, compaction threshold, mode): the most specific level wins, in the order global, machine, workspace, project, personal project file, session.
 - **Lists** (allow, ask, deny rules) **add up across levels**: a rule from any level applies, and deny always wins.
 - **Instructions** are joined in level order.
 - **Every value keeps its source**, so a client can show where a setting came from.

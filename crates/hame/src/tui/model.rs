@@ -92,7 +92,9 @@ impl Entry {
                     images: attachments.len(),
                 },
                 InputKind::Notice => Entry::Notice(text.clone()),
+                InputKind::Compact => Entry::Notice("Compacting the conversation…".into()),
             }),
+            SessionEvent::Compacted { .. } => Some(Entry::Notice("Conversation compacted".into())),
             SessionEvent::BlockCompleted { block, .. } => match block {
                 Block::Text { text, .. } => Some(Entry::Assistant(text.clone())),
                 Block::Reasoning {

@@ -78,6 +78,7 @@ impl Default for Merged {
                 model: None,
                 reasoning: None,
                 fallback: None,
+                compaction_threshold: None,
                 mode: Sourced {
                     value: DEFAULT_MODE,
                     source: builtin,
@@ -95,6 +96,9 @@ impl Default for Merged {
 impl Merged {
     fn apply(&mut self, layer: &Layer<'_>) {
         self.model(layer);
+        if let Some(threshold) = layer.config.compaction.threshold {
+            self.settings.compaction_threshold = Some(layer.sourced(threshold));
+        }
         self.permissions(layer);
         self.instructions(layer);
         self.workspaces(layer);

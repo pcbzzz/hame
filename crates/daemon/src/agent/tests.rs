@@ -112,6 +112,7 @@ impl Provider for Scripted {
 struct Models {
     provider: Arc<Scripted>,
     fail: Option<String>,
+    compact_at: Mutex<u64>,
 }
 
 impl ModelSource for Models {
@@ -129,6 +130,7 @@ impl ModelSource for Models {
                 reasoning: None,
                 max_tokens: 1000,
                 provider: Arc::clone(&self.provider) as Arc<dyn Provider>,
+                compact_at: *self.compact_at.lock().unwrap(),
             })
         })
     }
@@ -184,14 +186,44 @@ fn tool_items(index: usize, id: &str, name: &str, input: Value) -> Vec<Item> {
 }
 
 fn done(stop: StopReason) -> Item {
+    done_using(stop, Usage::default())
+}
+
+fn done_using(stop: StopReason, usage: Usage) -> Item {
     ev(Event::Done(Completion {
         message: Message {
             role: Role::Assistant,
             content: Vec::new(),
         },
         stop,
-        usage: Usage::default(),
+        usage,
     }))
+}
+
+/// A summary request's answer: its text comes from the completed message, as the
+/// adapters build it.
+fn summary(text: &str) -> Step {
+    Step::Stream(vec![ev(Event::Done(Completion {
+        message: Message {
+            role: Role::Assistant,
+            content: vec![Block::text(format!("<summary>{text}</summary>"))],
+        },
+        stop: StopReason::EndTurn,
+        usage: Usage::default(),
+    }))])
+}
+
+/// Every text in a request, in order.
+fn request_texts(request: &Request) -> Vec<String> {
+    request
+        .messages
+        .iter()
+        .flat_map(|m| &m.content)
+        .filter_map(|b| match b {
+            Block::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn answer(text: &str) -> Step {
@@ -492,15 +524,18 @@ impl Reviewer for ScriptedReviewer {
 }
 
 /// No instructions or context, so requests hold only the conversation.
-struct NoContext;
+/// Context sections the test sets; none unless it does.
+#[derive(Default)]
+struct FixedContext(Mutex<Sections>);
 
-impl ContextSource for NoContext {
+impl ContextSource for FixedContext {
     fn instructions(&self) -> Option<String> {
         None
     }
 
     fn state<'a>(&'a self, _session: &'a SessionInfo) -> BoxFuture<'a, Sections> {
-        Box::pin(async { Sections::new() })
+        let sections = self.0.lock().unwrap().clone();
+        Box::pin(async move { sections })
     }
 }
 
@@ -519,6 +554,7 @@ struct Fixture {
     release: Arc<Notify>,
     gate: Arc<FixedGate>,
     reviewer: Arc<ScriptedReviewer>,
+    context: Arc<FixedContext>,
 }
 
 const OPTIONS: LoopOptions = LoopOptions {
@@ -578,14 +614,16 @@ async fn fixture_with(
     let models = Arc::new(Models {
         provider: Arc::clone(&model),
         fail: fail.map(Into::into),
+        compact_at: Mutex::new(super::compaction::DEFAULT_THRESHOLD),
     });
+    let context = Arc::new(FixedContext::default());
     let reviewer = Arc::new(ScriptedReviewer::default());
     let services = Services {
         models: Arc::clone(&models) as Arc<dyn ModelSource>,
         tools: tools.clone(),
         gate: Arc::clone(&gate) as Arc<dyn Gate>,
         reviewer: Arc::clone(&reviewer) as Arc<dyn Reviewer>,
-        context: Arc::new(NoContext),
+        context: Arc::clone(&context) as Arc<dyn ContextSource>,
     };
     let agents = Agents::new(
         store.clone(),
@@ -614,6 +652,7 @@ async fn fixture_with(
         release,
         gate,
         reviewer,
+        context,
     }
 }
 
@@ -625,7 +664,7 @@ impl Fixture {
             tools: self.tools.clone(),
             gate: Arc::clone(&self.gate) as Arc<dyn Gate>,
             reviewer: Arc::clone(&self.reviewer) as Arc<dyn Reviewer>,
-            context: Arc::new(NoContext),
+            context: Arc::clone(&self.context) as Arc<dyn ContextSource>,
         };
         let agents = Agents::new(
             self.store.clone(),
@@ -1811,4 +1850,87 @@ async fn after_three_blocks_in_a_row_with_no_client_the_turn_ends_until_the_pers
             .iter()
             .any(|(id, error, _)| id == "e" && !error)
     );
+}
+
+#[tokio::test]
+async fn a_compacted_session_sends_the_summary_and_only_what_came_after_it() {
+    let f = fixture().await;
+    f.model.push(answer("Parsed."));
+    f.model.push(summary("Asked to parse the log; done."));
+    f.model.push(answer("Sure."));
+
+    f.send("parse the log", SendMode::Queue).await;
+    f.turns_ended(1).await;
+    f.agents.compact(f.session).await.unwrap();
+    f.turns_ended(2).await;
+    f.send("now the config", SendMode::Queue).await;
+    let events = f.turns_ended(3).await;
+
+    assert_eq!(
+        outcomes(&events),
+        [TurnOutcome::Done, TurnOutcome::Done, TurnOutcome::Done]
+    );
+    let texts = request_texts(&f.model.requests()[2]);
+    assert_eq!(texts.len(), 2, "{texts:#?}");
+    assert!(texts[0].contains("Asked to parse the log; done."));
+    assert_eq!(texts[1], "now the config");
+}
+
+#[tokio::test]
+async fn the_context_state_is_sent_in_full_again_after_a_compaction() {
+    let f = fixture().await;
+    f.context
+        .0
+        .lock()
+        .unwrap()
+        .insert("folder".into(), "Working in /src.".into());
+    f.model.push(answer("Parsed."));
+    f.model.push(summary("Asked to parse the log; done."));
+    f.model.push(answer("Sure."));
+
+    f.send("parse the log", SendMode::Queue).await;
+    f.turns_ended(1).await;
+    f.agents.compact(f.session).await.unwrap();
+    f.turns_ended(2).await;
+    f.send("now the config", SendMode::Queue).await;
+    f.turns_ended(3).await;
+
+    let texts = request_texts(&f.model.requests()[2]);
+    assert!(
+        texts.iter().any(|t| t.contains("Working in /src.")),
+        "{texts:#?}"
+    );
+}
+
+#[tokio::test]
+async fn a_turn_over_the_threshold_compacts_before_its_next_request_and_carries_on() {
+    let f = fixture().await;
+    *f.models.compact_at.lock().unwrap() = 1000;
+    let mut big = tool_items(0, "c1", "Echo", json!({"id": "c1"}));
+    big.push(done_using(
+        StopReason::ToolUse,
+        Usage {
+            input_tokens: 400,
+            cache_read_tokens: 700,
+            ..Usage::default()
+        },
+    ));
+    f.model.push(Step::Stream(big));
+    f.model.push(summary("Echoed c1."));
+    f.model.push(answer("Done."));
+
+    f.send("echo", SendMode::Queue).await;
+    let events = f.turns_ended(1).await;
+
+    assert_eq!(outcomes(&events), [TurnOutcome::Done]);
+    let requests = f.model.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        request_texts(&requests[1])
+            .iter()
+            .any(|t| t.contains("<summary>"))
+    );
+    let texts = request_texts(&requests[2]);
+    assert_eq!(texts.len(), 1, "{texts:#?}");
+    assert!(texts[0].contains("Echoed c1."));
 }

@@ -108,7 +108,7 @@ If a subscriber falls behind the broadcast buffer, it gets a fresh newest page a
 ## Forks and compaction
 
 - **A fork is a new session** whose first event is `Forked{parent_session, at_seq}`. No parent-pointer chains.
-- **Compaction never copies history.** A summary is an event holding the summary and `replaces_through_seq`, and a provider's compaction block is stored like any other provider block; both refer back to history. A strategy that keeps its own data, like the summary tree, stores it derived from the log, so it can be rebuilt. Which strategy builds the next request, and from where, is per session ([models.md](models.md#compaction)).
+- **Compaction never copies history.** A summary is a `session.compacted` event holding the summary, which replaces everything before it in the log, and a provider's compaction block is stored like any other provider block; both refer back to history. A strategy that keeps its own data, like the summary tree, stores it derived from the log, so it can be rebuilt. Which strategy builds the next request, and from where, is per session ([models.md](models.md#compaction)).
 
 ## Attachments
 

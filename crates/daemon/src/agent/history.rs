@@ -67,6 +67,15 @@ const INTERRUPTED_TURN: &str = "[The user interrupted the request]";
 const CUT_OFF: &str = "Output token limit reached. Resume directly where you stopped, without \
      apologizing or recapping what you were doing.";
 
+/// What the model is told in place of the conversation a compaction summarized.
+fn summary_text(summary: &str) -> String {
+    format!(
+        "This session continues from an earlier part of the conversation, which was \
+         summarized to save space. The summary:\n<summary>\n{summary}\n</summary>\n\nCarry on \
+         from where it leaves off, without recapping it."
+    )
+}
+
 /// The note after a response was cut off while still reasoning.
 const CUT_OFF_REASONING: &str = "Output token limit reached while you were still reasoning, \
      before any text or tool call. That reasoning wasn't kept, so there's nothing to resume: \
@@ -102,6 +111,10 @@ struct Builder {
 impl Builder {
     fn event(&mut self, event: &SessionEvent) {
         match event {
+            SessionEvent::InputDelivered {
+                kind: InputKind::Compact,
+                ..
+            } => {}
             SessionEvent::InputDelivered {
                 text,
                 attachments,
@@ -196,6 +209,12 @@ impl Builder {
             }
             SessionEvent::ContextUpdated { text, .. } => {
                 self.push(Role::User, vec![Block::text(text.clone())]);
+            }
+            // Ended `!` commands not yet carried by a message stay pending: the summary
+            // didn't see them.
+            SessionEvent::Compacted { summary, .. } => {
+                self.messages.clear();
+                self.push(Role::User, vec![Block::text(summary_text(summary))]);
             }
             SessionEvent::TurnStarted { .. } => self.in_turn = true,
             SessionEvent::TurnEnded { outcome } => {
@@ -292,6 +311,48 @@ impl Builder {
         }
         fixed
     }
+}
+
+/// The conversation's size in tokens after its last response, what that response read
+/// and wrote, which the next request carries. `None` when nothing has been said since the
+/// last compaction.
+pub(crate) fn size<'a>(events: impl IntoIterator<Item = &'a SessionEvent>) -> Option<u64> {
+    let mut size = None;
+    for event in events {
+        match event {
+            SessionEvent::ResponseCompleted { usage, .. } => {
+                size = Some(
+                    usage.input_tokens
+                        + usage.cache_read_tokens
+                        + usage.cache_write_tokens
+                        + usage.output_tokens,
+                );
+            }
+            SessionEvent::Compacted { .. } => size = None,
+            _ => {}
+        }
+    }
+
+    size
+}
+
+/// Whether the open turn is a compaction asked for with `session.compact`, and if so
+/// whether its summary is recorded. `None` when no such turn is open.
+pub(crate) fn open_compaction<'a>(
+    events: impl IntoIterator<Item = &'a SessionEvent>,
+) -> Option<bool> {
+    let (mut asked, mut open) = (false, None);
+    for event in events {
+        match event {
+            SessionEvent::InputDelivered { kind, .. } => asked = *kind == InputKind::Compact,
+            SessionEvent::TurnStarted { .. } => open = asked.then_some(false),
+            SessionEvent::Compacted { .. } if open.is_some() => open = Some(true),
+            SessionEvent::TurnEnded { .. } => open = None,
+            _ => {}
+        }
+    }
+
+    open
 }
 
 /// What a turn left unfinished, for recovering after a daemon stop: whether a response

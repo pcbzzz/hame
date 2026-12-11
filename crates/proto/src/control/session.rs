@@ -64,6 +64,9 @@ pub enum InputKind {
     /// The daemon telling the agent something happened, such as a background command
     /// ending. Delivered like a steer; can be cancelled but not changed.
     Notice,
+    /// A request to compact the conversation (`session.compact`). Queued like a message;
+    /// can be cancelled but not changed, and never reaches the model.
+    Compact,
 }
 
 /// A message waiting in a session's inbox.
@@ -386,6 +389,10 @@ pub enum SessionEvent {
     /// A task was taken off the list.
     #[serde(rename = "task.deleted")]
     TaskDeleted { id: TaskId },
+    /// The conversation so far was summarized: the next request starts from `summary`
+    /// instead of everything before this event (docs/architecture/models.md#compaction).
+    #[serde(rename = "session.compacted")]
+    Compacted { summary: String, usage: Usage },
     /// An event type from a newer daemon that this build doesn't know.
     #[serde(other)]
     Unknown,
@@ -745,6 +752,18 @@ pub struct SessionInterrupt {
     pub session: SessionId,
 }
 
+/// Summarizes the session's conversation so far, once the turn running ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionCompact {
+    pub session: SessionId,
+}
+
+impl Method for SessionCompact {
+    type Service = Control;
+    const NAME: &'static str = "session.compact";
+    type Output = InputSent;
+}
+
 impl Method for SessionInterrupt {
     type Service = Control;
     const NAME: &'static str = "session.interrupt";
@@ -962,6 +981,10 @@ mod tests {
                 },
             },
             SessionEvent::TaskDeleted { id: "2".into() },
+            SessionEvent::Compacted {
+                summary: "Asked for a parser; it's written and tested.".into(),
+                usage: Usage::default(),
+            },
             SessionEvent::ContextUpdated {
                 sections: BTreeMap::from([("date".into(), "Today is 2026-12-06.".into())]),
                 text: "Context update:\n\nToday is 2026-12-06.".into(),
