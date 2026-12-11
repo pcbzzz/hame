@@ -107,7 +107,7 @@ fn scenarios() -> Vec<Scenario> {
         scenario(
             "thinking_tool",
             req(
-                "claude-sonnet-5-5",
+                "claude-haiku-5-5",
                 "I'm choosing between Paris and Oslo for a trip this week and want the warmer one. \
                  Think about which is likely warmer, then check that city with the tool.",
                 vec![weather_tool()],
@@ -163,12 +163,13 @@ fn scenarios() -> Vec<Scenario> {
         },
         Scenario {
             extra_tools: vec![
-                json!({"type": "web_search_20260209", "name": "web_search", "max_uses": 1}),
+                // Haiku has the version without dynamic filtering.
+                json!({"type": "web_search_20250305", "name": "web_search", "max_uses": 1}),
             ],
             ..scenario(
                 "web_search",
                 req(
-                    "claude-sonnet-5-5",
+                    "claude-haiku-5-5",
                     "Search the web once for when Rust 1.0 was released, then answer in one sentence.",
                     vec![],
                     "low",

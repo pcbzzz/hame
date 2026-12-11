@@ -31,8 +31,8 @@ use serde_json::{Value, json};
 /// The provider name recorded blocks are tagged with. Tests use the same name.
 const PROVIDER: &str = "recording";
 
-/// The model recorded; OpenAI's reasoning guide recommends starting with it.
-const MODEL: &str = "gpt-6.2-astra";
+/// The model recorded: the small one, since recordings check structure, not wording.
+const MODEL: &str = "gpt-5.6-luna";
 
 /// What the follow-up turn's tool result says.
 const FOLLOWUP_TOOL_RESULT: &str = "18°C and sunny";
