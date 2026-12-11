@@ -375,3 +375,19 @@ Addresses between your own nodes are a session or a manager (`node/project`); th
 ### D106. No loop limits between sessions
 hame doesn't count hops or cap replies; keeping agents from talking in circles is the operator's responsibility. See [messaging.md](architecture/messaging.md#no-loop-limits).
 **Why:** a limit either stops legitimate long work or is set so high it catches nothing; the operator decides what their sessions may start and how they're prompted.
+
+### D107. A subagent's final text answers its thread
+When a subagent's turn ends, its last text is the reply; a message in an answered thread opens it again, and closing the thread archives the subagent. See [messaging.md](architecture/messaging.md#threads).
+**Why:** the report is what a subagent ends with anyway, so a separate reply call is one more thing for it to forget; reopening on a follow-up keeps one thread per piece of work.
+
+### D108. Subagent blueprints are Markdown files with instructions
+A blueprint names a type of subagent: front matter (description, model, reasoning, and only narrowing changes to tools or mode) and instructions for its system prompt, in your config folder or a project's `.hame/agents/`. A subagent's model is the one its starter passes, else the blueprint's, else `[subagent] model`, else the starter's. See [messaging.md](architecture/messaging.md#blueprints).
+**Why:** different jobs need different instructions and often a cheaper model, and the starter picks best from a short described list; a repo file mustn't grant what config can't.
+
+### D109. A wait has no timeout and never waits on a session that isn't working
+`WaitForReplies` returns on a reply, when its threads are all answered or closed, on interrupt, or when every other session in them is idle or waiting. See [messaging.md](architecture/messaging.md#sending).
+**Why:** a timeout is either too short for real work or too long to notice a hang; the cases that hang are a counterpart that has stopped and two sessions waiting on each other, and checking who's working catches both at once.
+
+### D110. Messages from sessions reach a working agent as a notice by default
+The agent reads them with `ReadMessages` when it chooses, is reminded after `[messages] reminder_rounds` tool rounds with mail unread, and gets what's left as its next turn; `[messages] delivery = "inline"` delivers them in full instead. Your own steers are always delivered in full. See [messaging.md](architecture/messaging.md#delivery).
+**Why:** answering a subagent mid-task can pull an agent off course; a notice lets it finish its step first, and delivering unread mail at turn end means ignoring the notice loses nothing. The default is to be measured.

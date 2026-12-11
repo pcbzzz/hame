@@ -34,11 +34,21 @@ A manager address can also name a node by requirement instead of name, e.g. "any
 
 ## Sending
 
-**Decided (D105):** sending never blocks the sender. The agent has three tools:
+**Decided (D105):** sending never blocks the sender. The agent has these tools:
 
-- **`SendMessage {to, body, thread?}`** sends to an address and returns at once with the thread. The reply arrives later as a message ([below](#delivery)).
-- **`StartSubagent {task}`** starts a session nested under the caller ([below](#managers-and-subagents)) with the task as its first message, and returns its thread.
-- **A wait tool** that waits for replies on the caller's open threads. A lead finishes sooner when starting a subagent doesn't block it, but models often still choose to wait, and need a way to that doesn't poll.
+- **`SendMessage {to | thread, body, close?}`** sends to an address, or in a thread, and returns at once with the thread. The reply arrives later as a message ([below](#delivery)). `close` closes the thread ([below](#threads)).
+- **`StartSubagent {task, type?, model?}`** starts a session nested under the caller ([below](#managers-and-subagents)) with the task as its first message, and returns its thread.
+- **`WaitForReplies {threads?}`** waits for replies on the caller's open threads, or the ones named. A lead finishes sooner when starting a subagent doesn't block it, but models often still choose to wait, and need a way to that doesn't poll.
+- **`ReadMessages`** returns the messages waiting for the caller, when they're delivered as a notice ([below](#delivery)).
+
+**Decided (D109): a wait has no timeout, and never waits on a session that isn't working.** It returns when:
+
+- a reply is waiting;
+- every thread it waits on is answered or closed;
+- you interrupt;
+- nobody is working on its threads: each other session in them is idle or waiting itself.
+
+The last case settles both ways a wait could hang. An idle subagent has already answered its thread ([below](#threads)), and two sessions waiting on each other each see the other waiting, so both return and are told so.
 
 ## Delivery
 
@@ -46,6 +56,7 @@ A manager address can also name a node by requirement instead of name, e.g. "any
 
 - **A working recipient gets it at its next steer point;** an idle one is woken by it. A human can open the session and see it waiting either way.
 - **To the model** it comes in a block naming the sending session, never mixed with your words, and is treated as information from another session rather than your authorization ([below](#untrusted-input)).
+- **Delivered as a notice by default (Decided, D110).** An agent working on something can be pulled off course by answering a subagent mid-task, so a working recipient gets only a notice at its steer point, naming who wrote ("You have 2 new messages, from subagent 'run tests' and …"), and reads the messages with `ReadMessages` when it chooses; `WaitForReplies` returns them too. If it runs `[messages] reminder_rounds` rounds of tool calls (5 by default) with mail still unread, the notice comes again with the current count. Mail still unread when its turn ends is delivered as its next turn, as an idle recipient's is, so a notice it ignores loses nothing. `[messages] delivery = "inline"` delivers the messages themselves instead. Either applies only to messages from sessions: your own steers are always delivered as they are. Which works better as the default is to be measured on a real task with several subagents.
 - **Atomic hand-off** as for any inbox item: it leaves the inbox in the transaction that appends it to the conversation.
 
 **Between nodes (Decided, D104):** the sending daemon writes the message to an **outbox** in its store and delivers it to the recipient's node over the control service, as `project.receive` reaches a node today ([projects.md](projects.md#how-a-sync-works)). A node that's offline gets it when it's back ([networking.md](networking.md#the-session-directory-and-presence)); a message leaves the outbox once the recipient's node has stored it. The thread is recorded on both nodes, so a client of either shows it.
@@ -68,11 +79,30 @@ workspace session (read-only, coordinates)
 - **Long-lived.** The manager keeps track of what's been asked of that project on that node, what's running and where things are, so local knowledge stays local. It needs compaction to last ([models.md](models.md)).
 - **Read-only, like the workspace session:** it reads the project and runs read-only commands, and can't be switched to another mode. Anything that changes files or runs other commands, even one test run, goes to a subagent, several at once for parallel tasks. Every change then has its own transcript, the manager's context holds only coordination, and the session that receives messages from other nodes can't change anything itself.
 - **Subagents are sessions started to do one task,** by the manager or by a session you started, and nested under whichever started it. Not a context inside one turn as in Claude Code: they take their task as a message and report back in that thread, don't block their starter meanwhile, and are archived when their thread closes. Like every session they're visible and steerable in clients and survive daemon restarts.
+- **Their model,** in order: the `model` the starter passes, the blueprint's ([below](#blueprints)), `[subagent] model` in config, the starter's own.
 - **Subagents can't start subagents,** as in Claude Code: delegation goes one level deep, which rules out a session spawning sessions without end. Sessions you start have no thread to the manager; it still lists every session in the project on its node, with what each is doing.
 - **Later, scripted workflows:** once Luau is in ([plugins.md](plugins.md)), a manager can hand the daemon a script that runs subagents in parallel and in order (like Claude Code's workflows), so the daemon does the scheduling and the manager hears each result. Until then it starts and follows subagents one at a time.
 - **The same pattern at every level.** The workspace session ([projects.md](projects.md#workspace-sessions)) talks to project managers on any node; a manager talks to its subagents.
 - **Subagents have the project's permissions,** exactly what any session started in that project on that node gets: its config, mode and project grants. Neither the manager nor the session that asked can change them, so the node doing the work decides; prompts reach you like any session's. You can open and talk to a manager or any session under it.
 - **Creating sessions is a permission.** Your own sessions can reach managers and start subagents on your own nodes by default. Another user reaches only what you've published, and causes new sessions only if a grant says so.
+
+## Blueprints
+
+**Decided (D108):** a **blueprint** is a type of subagent with its own instructions, like Claude Code's agent types. Each is a Markdown file named after the type, with front matter and instructions:
+
+```markdown
+---
+description: Runs the test suite and reports failures, without fixing them
+model: anthropic/claude-haiku-5-5
+reasoning: low
+---
+Run the tests the task names. Report each failure with its output...
+```
+
+- **Where:** `agents/` in your global config folder, and `.hame/agents/` in a project; a project's blueprint replaces yours of the same name.
+- **Chosen by the starter:** `StartSubagent`'s description lists every blueprint with its description, and `type` picks one; without one, the subagent gets no extra instructions.
+- **The instructions go in the subagent's system prompt,** fixed when it's created, never in its messages.
+- **Never a grant:** a blueprint can narrow the subagent's tools or set a stricter mode, never loosen either, the same rule as repo config ([config.md](config.md#only-you-grant-permissions)), so a repo file can't widen what a subagent may do.
 
 ## Threads
 
@@ -81,7 +111,8 @@ Every message belongs to a **thread**, and a thread has a state: **open** (waiti
 - Replies go back into the thread, so results arrive as messages to the sender.
 - **Duplicate check:** if the sender already has an open thread with that recipient, `send_message` returns it instead of silently starting another: "you already have open thread #12 with `x86-box/proj`, started 4 min ago: 'run the test suite'". The agent then continues that thread or explicitly starts a new one.
 - Threads are events in both sessions' event logs, so clients see them like any other activity.
-- **A subagent's final report answers its thread.** When the session that started it closes the thread, the subagent is archived.
+- **A subagent's final report answers its thread (Decided, D107):** when its turn ends, its last text is sent as the reply, without a tool call. To ask something mid-task, it sends in the thread with `SendMessage`. A message in an answered thread opens it again and wakes the subagent.
+- **Closing:** the starter closes a thread with `SendMessage {close: true}`, and closing a subagent's thread archives the subagent.
 
 ## The ledger
 

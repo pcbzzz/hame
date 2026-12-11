@@ -41,6 +41,13 @@ deny  = ["Read(~/.ssh/**)"]
 [instructions]
 text = "Prefer small commits."
 
+[subagent]
+model = "anthropic/claude-haiku-5-5"   # optional; else a blueprint's, else the starting session's model
+
+[messages]
+delivery = "notify"           # or "inline"; how a working session gets messages from other sessions
+reminder_rounds = 5           # tool rounds with unread messages before the notice comes again
+
 [shell]                       # machine.toml only
 git_bash = 'C:\Users\me\scoop\apps\git\current\bin\bash.exe'   # Windows: Git Bash outside the usual places
 
